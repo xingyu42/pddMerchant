@@ -81,16 +81,16 @@ The Context used by `--headed`. It uses `viewport:null` and leaves UA, locale, t
 _Avoid_: Headed consistency spoofing, desktop fingerprint preset
 
 **Runtime Browser Profile**:
-Internal metadata bound to one Browser instance, recording headless/headed mode, the actual `chrome` or `chromium` channel, browser version, and its Context configuration. Every consumer Context inherits this profile before adding its own storage snapshot or source-fetch proxy.
+Internal metadata bound to one Browser instance, recording headless/headed mode, the Patchright `chromium` channel, browser version, and its Context configuration. Every consumer Context inherits this profile before adding its own storage snapshot or source-fetch proxy.
 _Avoid_: Global browser config, caller-defined Context overrides
 
 **Property Override Allowlist**:
 The complete handwritten browser-property override surface: `window.outerWidth`, `window.outerHeight`, and `screen.availHeight`, implemented by proxying their native getters while preserving descriptors. UA is set through the Context option, not an init-script getter.
 _Avoid_: Navigator patch bundle, fingerprint spoof script
 
-**Preferred Chrome Path**:
-The launch policy that tries the installed system Chrome first and uses Patchright Chromium only when Chrome is explicitly reported missing. Permission, crash, proxy, and other runtime failures do not trigger fallback.
-_Avoid_: Retry on every launch error, silent browser switching
+**Bundled Chromium Path**:
+The unified launch policy that always launches Patchright bundled Chromium (`channel: 'chromium'`) for both headless and headed runs and propagates launch errors directly without cross-channel switching.
+_Avoid_: System Chrome probing, silent browser switching
 
 ## Operating Reports
 

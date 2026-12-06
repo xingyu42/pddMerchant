@@ -12,7 +12,7 @@
 npm run check                         # knip lint + all tests (what CI runs)
 npm test                              # Run all tests (vitest)
 npx vitest run test/<file>.test.js    # Run a single test file
-npx patchright install chromium       # Required: install the fallback Chromium runtime
+npx patchright install chromium       # Required: install the Patchright Chromium runtime
 ```
 
 ## Architecture

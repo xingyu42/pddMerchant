@@ -59,12 +59,6 @@ export function buildChromeUserAgent(version, runtimePlatform = process.platform
   return `Mozilla/5.0 (${platformToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
 
-export function isChromeChannelMissingError(err) {
-  const message = typeof err?.message === 'string' ? err.message : '';
-  return /Chromium distribution ['"]chrome['"] is not found/i.test(message)
-    || /Executable doesn't exist(?:\s|$)/i.test(message);
-}
-
 export function installHeadlessConsistencyProfile() {
   const overrides = [
     [globalThis, 'outerWidth', 1920],
@@ -120,27 +114,16 @@ export function evaluateInMainWorld(page, pageFunction, arg) {
   return page.evaluate(pageFunction, arg, false);
 }
 
-async function launchPreferredBrowser(headless, ownerTag, { resolveChromium = loadChromium, resolveLogger = getLogger } = {}) {
+async function launchBundledChromium(headless, ownerTag, { resolveChromium = loadChromium } = {}) {
   const args = [...(headless ? HEADLESS_LAUNCH_ARGS : []), ...(ownerTag ? [`--pdd-cli-daemon=${ownerTag}`] : [])];
-  const launchOptions = (channel) => ({
+  const launchOptions = {
     headless,
-    channel,
+    channel: 'chromium',
     ...(args.length ? { args } : {}),
-  });
+  };
 
   const chromium = await resolveChromium();
-  try {
-    const browser = await chromium.launch(launchOptions('chrome'));
-    return { browser, channel: 'chrome' };
-  } catch (err) {
-    if (!isChromeChannelMissingError(err)) throw err;
-    resolveLogger().warn({
-      preferred_channel: 'chrome',
-      fallback_channel: 'chromium',
-    }, '系统 Chrome 未安装，回退到 Patchright Chromium');
-  }
-
-  const browser = await chromium.launch(launchOptions('chromium'));
+  const browser = await chromium.launch(launchOptions);
   return { browser, channel: 'chromium' };
 }
 
@@ -248,7 +231,7 @@ async function openBrowserWithProfile({ headed = false, storageState, ownerTag }
   let context = null;
   let page = null;
   try {
-    const launched = await launchPreferredBrowser(!headed, ownerTag, deps);
+    const launched = await launchBundledChromium(!headed, ownerTag, deps);
     browser = launched.browser;
     deps.onRegister?.(browser);
     const profile = await createRuntimeProfile(browser, {
@@ -456,7 +439,6 @@ async function checkChromiumAvailability(resolveExecPath, exists) {
 async function openLiveBrowserSession(options, state, deps) {
   const launched = await openBrowserWithProfile(options, {
     resolveChromium: deps.resolveChromium,
-    resolveLogger: deps.resolveLogger,
     platform: deps.platform,
     profileMap: state.profileMap,
     closingSet: state.closingBrowsers,
@@ -529,7 +511,6 @@ export function createLiveBrowserRuntime({
 
   const openSession = (options = {}) => openLiveBrowserSession(options, state, {
     resolveChromium,
-    resolveLogger,
     platform,
   });
 

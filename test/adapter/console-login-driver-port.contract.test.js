@@ -519,7 +519,7 @@ describe('LiveConsoleLoginDriver targeted contracts', () => {
     assert.equal(env.launches.length, 1);
     assert.deepEqual(env.launches[0], {
       headless: true,
-      channel: 'chrome',
+      channel: 'chromium',
       args: ['--enable-gpu', '--pdd-cli-daemon=daemon-4'],
     });
     assert.equal(env.contexts.length, 2);

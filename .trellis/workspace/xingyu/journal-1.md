@@ -1725,3 +1725,29 @@ Topics: [.trellis/research/goods-list-fields.md](../../research/goods-list-field
 | `06f9320` | feat(goods): add out_sku_sn, --with-skus mode, and sync docs |
 | `733b5fa` | chore(goods): address review feedback on changelog, non-negative helper, and view test |
 | `bfb3a3d` | fix(goods): address opus-review M1/L1/L2/L3 findings |
+
+
+## Session 57: Unify browser launch on Patchright Chromium
+<!-- trellis-session: v=3 fp=04723e5f60383893 -->
+
+**Date**: 2026-12-06
+**Task**: Unify browser launch on Patchright Chromium
+**Branch**: `main`
+
+### Summary
+
+Confirmed unifying all headless and headed browser launches on Patchright bundled Chromium (channel: 'chromium'), removing system-Chrome-first launch, missing-Chrome fallback, and the temporary consumer QR forceBundledChromium override.
+Topics: [.trellis/spec/adapter/browser-runtime.md](../../spec/adapter/browser-runtime.md)
+
+### Main Changes
+
+- src/adapter/browser.js: always launch channel:'chromium' and remove isChromeChannelMissingError/forceBundledChromium
+- Updated browser-runtime spec, ADR-0002, architecture-overview, GLOSSARY, README, CLAUDE.md, operations.md and adapter contract tests
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- npm run check (knip + vitest)

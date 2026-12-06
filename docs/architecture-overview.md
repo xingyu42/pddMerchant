@@ -126,7 +126,7 @@ daemon.js    → daemon start / stop / restart / status / run / link
 
 #### 3.4.1 浏览器 (`browser.js`)
 
-- `launchBrowser({ headed, storageState, ownerTag })`：优先系统 Chrome，仅在明确缺失时回退 Patchright Chromium；`withBrowser(options, fn)` 负责注册与关闭。
+- `launchBrowser()`：统一使用 Patchright 内置 Chromium（`channel: 'chromium'`）；`withBrowser(options, fn)` 负责注册与关闭。
 - headless 使用 **Headless Consistency Profile**（ADR 0002）：由浏览器版本推导 UA，固定 viewport 1902×984、screen 1920×1080、DPR 1、`zh-CN`、`Asia/Shanghai`，只覆写 `outerWidth`、`outerHeight`、`availHeight` 三个 getter；`--headed` 保持桌面自然环境。
 - 人类行为模拟（`behavior-simulator.js`）只用于源商品抓取，`PDD_SCRAPE_SIMULATE=0` 关闭。
 

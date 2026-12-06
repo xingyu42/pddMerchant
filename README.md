@@ -14,7 +14,7 @@ pdd login && pdd doctor     # 登录 + 自检
 pdd orders list --json      # AI 消费加 --json
 ```
 
-系统 Chrome 优先，Patchright Chromium 为必须保留的回退运行时；Linux 部署需自行准备 Chromium 运行库，硬件 WebGL 验收配置见 [Chromium Headless GPU](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/gpu/using-gpu-hardware-in-headless-chrome.md)。
+统一使用 Patchright 内置 Chromium（通过 `npx patchright install chromium` 安装）；Linux 部署需自行准备 Chromium 运行库，硬件 WebGL 验收配置见 [Chromium Headless GPU](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/gpu/using-gpu-hardware-in-headless-chrome.md)。
 
 ## 核心能力
 

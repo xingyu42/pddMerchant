@@ -33,7 +33,7 @@
 
 ## 环境、数据与代理
 
-- 首次使用：`npx patchright install chromium` → `pdd login` → `pdd doctor`（Node.js >= 24）。系统 Chrome 优先，Patchright Chromium 为必须保留的回退运行时；自动化始终使用 `headless:true`。
+- 首次使用：`npx patchright install chromium` → `pdd login` → `pdd doctor`（Node.js >= 24）。统一使用 Patchright 内置 Chromium；自动化始终使用 `headless:true`。
 - 路径基准：`data/`、`config/`、`log/` 等内置目录固定按 `pdd-cli` 仓库根目录解析，跨目录通过 `npm link` 调用 `pdd` 仍读写同一份配置与数据库；用户显式传入的文件参数（如 `goods cost import <file>`）按当前工作目录解析。
 - 账号与加密登录态存在 SQLite（默认 `data/pdd.db`，`PDD_DB_PATH` 覆盖），主密钥 `master.key` 在同目录。两者是敏感文件，保持在仓库之外，备份时一起保存。
 - Mock 模式：`PDD_TEST_ADAPTER=fixture` + `PDD_TEST_FIXTURE_DIR=<dir>`，再用临时 `PDD_DB_PATH` 隔离数据库，可在无浏览器、无真实账号时跑通命令。

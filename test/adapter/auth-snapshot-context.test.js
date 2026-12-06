@@ -20,18 +20,22 @@ async function setupBrowser() {
 }
 
 describe('frozen authentication context', () => {
-  it('marks only daemon-owned launches in headless, headed and fallback modes', async () => {
+  it('marks only daemon-owned launches in headless and headed modes on bundled chromium', async () => {
     const { browser, runtime, launch } = await setupBrowser();
     try {
+      assert.equal(launch.mock.calls[0][0].channel, 'chromium');
       assert.deepEqual(launch.mock.calls[0][0].args, ['--enable-gpu']);
       await runtime.launchBrowser({ ownerTag: 'lease-123' });
+      assert.equal(launch.mock.calls.at(-1)[0].channel, 'chromium');
       assert.deepEqual(launch.mock.calls.at(-1)[0].args, ['--enable-gpu', '--pdd-cli-daemon=lease-123']);
       await runtime.launchBrowser({ headed: true, ownerTag: 'lease-123' });
-      assert.deepEqual(launch.mock.calls.at(-1)[0].args, ['--pdd-cli-daemon=lease-123']);
-      launch.mockRejectedValueOnce(new Error("Chromium distribution 'chrome' is not found"));
-      await runtime.launchBrowser({ ownerTag: 'fallback' });
       assert.equal(launch.mock.calls.at(-1)[0].channel, 'chromium');
-      assert.deepEqual(launch.mock.calls.at(-1)[0].args, ['--enable-gpu', '--pdd-cli-daemon=fallback']);
+      assert.deepEqual(launch.mock.calls.at(-1)[0].args, ['--pdd-cli-daemon=lease-123']);
+      const callCountBeforeError = launch.mock.calls.length;
+      const launchError = new Error("Chromium distribution 'chromium' is not found");
+      launch.mockRejectedValueOnce(launchError);
+      await assert.rejects(runtime.launchBrowser({ ownerTag: 'fail' }), (err) => err === launchError);
+      assert.equal(launch.mock.calls.length, callCountBeforeError + 1);
     } finally { await runtime.closeBrowser(browser); vi.doUnmock('patchright'); }
   });
   it('accepts internal storageState input without leaking source metadata or rereading a file', async () => {

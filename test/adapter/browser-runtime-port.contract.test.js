@@ -250,7 +250,7 @@ describe('Live BrowserRuntimePort ADR-0002 & ADR-0003 contracts', () => {
       assert.equal(fake.launches.length, 1);
       assert.deepEqual(fake.launches[0], {
         headless: true,
-        channel: 'chrome',
+        channel: 'chromium',
         args: ['--enable-gpu', '--pdd-cli-daemon=daemon-1'],
       });
       const mainCtx = fake.browsers[0].contexts()[0];
@@ -294,7 +294,7 @@ describe('Live BrowserRuntimePort ADR-0002 & ADR-0003 contracts', () => {
 
     const session = await runtime.openSession({ headed: true });
     try {
-      assert.deepEqual(fake.launches[0], { headless: false, channel: 'chrome' });
+      assert.deepEqual(fake.launches[0], { headless: false, channel: 'chromium' });
       const ctx = fake.browsers[0].contexts()[0];
       assert.deepEqual(ctx.options, { viewport: null });
       assert.equal(ctx.addInitScript.mock.calls.length, 0);
@@ -308,23 +308,33 @@ describe('Live BrowserRuntimePort ADR-0002 & ADR-0003 contracts', () => {
     }
   });
 
-  it('falls back to chromium only when system Chrome is explicitly missing and preserves non-missing errors', async () => {
+  it('always launches bundled chromium directly and preserves launch errors without fallback', async () => {
+    const fake = createFakeChromium();
+    const runtime = createLiveBrowserRuntime({ loadChromium: async () => fake.chromium });
+    const headlessSession = await runtime.openSession();
+    const headedSession = await runtime.openSession({ headed: true });
+    try {
+      assert.deepEqual(fake.launches, [
+        { headless: true, channel: 'chromium', args: ['--enable-gpu'] },
+        { headless: false, channel: 'chromium' },
+      ]);
+    } finally {
+      await headlessSession.close();
+      await headedSession.close();
+    }
+
     const warn = vi.fn();
-    const fakeFallback = createFakeChromium({
-      onLaunch: async (opts, callIndex) => {
-        if (callIndex === 1 && opts.channel === 'chrome') {
-          throw new Error("Chromium distribution 'chrome' is not found");
-        }
-      },
+    const missingError = new Error("Chromium distribution 'chromium' is not found");
+    const fakeMissing = createFakeChromium({
+      onLaunch: async () => { throw missingError; },
     });
-    const fallbackRuntime = createLiveBrowserRuntime({
-      loadChromium: async () => fakeFallback.chromium,
+    const missingRuntime = createLiveBrowserRuntime({
+      loadChromium: async () => fakeMissing.chromium,
       log: { warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() },
     });
-    const session = await fallbackRuntime.openSession();
-    await session.close();
-    assert.deepEqual(fakeFallback.launches.map((entry) => entry.channel), ['chrome', 'chromium']);
-    assert.equal(warn.mock.calls.length, 1);
+    await assert.rejects(missingRuntime.openSession(), (err) => err === missingError);
+    assert.equal(fakeMissing.launches.length, 1);
+    assert.equal(warn.mock.calls.length, 0);
 
     const permissionError = Object.assign(new Error('EACCES permission denied'), { code: 'EACCES' });
     const fakeError = createFakeChromium({
@@ -332,9 +342,11 @@ describe('Live BrowserRuntimePort ADR-0002 & ADR-0003 contracts', () => {
     });
     const strictRuntime = createLiveBrowserRuntime({
       loadChromium: async () => fakeError.chromium,
+      log: { warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() },
     });
     await assert.rejects(strictRuntime.openSession(), (err) => err === permissionError);
     assert.equal(fakeError.launches.length, 1);
+    assert.equal(warn.mock.calls.length, 0);
   });
 
   it('cleans up partial resources when version or init fails', async () => {
