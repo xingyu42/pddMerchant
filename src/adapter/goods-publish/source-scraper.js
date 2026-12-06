@@ -31,6 +31,37 @@ export function parseSkuText(text) {
   return dims.filter((dim) => dim.values.length > 0);
 }
 
+const PRODUCT_IMAGE_RE = /mms-(?:material-img|material-image|goods-image)/;
+
+// 轮播图与详情图共用同一 CDN 前缀（mms-material-img 为旧版，现网是 mms-goods-image），
+// 靠前缀无法区分，改为按「商品详情」分界线切分：线上方属于轮播区，下方属于详情区。
+export function splitProductImages({ images = [], detailTop = null } = {}) {
+  const seen = new Set();
+  const toUrl = (raw) => {
+    if (typeof raw !== 'string') return null;
+    const token = raw.trim();
+    if (!token || token.startsWith('data:')) return null;
+    const absolute = token.startsWith('//') ? `https:${token}` : token;
+    if (!/^https?:\/\//i.test(absolute)) return null;
+    const clean = absolute.split('?')[0].split('#')[0];
+    if (!PRODUCT_IMAGE_RE.test(clean) || seen.has(clean)) return null;
+    seen.add(clean);
+    return clean;
+  };
+
+  const carousel = [];
+  const detailImgs = [];
+  for (const image of images) {
+    const url = toUrl(image?.url);
+    if (!url) continue;
+    const aboveDetail = Number.isFinite(detailTop) && Number.isFinite(image?.top)
+      ? image.top < detailTop
+      : !image?.lazy;
+    (aboveDetail ? carousel : detailImgs).push(url);
+  }
+  return { carousel, detailImgs };
+}
+
 function riskToError(signal) {
   const map = {
     'login-redirect': { code: 'E_AUTH_EXPIRED', exit: ExitCodes.AUTH },
@@ -317,6 +348,16 @@ function extractPageData(nodeGoodsId) {
   const title = document.querySelector('title')?.textContent || '';
   const detailIdx = body.indexOf('商品详情');
 
+  function findDetailTop() {
+    const nodes = Array.from(document.querySelectorAll('div,span,h1,h2,h3,h4,p,section')).slice(0, 4000);
+    for (const el of nodes) {
+      if (el.textContent?.trim() !== '商品详情') continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0) return Math.round(rect.top + window.scrollY);
+    }
+    return null;
+  }
+
   const fiberName = readValue(decodedGoods, ['goodsName', 'goodsDesc']) || get('goodsName') || get('goodsDesc');
   const domTitle = title.replace(/[-–—|].*/g, '').trim();
   const metaTitle = document.querySelector('meta[property="og:title"]')?.content || '';
@@ -339,6 +380,17 @@ function extractPageData(nodeGoodsId) {
       Array.from(document.querySelectorAll('img[src*="mms-goods-image"]'))
         .map((img) => img.src.split('?')[0]),
     )],
+    _imageCandidates: Array.from(document.images).map((img) => {
+      const rect = img.getBoundingClientRect();
+      return {
+        url: img.currentSrc || img.src || img.getAttribute('data-src') || '',
+        lazy: Boolean(img.getAttribute('data-src')) || !img.naturalWidth,
+        width: Math.round(img.width || rect.width || 0),
+        height: Math.round(img.height || rect.height || 0),
+        top: Math.round(rect.top + window.scrollY),
+      };
+    }),
+    _detailTop: findDetailTop(),
     _fiberFound: Boolean(decodedGoods) || fiberStr.length > 0,
     _maskHint: /前往APP查看价格|APP内?查看价格|登录后?查看价格|查看完整价格/i.test(body),
     _url: location.href,
@@ -355,6 +407,17 @@ function extractPageData(nodeGoodsId) {
       visitedObjects: decodedSearch.visited,
     } : null,
   };
+}
+
+function enrichProductImages(observation) {
+  if (!observation) return observation;
+  const split = splitProductImages({
+    images: observation._imageCandidates,
+    detailTop: observation._detailTop,
+  });
+  if (split.carousel.length > 0) observation.carousel = split.carousel;
+  if (split.detailImgs.length > 0) observation.detailImgs = split.detailImgs;
+  return observation;
 }
 
 function defaultScoreCandidate(candidate) {
@@ -408,5 +471,7 @@ export async function observeSourceGoodsPage(page, goodsId, {
   if (warmRisk.detected) throw riskToError(warmRisk);
 
   const observation = await evaluateInMainWorld(page, extractPageData, goodsId);
+  enrichProductImages(earlyObservation);
+  enrichProductImages(observation);
   return { earlyObservation, observation, pageUrl: page.url() };
 }
