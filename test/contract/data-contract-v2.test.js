@@ -27,7 +27,7 @@ import {
   COST_TEMPLATE_VIEW_FIELDS, GOODS_LIST_SKU_FIELDS, GOODS_LIST_WITH_SKUS_ITEM_FIELDS,
   GOODS_PROMOTION_VIEW_FIELDS, GOODS_STOCK_ITEM_FIELDS, GOODS_STOCK_SKU_FIELDS, GOODS_VIEW_FIELDS,
 } from '../../src/services/views/goods.js';
-import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
+import { PUBLISH_VIEW_FIELDS, SOURCE_FETCH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
 import { GOODS_SEGMENT_ITEM_FIELDS } from '../../src/services/goods-segmentation.js';
 import { PROMO_ROI_ITEM_FIELDS, PROMO_TOTALS_FIELDS } from '../../src/services/views/promo.js';
 import { STALE_SAMPLE_FIELDS } from '../../src/services/views/diagnose.js';
@@ -279,6 +279,22 @@ const V2_CASES = [
     args: ['goods', 'templates'],
     fixtures: createFactFixtures(),
     entityFields: { 'items[]': COST_TEMPLATE_VIEW_FIELDS },
+  },
+  {
+    command: 'goods.source.fetch',
+    args: ['goods', 'source', 'fetch', '--url', '123456'],
+    fixtures: { ...createFactFixtures(), ...createPublishFixtures() },
+    entityFields: { '': SOURCE_FETCH_VIEW_FIELDS },
+    checkData: (data) => {
+      assert.equal(data.source_goods_id, '123456');
+      assert.equal(data.cache_hit, false);
+      assert.equal(data.cached, true);
+      assert.equal(data.sku_count, 2);
+      assert.equal(data.min_group_price_yuan, 14.7);
+      assert.equal(data.max_group_price_yuan, 16);
+      assert.equal(data.reference_price_yuan, 59);
+      assert.equal(data.exported_file, null);
+    },
   },
   {
     command: 'goods.publish',

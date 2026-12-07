@@ -8,6 +8,7 @@ import * as updateStock from '../goods/update/stock.js';
 import * as updateTitle from '../goods/update/title.js';
 import * as updateBatch from '../goods/update/batch.js';
 import * as publish from '../goods/publish.js';
+import * as sourceFetch from '../goods/source/fetch.js';
 import * as templates from '../goods/templates.js';
 import * as costList from '../goods/cost/list.js';
 import * as costSet from '../goods/cost/set.js';
@@ -168,6 +169,22 @@ function registerPublishing(goods, wireAction) {
   );
 }
 
+function registerSource(goods, wireAction) {
+  const goodsSource = goods.command('source').description('消费端源商品抓取与导出（无需商家登录）');
+  const fetchCommand = goodsSource
+    .command('fetch')
+    .description('独立抓取拼多多消费端源商品数据并写入临时缓存（可选导出 v4 结构化 JSON）')
+    .requiredOption('--url <url>', '源商品链接或纯数字 goods_id')
+    .option('--out <file>', '导出标准 v4 结构化货源 JSON 文件（.json，按当前工作目录解析）');
+  fetchCommand.exitOverride((error) => {
+    if (error?.code && String(error.code).startsWith('commander.')) {
+      error.commandName = 'goods.source.fetch';
+    }
+    throw error;
+  });
+  wireAction(fetchCommand, 'goods.source.fetch', sourceFetch.run);
+}
+
 export function register(program, wireAction) {
   const goods = program.command('goods').description('🛍️ 商品管理');
   registerCosts(goods, wireAction);
@@ -177,5 +194,6 @@ export function register(program, wireAction) {
   const goodsUpdate = goods.command('update').description('商品编辑（写操作，需 --confirm 确认）');
   registerStatusAndPrice(goodsUpdate, wireAction);
   registerOtherUpdates(goodsUpdate, wireAction);
+  registerSource(goods, wireAction);
   registerPublishing(goods, wireAction);
 }

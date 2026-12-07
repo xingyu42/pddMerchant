@@ -158,7 +158,13 @@ export function createFixtureBundle({ seal, clock, parsedEnv, env, overrides = {
       async prepare(goodsUrl, prepareOpts) {
         const acquisition = await baseFetcher.prepare(goodsUrl, prepareOpts);
         return Object.freeze({
-          ...acquisition,
+          goodsId: acquisition.goodsId,
+          cacheHit: acquisition.cacheHit,
+          get cached() {
+            return acquisition.cached;
+          },
+          warnings: acquisition.warnings,
+          clearCache: acquisition.clearCache,
           async fetch(fetchOpts = {}) {
             const effectiveMode = resolveSourceSessionMode(fetchOpts.sourceSessionMode, sourceBrowserMode);
             if (acquisition.cacheHit || fetchOpts.browserSession || effectiveMode !== 'inherit') {

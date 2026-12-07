@@ -2,6 +2,7 @@ import { PddCliError, ExitCodes } from '../infra/errors.js';
 import { redactRecursive } from '../infra/logger.js';
 import { appendUniqueWarnings } from '../infra/output.js';
 import { parseGoodsUrl } from './goods-publish/source-normalizer.js';
+import { validateSourceOutPath, writeStructuredSourceExport } from './goods-publish/source-file-writer.js';
 import {
   planPreDraftPublish,
   buildInitialPropertyPlan,
@@ -12,7 +13,7 @@ import {
   GOODS_PUBLISH_COST_TEMPLATE_LIST,
 } from '../adapter/endpoints/goods-publish.js';
 import { toCostTemplateView } from './views/goods.js';
-import { toPublishView } from './views/goods-publish.js';
+import { toPublishView, toSourceFetchView } from './views/goods-publish.js';
 import { mallIdOf } from './views/_shared.js';
 
 const STRIPPED_DETAIL_KEYS = new Set([
@@ -125,6 +126,20 @@ async function resolvePublishCostTemplate(ctx, requestedId = null) {
     hint: '运行 pdd goods templates 查看可用运费模板 ID',
     detail: { cost_template_id: requestedId },
     exitCode: ExitCodes.USAGE,
+  });
+}
+
+function resolveSourceFetcher(ctx) {
+  const sourceFetcher = ctx?.goodsPublish?.sourceFetcher ?? ctx?.runtime?.ports?.goodsPublish?.sourceFetcher;
+  if (sourceFetcher && typeof sourceFetcher.prepare === 'function') {
+    return sourceFetcher;
+  }
+  throw new PddCliError({
+    code: 'E_CONFIG_INVALID',
+    message: 'fetchSourceGoods: GoodsPublishPort.sourceFetcher is required',
+    hint: '请通过命令运行时或 ctx.goodsPublish 注入 GoodsPublishPort.sourceFetcher 实例',
+    detail: { source: 'runtime', reason: 'goods_publish_port_missing' },
+    exitCode: ExitCodes.GENERAL,
   });
 }
 
@@ -278,6 +293,60 @@ async function runPublishWithSpec(ctx, sourceSpec, opts = {}) {
 export async function publishGoodsFromLink(ctx, goodsUrl, opts = {}) {
   const sourceGoodsId = await runPublishStage('parse_url', () => false, () => parseGoodsUrl(goodsUrl));
   return runPublishWithSpec(ctx, { kind: 'url', goodsUrl, sourceGoodsId }, opts);
+}
+
+/** Fetch a consumer-side source product standalone without merchant session or freight templates. */
+export async function fetchSourceGoods(ctx, goodsUrl, opts = {}) {
+  const outFile = opts.outFile !== undefined ? opts.outFile : ctx?.config?.out;
+  const outTarget = validateSourceOutPath(outFile, { cwd: opts.cwd ?? process.cwd() });
+  const sourceFetcher = resolveSourceFetcher(ctx);
+  const warnings = [];
+  let sourceCached = false;
+  const getSourceCached = () => sourceCached;
+
+  const goodsId = await runPublishStage('parse_url', getSourceCached, () => parseGoodsUrl(goodsUrl));
+  const acquisition = await runPublishStage('prepare_source', getSourceCached, async () => {
+    const prepared = await sourceFetcher.prepare(goodsUrl, { log: ctx?.log });
+    sourceCached = Boolean(prepared?.cacheHit);
+    return prepared;
+  });
+
+  const headed = opts.headed ?? Boolean(ctx?.config?.headed);
+  const consumerAccount = opts.consumerAccount ?? ctx?.config?.consumerAccount;
+  const sourceSessionMode = headed ? 'isolated-headed' : 'isolated-headless';
+
+  const source = await runPublishStage('scrape_source', getSourceCached, async () => {
+    const fetched = await acquisition.fetch({
+      signal: ctx?.signal,
+      consumerAccount,
+      warnings,
+      sourceSessionMode,
+      log: ctx?.log,
+    });
+    appendUniqueWarnings(warnings, acquisition.warnings);
+    return fetched;
+  });
+
+  const exportedFile = outTarget
+    ? await runPublishStage('export_source', getSourceCached, () =>
+        writeStructuredSourceExport(outTarget, acquisition.goodsId ?? goodsId, source, {
+          clock: ctx?.runtime?.clock ?? ctx?.clock,
+        }),
+      )
+    : null;
+
+  const cacheHit = Boolean(acquisition.cacheHit);
+  const cached = typeof acquisition.cached === 'boolean' ? acquisition.cached : cacheHit;
+
+  return {
+    data: toSourceFetchView(source, {
+      goodsId: acquisition.goodsId ?? goodsId,
+      cacheHit,
+      cached,
+      exportedFile,
+    }),
+    warnings,
+  };
 }
 
 /** Publish a product from mutually exclusive `--url` or `--source-file` input. */

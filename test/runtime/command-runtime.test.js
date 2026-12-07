@@ -698,8 +698,10 @@ describe('composeCommandRuntime', () => {
       });
       try {
         const acq1 = await fixtureHeadedRt.ports.goodsPublish.sourceFetcher.prepare('123456');
+        assert.equal(acq1.cached, false);
         const src1 = await acq1.fetch();
         assert.equal(src1.goodsID, '123456');
+        assert.equal(acq1.cached, true);
         assert.equal(fixtureBrowser.launches.length, 1);
         assert.equal(fixtureBrowser.launches[0].headed, true);
         assert.equal(fixtureBrowser.launches[0].ownerTag, 'source-fetch');
@@ -769,6 +771,7 @@ describe('composeCommandRuntime', () => {
       try {
         const acqFallback = await fixtureInheritRt.ports.goodsPublish.sourceFetcher.prepare('123456');
         await acqFallback.fetch();
+        assert.equal(acqFallback.cached, true);
         assert.equal(fixtureBrowser.launches.length, 4);
         assert.equal(fixtureBrowser.launches[3].ownerTag, 'fixture-source-fetch');
         assert.equal(fixtureBrowser.launches[3].closed, true);

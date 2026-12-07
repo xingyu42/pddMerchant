@@ -34,10 +34,10 @@
 ## 环境、数据与代理
 
 - 首次使用：`npx patchright install chromium` → `pdd login` → `pdd doctor`（Node.js >= 24）。统一使用 Patchright 内置 Chromium；自动化始终使用 `headless:true`。
-- 路径基准：`data/`、`config/`、`log/` 等内置目录固定按 `pdd-cli` 仓库根目录解析，跨目录通过 `npm link` 调用 `pdd` 仍读写同一份配置与数据库；用户显式传入的文件参数（如 `goods cost import <file>`）按当前工作目录解析。
+- 路径基准：`data/`、`config/`、`log/` 等内置目录固定按 `pdd-cli` 仓库根目录解析，跨目录通过 `npm link` 调用 `pdd` 仍读写同一份配置与数据库；用户显式传入的文件参数（如 `goods cost import <file>`、`goods publish --source-file <file>`、`goods source fetch --out <file>`）按当前工作目录解析。
 - 账号与加密登录态存在 SQLite（默认 `data/pdd.db`，`PDD_DB_PATH` 覆盖），主密钥 `master.key` 在同目录。两者是敏感文件，保持在仓库之外，备份时一起保存。
 - Mock 模式：`PDD_TEST_ADAPTER=fixture` + `PDD_TEST_FIXTURE_DIR=<dir>`，再用临时 `PDD_DB_PATH` 隔离数据库，可在无浏览器、无真实账号时跑通命令。
 - 日志：CLI 日志写入 `log/cli/YYYY-MM-DD.log`，daemon 日志写入 `log/daemon/YYYY-MM-DD.log`。
-- 上货代理：`goods publish --url` 源商品抓取可选青果代理（`PDD_SOURCE_PROXY_PROVIDER=qingguo`、`PDD_QINGGUO_AUTH_KEY`、`PDD_QINGGUO_AREA`）；启用后失败不回退直连。真实 AuthKey 只放在本地环境变量中，远离仓库、日志与命令行参数。
-- 源抓取浏览器隔离：`goods publish --url` 默认复用商家浏览器会话（`PDD_SOURCE_BROWSER_MODE=inherit`）；传 `--source-headed` 或设置 `PDD_SOURCE_BROWSER_MODE=headed` 时，商家后台维持默认模式，仅消费端源商品抓取使用独立有头浏览器实例并在完成后关闭（`--source-file` 忽略该环境变量）。
+- 上货代理：`goods publish --url` 与 `goods source fetch --url` 的消费端源商品抓取可选青果代理（`PDD_SOURCE_PROXY_PROVIDER=qingguo`、`PDD_QINGGUO_AUTH_KEY`、`PDD_QINGGUO_AREA`）；启用后失败不回退直连。真实 AuthKey 只放在本地环境变量中，远离仓库、日志与命令行参数。
+- 源抓取浏览器隔离：`goods publish --url` 默认复用商家浏览器会话（`PDD_SOURCE_BROWSER_MODE=inherit`）；传 `--source-headed` 或设置 `PDD_SOURCE_BROWSER_MODE=headed` 时，商家后台维持默认模式，仅消费端源商品抓取使用独立有头浏览器实例并在完成后关闭（`--source-file` 忽略该环境变量）。`goods source fetch` 脱离商家会话独立执行，默认使用独立无头浏览器（`isolated-headless`），传入全局 `--headed` 时使用独立有头 `Desktop Natural Profile`（`isolated-headed`）。
 - 其他环境变量见 `.env.example`。

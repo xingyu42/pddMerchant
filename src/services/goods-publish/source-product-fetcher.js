@@ -120,11 +120,14 @@ async function readCachedSource(sourceCache, goodsId, log) {
 
 async function writeCachedSource(sourceCache, goodsId, source, log) {
   try {
-    await sourceCache.write(goodsId, source);
+    const written = await sourceCache.write(goodsId, source);
+    if (written === false) return false;
     log.debug({ goodsId }, 'goods-publish: source cache written');
+    return true;
   } catch (error) {
     log.warn({ goodsId, cache_error: error?.code ?? 'E_UNKNOWN' },
       'goods-publish: source cache write failed');
+    return false;
   }
 }
 
@@ -326,9 +329,14 @@ function createLiveAcquisition({ goodsId, proxyConfig, warnings, clearCache, scr
     deleteConsumerAuthState,
   } = scrapeDeps;
 
+  let cached = false;
+
   return Object.freeze({
     goodsId,
     cacheHit: false,
+    get cached() {
+      return cached;
+    },
     warnings,
     async fetch({
       signal,
@@ -348,6 +356,7 @@ function createLiveAcquisition({ goodsId, proxyConfig, warnings, clearCache, scr
         appendUniqueWarnings(callerWarnings, ['source_proxy_retry_recovered']);
       };
 
+      cached = false;
       let source;
       try {
         log.info({ goodsId }, 'goods-publish: Phase A — scraping source');
@@ -367,7 +376,7 @@ function createLiveAcquisition({ goodsId, proxyConfig, warnings, clearCache, scr
       }
 
       scrapeCooldown.recordSuccess();
-      await writeCachedSource(sourceCache, goodsId, source, log);
+      cached = await writeCachedSource(sourceCache, goodsId, source, log);
       return source;
     },
     clearCache,
@@ -387,6 +396,7 @@ async function prepareSourceAcquisition(goodsUrl, sourceProxyEnv, readProxyConfi
     return Object.freeze({
       goodsId,
       cacheHit: true,
+      cached: true,
       warnings,
       async fetch({ signal } = {}) {
         throwIfAborted(signal);
@@ -414,6 +424,7 @@ async function prepareSourceFromFile(filePath, { cwd, log: _callLog } = {}) {
   return Object.freeze({
     goodsId: source.goodsID,
     cacheHit: false,
+    cached: false,
     warnings,
     async fetch({ signal } = {}) {
       throwIfAborted(signal);
