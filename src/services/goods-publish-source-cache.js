@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { writeFileAtomic } from '../infra/atomic-file.js';
 import { GOODS_PUBLISH_SOURCE_CACHE_DIR } from '../infra/paths.js';
 import {
   normalizeCacheGoodsId,
@@ -30,21 +30,10 @@ export function createSourceGoodsCache({ cacheDir = GOODS_PUBLISH_SOURCE_CACHE_D
       const normalizedId = normalizeCacheGoodsId(goodsId);
       const serialized = serializeSourceCachePayload(normalizedId, source);
       const targetPath = cachePath(cacheDir, normalizedId);
-      const temporaryPath = join(cacheDir, `.${normalizedId}.${process.pid}.${randomUUID()}.tmp`);
 
       await mkdir(cacheDir, { recursive: true });
-      let renamed = false;
-      try {
-        await writeFile(temporaryPath, serialized, {
-          encoding: 'utf8',
-          mode: 0o600,
-        });
-        await rename(temporaryPath, targetPath);
-        renamed = true;
-        return true;
-      } finally {
-        if (!renamed) await rm(temporaryPath, { force: true }).catch(() => {});
-      }
+      await writeFileAtomic(targetPath, serialized, { mode: 0o600 });
+      return true;
     },
 
     async remove(goodsId) {

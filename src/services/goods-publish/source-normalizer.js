@@ -162,10 +162,7 @@ function normalizePriceCents(rawSku, centsKey, yuanKeys) {
 }
 
 function normalizeReferencePriceCents(source) {
-  if (source?.sourceReferencePriceCents != null) {
-    return parseInteger(source.sourceReferencePriceCents);
-  }
-  return parseYuanToFen(source?.linePrice ?? source?.line_price);
+  return normalizePriceCents(source, 'sourceReferencePriceCents', ['linePrice', 'line_price']);
 }
 
 function normalizeThumbUrl(value, issues) {

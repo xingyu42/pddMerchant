@@ -22,6 +22,7 @@ PDD_SCRAPE_SIMULATE=0
 PDD_SCRAPE_SOFTBLOCK_THRESHOLD=<n>
 PDD_SCRAPE_SOFTBLOCK_COOLDOWN_MS=<ms>
 PDD_FULL_COUNT_DISCOUNT_RATE=<0.50-0.99|50-99>
+PDD_SOURCE_BROWSER_MODE=inherit|headed    # 消费端源抓取浏览器隔离模式，默认 inherit（不进公开 config schema）
 PDD_SOURCE_PROXY_PROVIDER=qingguo
 PDD_QINGGUO_AUTH_KEY=<extraction-auth-key>
 PDD_QINGGUO_AREA=<six-digit-area-codes>
@@ -93,6 +94,7 @@ tmp/goods-publish-source-cache/<numeric-goods-id>.json
 - `PDD_QINGGUO_AREA` is optional. When set, it MUST contain one or more six-digit area codes separated by commas; surrounding whitespace is normalized before the value is sent as Qingguo's `area` query parameter. When unset, Qingguo selects a random area.
 - Goods-publish source cache files MUST stay under ignored `tmp/goods-publish-source-cache/`; they are retained only across failed publish attempts and removed after verified draft save or confirmed submit success.
 - `PDD_FULL_COUNT_DISCOUNT_RATE` maps only through `src/infra/config.js` to required runtime field `fullCountDiscountRate`. It accepts `0.50-0.99` or percentage form `50-99` in increments of `0.01`; invalid values MUST fail configuration validation before browser/page writes.
+- `PDD_SOURCE_BROWSER_MODE` is parsed strictly at the composition root (`src/runtime/env.js`, `parseRuntimeEnv`, via `src/infra/source-browser-mode.js`) and MUST NOT be read directly in lower layers. Allowed values are `inherit` (default; empty string also resolves to `inherit`) and `headed`; any other value MUST fail with `E_CONFIG_INVALID`. CLI `--source-headed` overrides `inherit`, and `--source-file` ignores it.
 
 ## 4. Validation & Error Matrix
 
@@ -111,6 +113,7 @@ tmp/goods-publish-source-cache/<numeric-goods-id>.json
 | Qingguo provider enabled with missing credential on cache miss | `E_USAGE` before cost-template, proxy, or PDD live requests |
 | unsupported source proxy provider on cache miss | `E_USAGE`, no direct fallback                                    |
 | Qingguo area contains an invalid code            | `E_USAGE` before proxy extraction                                |
+| `PDD_SOURCE_BROWSER_MODE` non-empty outside `inherit` \| `headed` | `E_CONFIG_INVALID` at `parseRuntimeEnv` before command execution |
 | (n/a) log path configuration                    | removed; fixed `log/cli/`                                       |
 | Playwright browser missing                      | `E_CHROMIUM_MISSING` style diagnostic; user runs install command |
 
@@ -129,6 +132,7 @@ tmp/goods-publish-source-cache/<numeric-goods-id>.json
 - doctor legacy-data tests (`test/e2e/doctor-legacy-storage.e2e.test.js`): detected, absent, and no path/content in JSON or human output。
 - Cooldown/rate-limit tests with fake timers or injectable clock.
 - Source proxy env tests for disabled/default, complete, incomplete, unsupported-provider, optional area normalization/validation, and fixture-bypass behavior; assertions must not print credential values.
+- `PDD_SOURCE_BROWSER_MODE` tests (`test/infra/source-browser-mode.test.js`, `test/runtime/env.test.js`, `test/runtime/command-runtime.test.js`) covering default, empty string, `inherit`/`headed` overrides, and `E_CONFIG_INVALID` rejection.
 
 ## 7. Wrong vs Correct
 

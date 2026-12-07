@@ -31,7 +31,7 @@ npx patchright install chromium
 - Headless 和 headed MUST 统一直接使用 `channel:'chromium'`（Patchright 内置 Chromium），不再尝试系统 `channel:'chrome'` 或保留缺失回退分支。
 - 权限、崩溃、代理、缺失运行时和其他启动错误 MUST 保持原错误对象并直接上抛。
 - 未指定 ownerTag 时，Headless launch contract MUST 精确包含 `headless:true`、`channel:'chromium'` 与 `args:['--enable-gpu']`；headed contract MUST 只包含 `headless:false` 与 `channel:'chromium'`。`--enable-gpu` 只允许 Chromium 做正常硬件探测，不代表硬件验收通过。
-- daemon 的 `ownerTag` 必须匹配 `/^[a-z0-9-]{1,32}$/`，无效值返回 `E_BROWSER_RUNTIME` / `invalid_owner_tag`；有效值为 headless/headed 统一追加 `--pdd-cli-daemon=<ownerTag>`，普通命令保持原参数。
+- 显式传入的 `ownerTag`（daemon 或隔离消费端源抓取会话如 `source-fetch`）必须匹配 `/^[a-z0-9-]{1,32}$/`，无效值返回 `E_BROWSER_RUNTIME` / `invalid_owner_tag`；有效值为 headless/headed 统一追加 `--pdd-cli-daemon=<ownerTag>`，未传入 `ownerTag` 的普通命令保持原参数。
 - MUST NOT 无条件加入 `--use-angle=vulkan`、`--enable-features=Vulkan`、`--ignore-gpu-blocklist` 或其他后端/身份覆盖 flags；缺少兼容 Vulkan userspace 时，Chromium GPU 进程可能持续高 CPU 且阻塞清理。
 - 每个 Browser MUST 绑定 WeakMap RuntimeProfile：模式、`channel:'chromium'`、`browser.version()`、Context 配置；关闭时 MUST 删除。
 - 浏览器版本无法解析时 MUST 返回 `E_BROWSER_RUNTIME`。Headless 平台只支持 `linux`、`win32`、`darwin` 的明确 UA 映射，未知平台 MUST 返回同一错误。
@@ -57,7 +57,7 @@ Headless 固定配置：
 - 手写属性覆盖白名单严格为 `window.outerWidth=1920`、`window.outerHeight=1080`、`screen.availHeight=1050`。MUST 使用原 getter 的 `Proxy` 并保留 descriptor。
 - MUST NOT 修改 webdriver、plugins、WebGL、Canvas、Audio、memory、Client Hints、languages、色深或 GPU。
 - Headed Context MUST 仅设置 `viewport:null`，不得覆盖 UA、locale、timezone、DPR、screen 或窗口属性，不得安装一致性脚本。
-- Consumer Context MUST 继承所属 Browser 的 RuntimeProfile；`proxy` 只能加入该 fresh consumer Context，merchant/login/doctor 保持直连。
+- Consumer Context MUST 继承所属 Browser 的 RuntimeProfile；依据 `ADR-0002`（2026-12-07 修订），消费端 `Source Product Fetch` 可继承调用方共享商家 Browser（`inherit`），或经 `BrowserRuntimePort.withSession({ headed, ownerTag: 'source-fetch' })` 启动独立短生命周期 Browser（`isolated-headed` 绑定 `Desktop Natural Profile`、`isolated-headless` 绑定 `Headless Consistency Profile`），并在该独立 Browser 下派生每轮只读/代理 Context，结束或取消时于 `finally` 确定性关闭独立 Browser 且保留商家会话。`proxy` 只能加入该 fresh consumer Context，merchant/login/doctor 保持直连；所有启动继续严格遵守 `channel:'chromium'` 与封闭的双 Profile 边界。
 - Browser helper 只接收调用方从库中解密出的 `storageState` 对象作为 Context 输入（不落临时文件、不自行写回）：必须有 cookies/origins 数组，否则拒绝；仅复制 `cookies`/`origins` 标准字段，不把 merchant_auth 等元数据传给浏览器。不增加公开参数、不改变 RuntimeProfile。
 - 商家 runner 只能通过 `withMerchantAuthUpdate` 的租约 + CAS 提交保存登录态；消费者代理 Context 不写回共享登录快照。
 

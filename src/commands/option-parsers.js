@@ -1,31 +1,56 @@
 // 在 Commander 解析阶段校验选项（invalidArgument → E_USAGE），不启动浏览器。
 import { InvalidArgumentError } from 'commander';
+import { normalizeJsonFilePath } from '../infra/json-file.js';
 import { isCalendarDate } from '../infra/units.js';
 import { acceptsReportDays } from '../services/operating-report.js';
 
-const PRESERVED_PARSE_ERROR_CODES = new Set(['commander.invalidArgument', 'commander.conflictingOption']);
+const PRESERVED_PARSE_ERROR_CODES = new Set([
+  'commander.invalidArgument',
+  'commander.conflictingOption',
+  'commander.missingMandatoryOptionValue',
+]);
+
+function resolveCommandPath(command) {
+  const segments = [];
+  for (let current = command; current && current.parent; current = current.parent) {
+    segments.unshift(current.name());
+  }
+  return segments.length > 0 ? segments.join('.') : command.name();
+}
 
 export function preserveParseErrorCommand(command) {
-  const commandName = `${command.parent.name()}.${command.name()}`;
   command.exitOverride((error) => {
-    // 参数校验提前后仍保留原报表的 envelope.command。
+    // 参数校验提前后仍保留原命令的 envelope.command。
     if (PRESERVED_PARSE_ERROR_CODES.has(error.code)) {
-      error.commandName = commandName;
+      error.commandName = resolveCommandPath(command);
     }
     throw error;
   });
 }
 
 export function validateParsedOptions(command, validator) {
-  const commandName = `${command.parent.name()}.${command.name()}`;
   command.hook('preAction', (_command, actionCommand) => {
     try {
       validator(actionCommand.opts());
     } catch (error) {
-      if (error instanceof InvalidArgumentError) error.commandName = commandName;
+      if (error instanceof InvalidArgumentError) error.commandName = resolveCommandPath(command);
       throw error;
     }
   });
+}
+
+export function jsonFileArg(label = '文件路径') {
+  return (value) => {
+    const checked = normalizeJsonFilePath(value);
+    if (!checked.ok) {
+      throw new InvalidArgumentError(
+        checked.reason === 'missing_path'
+          ? `${label}不能为空`
+          : `${label}必须使用 .json 扩展名`,
+      );
+    }
+    return checked.path;
+  };
 }
 
 export function nonEmptyStringArg(label) {

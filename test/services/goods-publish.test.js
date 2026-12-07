@@ -1827,7 +1827,25 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         publishGoods(usageHarness.ctx, {}),
         (err) => err instanceof PddCliError && err.code === 'E_USAGE' && err.exitCode === ExitCodes.USAGE,
       );
+      await assert.rejects(
+        publishGoods(usageHarness.ctx, { url: null, sourceFile: null }),
+        (err) => err instanceof PddCliError
+          && err.code === 'E_USAGE'
+          && err.exitCode === ExitCodes.USAGE
+          && err.message.includes('必须提供 --url 或 --source-file'),
+      );
       assert.equal(usageHarness.transport.calls.length, 0);
+
+      seedConsumerAccount();
+      const urlWithNullFileHarness = await makePublishCtx();
+      const urlWithNullFileResult = await publishGoods(
+        urlWithNullFileHarness.ctx,
+        { url: '123456', sourceFile: null },
+        { sourceHeaded: true },
+      );
+      assert.equal(urlWithNullFileResult.data.status, '草稿');
+      assert.equal(urlWithNullFileHarness.browserPort.launches[1].headed, true);
+      assert.equal(urlWithNullFileHarness.browserPort.launches[1].closed, true);
 
       const failHarness = await makePublishCtx({
         openBrowserSession: false,

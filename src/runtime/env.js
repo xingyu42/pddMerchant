@@ -1,7 +1,7 @@
 import { PddCliError, ExitCodes } from '../infra/errors.js';
+import { normalizeSourceBrowserMode } from '../infra/source-browser-mode.js';
 
 const VALID_MODES = new Set(['live', 'fixture']);
-const VALID_SOURCE_BROWSER_MODES = new Set(['inherit', 'headed']);
 
 function parsePositiveSafeInt(raw) {
   if (raw === undefined || raw === null || raw === '') return null;
@@ -34,24 +34,6 @@ function resolveRuntimeMode(sourceEnv, mode) {
   return mode;
 }
 
-function resolveSourceBrowserMode(sourceEnv) {
-  const raw = sourceEnv.PDD_SOURCE_BROWSER_MODE;
-  if (raw === undefined || raw === '') return 'inherit';
-  if (typeof raw !== 'string' || !VALID_SOURCE_BROWSER_MODES.has(raw)) {
-    throw new PddCliError({
-      code: 'E_CONFIG_INVALID',
-      message: `Unsupported PDD_SOURCE_BROWSER_MODE: ${String(raw)}`,
-      detail: {
-        source: 'runtime',
-        reason: 'invalid_source_browser_mode',
-        value: raw ?? null,
-      },
-      exitCode: ExitCodes.GENERAL,
-    });
-  }
-  return raw;
-}
-
 function collectPrefixedEnv(sourceEnv) {
   const testEntries = {};
   const sourceProxyEntries = {};
@@ -77,7 +59,10 @@ function collectPrefixedEnv(sourceEnv) {
 export function parseRuntimeEnv(env = process.env, { mode } = {}) {
   const sourceEnv = env && typeof env === 'object' ? env : {};
   const resolvedMode = resolveRuntimeMode(sourceEnv, mode);
-  const sourceBrowserMode = resolveSourceBrowserMode(sourceEnv);
+  const sourceBrowserMode = normalizeSourceBrowserMode(sourceEnv.PDD_SOURCE_BROWSER_MODE, {
+    allowEmpty: true,
+    label: 'PDD_SOURCE_BROWSER_MODE',
+  });
   const isFixture = resolvedMode === 'fixture';
   const { testEntries, sourceProxyEntries } = collectPrefixedEnv(sourceEnv);
 
