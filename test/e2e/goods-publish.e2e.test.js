@@ -420,16 +420,22 @@ describe('goods templates and goods publish fixture E2E', () => {
         { cwd: workDir, env: unseededSandbox.env },
       );
       assert.equal(missingUrlRun.status, 2, missingUrlRun.stderr);
-      assert.equal(JSON.parse(missingUrlRun.stdout.trim()).error.code, 'E_USAGE');
+      const missingUrlEnv = JSON.parse(missingUrlRun.stdout.trim());
+      assert.equal(missingUrlEnv.command, 'goods.source.fetch');
+      assert.equal(missingUrlEnv.error.code, 'E_USAGE');
+      assert.equal(missingUrlEnv.error.detail?.commander_code, 'commander.missingMandatoryOptionValue');
 
-      const badExtRun = await spawnNode(
-        ['--import', preloadUrl, cliPath, 'goods', 'source', 'fetch', '--url', '123456', '--out', 'bad.txt', '--json'],
-        { cwd: workDir, env: unseededSandbox.env },
-      );
-      assert.equal(badExtRun.status, 2, badExtRun.stderr);
-      const badExtEnv = JSON.parse(badExtRun.stdout.trim());
-      assert.equal(badExtEnv.command, 'goods.source.fetch');
-      assert.equal(badExtEnv.error.code, 'E_USAGE');
+      for (const badOut of ['bad.txt', '.json', '   ']) {
+        const badExtRun = await spawnNode(
+          ['--import', preloadUrl, cliPath, 'goods', 'source', 'fetch', '--url', '123456', '--out', badOut, '--json'],
+          { cwd: workDir, env: { ...unseededSandbox.env, PDD_SOURCE_BROWSER_MODE: 'invalid' } },
+        );
+        assert.equal(badExtRun.status, 2, `${badOut}: ${badExtRun.stderr}`);
+        const badExtEnv = JSON.parse(badExtRun.stdout.trim());
+        assert.equal(badExtEnv.command, 'goods.source.fetch', badOut);
+        assert.equal(badExtEnv.error.code, 'E_USAGE', badOut);
+        assert.equal(badExtEnv.error.detail?.commander_code, 'commander.invalidArgument', badOut);
+      }
 
       for (const badOut of ['folder.json', 'missing-parent/out.json']) {
         const ioFailRun = await spawnNode(

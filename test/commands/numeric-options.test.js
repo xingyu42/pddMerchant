@@ -2,7 +2,8 @@ import { it } from 'vitest';
 import assert from 'node:assert/strict';
 import { Command, InvalidArgumentError } from 'commander';
 import {
-  goodsIdArg, goodsIdListArg, integerArg, nonEmptyStringArg, reportDaysArg, shanghaiTimeBoundArg, starsArg,
+  goodsIdArg, goodsIdListArg, integerArg, jsonFileArg, nonEmptyStringArg,
+  preserveParseErrorCommand, reportDaysArg, shanghaiTimeBoundArg, starsArg,
 } from '../../src/commands/option-parsers.js';
 import { register as registerDiagnose } from '../../src/commands/registry/diagnose.js';
 import { register as registerGoods } from '../../src/commands/registry/goods.js';
@@ -118,4 +119,56 @@ it('parses a single goods id and a deduplicated ascending star list', () => {
   for (const value of ['0', '-1', '1.5', 'abc', '', '101,102']) assert.throws(() => goodsIdArg(value), InvalidArgumentError);
   assert.deepEqual(starsArg('5, 1,5'), ['1', '5']);
   for (const value of ['0', '6', '1,,2', 'a', '', '1.5']) assert.throws(() => starsArg(value), InvalidArgumentError);
+});
+
+it('validates non-empty .json file options at parse time', () => {
+  const parseOut = jsonFileArg('导出文件');
+  assert.equal(parseOut(' exports/out.json '), 'exports/out.json');
+  assert.equal(parseOut('OUT.JSON'), 'OUT.JSON');
+  for (const bad of ['', '   ', 'bad.txt', 'noext', '.json', 'dir/.json', 'out.json/', 'out.json\\']) {
+    assert.throws(() => parseOut(bad), InvalidArgumentError, bad);
+  }
+});
+
+it('preserves full nested command names across parent chains including missing mandatory options', () => {
+  const createProgram = () => {
+    const program = new Command('pdd');
+    program.configureOutput({ writeErr: () => {} });
+    const nested = program.command('goods').command('source').command('fetch')
+      .requiredOption('--url <url>', 'url')
+      .option('--out <file>', 'out', jsonFileArg('导出文件'))
+      .action(() => {});
+    preserveParseErrorCommand(nested);
+    return program;
+  };
+
+  let badOutErr;
+  try {
+    createProgram().parse(['node', 'pdd', 'goods', 'source', 'fetch', '--url', '123', '--out', 'bad.txt']);
+  } catch (err) {
+    badOutErr = err;
+  }
+  assert.equal(badOutErr?.code, 'commander.invalidArgument');
+  assert.equal(badOutErr?.commandName, 'goods.source.fetch');
+
+  let missingUrlErr;
+  try {
+    createProgram().parse(['node', 'pdd', 'goods', 'source', 'fetch']);
+  } catch (err) {
+    missingUrlErr = err;
+  }
+  assert.equal(missingUrlErr?.code, 'commander.missingMandatoryOptionValue');
+  assert.equal(missingUrlErr?.commandName, 'goods.source.fetch');
+
+  const missingOrderSn = runCli(['orders', 'detail']);
+  assert.equal(missingOrderSn.status, 2);
+  assert.equal(missingOrderSn.envelope.command, 'orders.detail');
+  assert.equal(missingOrderSn.envelope.error.code, 'E_USAGE');
+  assert.equal(missingOrderSn.envelope.error.detail.commander_code, 'commander.missingMandatoryOptionValue');
+
+  const badFetchOut = runCli(['goods', 'source', 'fetch', '--url', '123456', '--out', 'bad.txt']);
+  assert.equal(badFetchOut.status, 2);
+  assert.equal(badFetchOut.envelope.command, 'goods.source.fetch');
+  assert.equal(badFetchOut.envelope.error.code, 'E_USAGE');
+  assert.equal(badFetchOut.envelope.error.detail.commander_code, 'commander.invalidArgument');
 });

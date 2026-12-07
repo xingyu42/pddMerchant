@@ -1,55 +1,45 @@
-import { open } from 'node:fs/promises';
-import { extname } from 'node:path';
 import { PddCliError, ExitCodes } from '../infra/errors.js';
+import { readBoundedJsonFile } from '../infra/json-file.js';
 import { validateCostEntry } from './goods-cost-input.js';
 
-const MAX_BYTES = 1024 * 1024;
+const COST_IMPORT_FILE_MESSAGES = Object.freeze({
+  missing_path: '需要 JSON 文件',
+  invalid_extension: '需要 JSON 文件',
+  not_regular_file: '文件需要普通文件且最多 1 MiB',
+  file_too_large: '文件最多 1 MiB',
+  invalid_utf8: '需要 UTF-8 编码的 JSON 文件',
+  invalid_json: 'JSON 语法错误',
+});
+
 function importInvalid(rowErrors) {
-  return new PddCliError({ code: 'E_COST_IMPORT_INVALID', message: '成本导入文件校验失败',
-    detail: { row_errors: rowErrors }, exitCode: ExitCodes.USAGE });
+  return new PddCliError({
+    code: 'E_COST_IMPORT_INVALID',
+    message: '成本导入文件校验失败',
+    detail: { row_errors: rowErrors },
+    exitCode: ExitCodes.USAGE,
+  });
 }
 
 function fileInvalid(message) {
   return importInvalid([{ row: null, field: null, message }]);
 }
 
-async function readBounded(handle) {
-  const buffer = Buffer.alloc(MAX_BYTES + 1);
-  let offset = 0;
-  while (offset < buffer.length) {
-    const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-    if (bytesRead === 0) break;
-    offset += bytesRead;
+function mapCostImportFileError(reason) {
+  if (reason === 'io_error') {
+    return new PddCliError({
+      code: 'E_COST_IMPORT_IO',
+      message: '无法读取成本导入文件，请检查格式及访问权限',
+      exitCode: ExitCodes.USAGE,
+    });
   }
-  if (offset > MAX_BYTES) throw fileInvalid('文件最多 1 MiB');
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, offset)); }
-  catch { throw fileInvalid('需要 UTF-8 编码的 JSON 文件'); }
-}
-
-async function readImport(file) {
-  if (typeof file !== 'string' || extname(file).toLowerCase() !== '.json') throw fileInvalid('需要 JSON 文件');
-  let handle;
-  try {
-    handle = await open(file, 'r');
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_BYTES) throw fileInvalid('文件需要普通文件且最多 1 MiB');
-    return await readBounded(handle);
-  } catch (error) {
-    if (error instanceof PddCliError) throw error;
-    throw new PddCliError({ code: 'E_COST_IMPORT_IO', message: '无法读取成本导入文件，请检查格式及访问权限', exitCode: ExitCodes.USAGE });
-  } finally { if (handle) await handle.close(); }
-}
-
-function parseRows(text) {
-  let rows;
-  try { rows = JSON.parse(text.replace(/^\uFEFF/, '')); }
-  catch { throw fileInvalid('JSON 语法错误'); }
-  if (!Array.isArray(rows) || rows.length === 0 || rows.length > 5000) throw fileInvalid('需要 1–5000 条成本记录的数组');
-  return rows;
+  return fileInvalid(COST_IMPORT_FILE_MESSAGES[reason] ?? '成本导入文件格式无效');
 }
 
 export async function parseCostImport(file) {
-  const rows = parseRows(await readImport(file));
+  const rows = await readBoundedJsonFile(file, { mapError: mapCostImportFileError });
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > 5000) {
+    throw fileInvalid('需要 1–5000 条成本记录的数组');
+  }
   const entries = [];
   const errors = [];
   const keys = new Map();

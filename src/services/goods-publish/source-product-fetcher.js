@@ -10,6 +10,7 @@ import { resolveConsumerAccountContext } from '../../infra/consumer-account-reso
 import { ExitCodes, PddCliError, softRiskControlDetected } from '../../infra/errors.js';
 import { getLogger } from '../../infra/logger.js';
 import { appendUniqueWarnings } from '../../infra/output.js';
+import { normalizeSourceBrowserMode } from '../../infra/source-browser-mode.js';
 import { defaultSourceGoodsCache } from '../goods-publish-source-cache.js';
 import {
   buildEmptyShellError,
@@ -21,21 +22,7 @@ import { readStructuredSourceFile } from './source-file-reader.js';
 
 const SOURCE_PROXY_MAX_ATTEMPTS = 3;
 const SOURCE_PROXY_RETRY_DELAYS = [500, 1000];
-const SOURCE_BROWSER_MODES = new Set(['inherit', 'headed']);
 const SOURCE_SESSION_MODES = new Set(['inherit', 'isolated-headed', 'isolated-headless']);
-
-function normalizeSourceBrowserMode(mode) {
-  if (mode === undefined) return 'inherit';
-  if (typeof mode !== 'string' || !SOURCE_BROWSER_MODES.has(mode)) {
-    throw new PddCliError({
-      code: 'E_CONFIG_INVALID',
-      message: `Unsupported sourceBrowserMode: ${String(mode)}`,
-      detail: { source: 'runtime', reason: 'invalid_source_browser_mode', mode: mode ?? null },
-      exitCode: ExitCodes.GENERAL,
-    });
-  }
-  return mode;
-}
 
 /** Resolve effective consumer browser session mode from explicit call mode and runtime default. */
 export function resolveSourceSessionMode(sourceSessionMode, sourceBrowserMode = 'inherit') {

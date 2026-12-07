@@ -46,6 +46,11 @@
   - `goods list` 默认仍省略 `skus` 键，新增 `--with-skus` 选项在同一条请求内按需展开每个商品的 `skus[]`（`sku_id`、`spec`、`out_sku_sn`、`quantity`、`on_sale`，缺失与 `[]` 区分），并在 `headline` 末尾追加 1 行规格统计。
   - `goods list --low-stock` 模式的 `skus[]` 同步透出 `out_sku_sn`。
 
+- **`goods source fetch` 独立源商品抓取与 v4 导出**：新增本地命令 `pdd goods source fetch --url <链接|goods_id> [--out <file.json>]`（`ADR-0008` `local` 生命周期，无需商家登录、切店或运费模板查询，拒绝 `--all-accounts`）。支持复用全局 `--headed`（以独立 `Desktop Natural Profile` 有头浏览器运行，默认 `isolated-headless`）与 `--consumer-account <ref>`，命中 v4 临时源缓存时跳过浏览器与代理消耗，并完整保留代理重试、空壳冷却记录与消费者账号降级处置；可选 `--out <file.json>` 在解析阶段校验 `.json` 扩展名（非法参数以 `E_USAGE` 退出码 2 失败），按当前工作目录以同目录临时文件原子重命名导出标准 v4 JSON（不自动创建缺失父目录，目录或写失败返回脱敏 `E_SOURCE_FILE_IO`，退出码 2）。stdout 仅返回脱敏计数、元单位价格、类目 ID 与导出路径，不输出原始图片 URL、SKU/属性详情或链接查询参数。
+- **`goods publish` 结构化货源导入与消费端浏览器隔离**：
+  - `goods publish` 新增 `--source-file <file.json>` 与 `--url <url>` 互斥且二选一必填（冲突或同缺在解析阶段以 `E_USAGE` 退出码 2 失败）。`--source-file` 按当前工作目录读取 UTF-8 `.json`（不超过 `1 MiB`，兼容直接结构化货源对象与 v4 导出信封），在 `prepare_source` 阶段早于运费模板查询与草稿创建完成 v4 写安全校验（读写失败返回 `E_SOURCE_FILE_IO`，格式或字段缺失返回 `E_SOURCE_FILE_INVALID`，退出码均为 2；导出序列化校验失败的 `E_SOURCE_FILE_INVALID` 退出码为 6），全程跳过消费者账号解析、软封冷却、代理配置与租约、消费端浏览器与临时源缓存读写删。
+  - 新增 `--source-headed` 开关（与 `--source-file` 互斥）及环境变量 `PDD_SOURCE_BROWSER_MODE=inherit|headed`（默认 `inherit`，非法取值在运行时装配阶段返回 `E_CONFIG_INVALID`，退出码 1；`--source-file` 忽略该环境变量）：保持商家后台默认运行模式不变，仅将消费端 `Source Product Fetch` 隔离至独立 `Desktop Natural Profile` 浏览器实例（`ownerTag: 'source-fetch'`，复用覆盖最多 3 次代理重试并在结束或取消时立即关闭）。
+
 ### Fixed
 
 - **订单详情售后状态**：平台仅在 `after_sales_status_code` 提供数字码时，按该码映射订单级售后状态；订单列表、统计、诊断和商品净利润口径保持不变。

@@ -19,7 +19,8 @@ import * as traffic from '../goods/traffic.js';
 import * as receipt from '../goods/receipt.js';
 import * as reviews from '../goods/reviews.js';
 import {
-  goodsIdArg, goodsIdListArg, integerArg, preserveParseErrorCommand, starsArg, validateParsedOptions, withReportDays,
+  goodsIdArg, goodsIdListArg, integerArg, jsonFileArg, preserveParseErrorCommand, starsArg, validateParsedOptions,
+  withReportDays,
 } from '../option-parsers.js';
 import { GOODS_REVIEWS_REPORT } from '../../services/reviews.js';
 import { GOODS_TRAFFIC_REPORT } from '../../services/goods-traffic.js';
@@ -175,13 +176,8 @@ function registerSource(goods, wireAction) {
     .command('fetch')
     .description('独立抓取拼多多消费端源商品数据并写入临时缓存（可选导出 v4 结构化 JSON）')
     .requiredOption('--url <url>', '源商品链接或纯数字 goods_id')
-    .option('--out <file>', '导出标准 v4 结构化货源 JSON 文件（.json，按当前工作目录解析）');
-  fetchCommand.exitOverride((error) => {
-    if (error?.code && String(error.code).startsWith('commander.')) {
-      error.commandName = 'goods.source.fetch';
-    }
-    throw error;
-  });
+    .option('--out <file>', '导出标准 v4 结构化货源 JSON 文件（.json，按当前工作目录解析）', jsonFileArg('导出文件'));
+  preserveParseErrorCommand(fetchCommand);
   wireAction(fetchCommand, 'goods.source.fetch', sourceFetch.run);
 }
 

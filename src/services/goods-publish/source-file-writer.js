@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { writeFileAtomic } from '../../infra/atomic-file.js';
 import { ExitCodes, PddCliError } from '../../infra/errors.js';
+import { normalizeJsonFilePath } from '../../infra/json-file.js';
 import { serializeSourceCachePayload } from './source-normalizer.js';
 
 function invalidOutOption(reason, message) {
@@ -34,14 +35,14 @@ function sourceExportIoError(fsCode, reason = 'io_error') {
 /** Validate optional `--out <file>` against `.json` extension and resolve relative to `cwd`. */
 export function validateSourceOutPath(outFile, { cwd = process.cwd() } = {}) {
   if (outFile === undefined || outFile === null) return null;
-  if (typeof outFile !== 'string' || outFile.trim() === '') {
-    throw invalidOutOption('missing_path', '导出文件路径不能为空');
+  const checked = normalizeJsonFilePath(outFile);
+  if (!checked.ok) {
+    const message = checked.reason === 'missing_path'
+      ? '导出文件路径不能为空'
+      : '导出文件必须使用 .json 扩展名';
+    throw invalidOutOption(checked.reason, message);
   }
-  const trimmed = outFile.trim();
-  if (extname(trimmed).toLowerCase() !== '.json') {
-    throw invalidOutOption('invalid_extension', '导出文件必须使用 .json 扩展名');
-  }
-  return resolve(cwd, trimmed);
+  return resolve(cwd, checked.path);
 }
 
 function serializeExportPayload(goodsId, source, clock) {
@@ -83,22 +84,11 @@ export async function writeStructuredSourceExport(targetPath, goodsId, source, {
   const serialized = serializeExportPayload(goodsId, source, clock);
   await assertExportTargetNotDirectory(targetPath);
 
-  const dir = dirname(targetPath);
-  const tempPath = join(dir, `.${basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`);
-  let renamed = false;
-
   try {
-    await writeFile(tempPath, serialized, 'utf8');
-    await rename(tempPath, targetPath);
-    renamed = true;
-    return targetPath;
+    return await writeFileAtomic(targetPath, serialized);
   } catch (error) {
     if (error instanceof PddCliError) throw error;
     const reason = error?.code === 'EISDIR' ? 'target_is_directory' : 'io_error';
     throw sourceExportIoError(error?.code, reason);
-  } finally {
-    if (!renamed) {
-      await rm(tempPath, { force: true }).catch(() => {});
-    }
   }
 }

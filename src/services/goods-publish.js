@@ -150,7 +150,7 @@ function resolveGoodsPublishPort(ctx) {
   }
   throw new PddCliError({
     code: 'E_CONFIG_INVALID',
-    message: 'publishGoodsFromLink: GoodsPublishPort is required',
+    message: 'publishGoods: GoodsPublishPort is required',
     hint: '请通过命令运行时或 ctx.goodsPublish 注入 GoodsPublishPort 实例',
     detail: { source: 'runtime', reason: 'goods_publish_port_missing' },
     exitCode: ExitCodes.GENERAL,
@@ -295,26 +295,23 @@ export async function publishGoodsFromLink(ctx, goodsUrl, opts = {}) {
   return runPublishWithSpec(ctx, { kind: 'url', goodsUrl, sourceGoodsId }, opts);
 }
 
-/** Fetch a consumer-side source product standalone without merchant session or freight templates. */
-export async function fetchSourceGoods(ctx, goodsUrl, opts = {}) {
-  const outFile = opts.outFile !== undefined ? opts.outFile : ctx?.config?.out;
-  const outTarget = validateSourceOutPath(outFile, { cwd: opts.cwd ?? process.cwd() });
-  const sourceFetcher = resolveSourceFetcher(ctx);
-  const warnings = [];
-  let sourceCached = false;
-  const getSourceCached = () => sourceCached;
-
-  const goodsId = await runPublishStage('parse_url', getSourceCached, () => parseGoodsUrl(goodsUrl));
+async function scrapeStandaloneSource({
+  ctx,
+  sourceFetcher,
+  goodsUrl,
+  headed,
+  consumerAccount,
+  warnings,
+  getSourceCached,
+  setSourceCached,
+}) {
   const acquisition = await runPublishStage('prepare_source', getSourceCached, async () => {
     const prepared = await sourceFetcher.prepare(goodsUrl, { log: ctx?.log });
-    sourceCached = Boolean(prepared?.cacheHit);
+    setSourceCached(Boolean(prepared?.cacheHit));
     return prepared;
   });
 
-  const headed = opts.headed ?? Boolean(ctx?.config?.headed);
-  const consumerAccount = opts.consumerAccount ?? ctx?.config?.consumerAccount;
   const sourceSessionMode = headed ? 'isolated-headed' : 'isolated-headless';
-
   const source = await runPublishStage('scrape_source', getSourceCached, async () => {
     const fetched = await acquisition.fetch({
       signal: ctx?.signal,
@@ -325,6 +322,30 @@ export async function fetchSourceGoods(ctx, goodsUrl, opts = {}) {
     });
     appendUniqueWarnings(warnings, acquisition.warnings);
     return fetched;
+  });
+
+  return { acquisition, source };
+}
+
+/** Fetch a consumer-side source product standalone without merchant session or freight templates. */
+export async function fetchSourceGoods(ctx, goodsUrl, opts = {}) {
+  const outFile = opts.outFile !== undefined ? opts.outFile : ctx?.config?.out;
+  const outTarget = validateSourceOutPath(outFile, { cwd: opts.cwd ?? process.cwd() });
+  const sourceFetcher = resolveSourceFetcher(ctx);
+  const warnings = [];
+  let sourceCached = false;
+  const getSourceCached = () => sourceCached;
+
+  const goodsId = await runPublishStage('parse_url', getSourceCached, () => parseGoodsUrl(goodsUrl));
+  const { acquisition, source } = await scrapeStandaloneSource({
+    ctx,
+    sourceFetcher,
+    goodsUrl,
+    headed: opts.headed ?? Boolean(ctx?.config?.headed),
+    consumerAccount: opts.consumerAccount ?? ctx?.config?.consumerAccount,
+    warnings,
+    getSourceCached,
+    setSourceCached: (value) => { sourceCached = value; },
   });
 
   const exportedFile = outTarget
@@ -349,13 +370,12 @@ export async function fetchSourceGoods(ctx, goodsUrl, opts = {}) {
   };
 }
 
-/** Publish a product from mutually exclusive `--url` or `--source-file` input. */
-export async function publishGoods(ctx, sourceInput = {}, opts = {}) {
+function resolvePublishSourceInput(sourceInput, sourceHeaded) {
   const { url, sourceFile } = sourceInput ?? {};
-  const hasUrl = typeof url === 'string' && url.trim() !== '';
-  const hasSourceFile = typeof sourceFile === 'string' && sourceFile.trim() !== '';
+  const hasUrl = url != null;
+  const hasSourceFile = sourceFile != null;
 
-  if (url !== undefined && sourceFile !== undefined) {
+  if (hasUrl && hasSourceFile) {
     throw new PddCliError({
       code: 'E_USAGE',
       message: '--url 与 --source-file 不能同时使用',
@@ -363,7 +383,7 @@ export async function publishGoods(ctx, sourceInput = {}, opts = {}) {
       exitCode: ExitCodes.USAGE,
     });
   }
-  if (opts?.sourceHeaded && (hasSourceFile || sourceFile !== undefined)) {
+  if (sourceHeaded && hasSourceFile) {
     throw new PddCliError({
       code: 'E_USAGE',
       message: '--source-file 与 --source-headed 不能同时使用',
@@ -372,8 +392,6 @@ export async function publishGoods(ctx, sourceInput = {}, opts = {}) {
     });
   }
   if (!hasUrl && !hasSourceFile) {
-    if (url !== undefined) return publishGoodsFromLink(ctx, url, opts);
-    if (sourceFile !== undefined) return runPublishWithSpec(ctx, { kind: 'file', sourceFile }, opts);
     throw new PddCliError({
       code: 'E_USAGE',
       message: '必须提供 --url 或 --source-file 参数之一',
@@ -381,9 +399,16 @@ export async function publishGoods(ctx, sourceInput = {}, opts = {}) {
       exitCode: ExitCodes.USAGE,
     });
   }
+  return hasSourceFile ? { kind: 'file', sourceFile } : { kind: 'url', url };
+}
 
-  if (hasSourceFile) return runPublishWithSpec(ctx, { kind: 'file', sourceFile }, opts);
-  return publishGoodsFromLink(ctx, url, opts);
+/** Publish a product from mutually exclusive `--url` or `--source-file` input. */
+export async function publishGoods(ctx, sourceInput = {}, opts = {}) {
+  const target = resolvePublishSourceInput(sourceInput, Boolean(opts?.sourceHeaded));
+  if (target.kind === 'file') {
+    return runPublishWithSpec(ctx, target, opts);
+  }
+  return publishGoodsFromLink(ctx, target.url, opts);
 }
 
 async function runPublishFlow(ctx, sourceSpec, opts = {}) {

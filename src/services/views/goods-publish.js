@@ -60,13 +60,21 @@ function arrayCount(value) {
   return Array.isArray(value) ? value.length : null;
 }
 
+function resolvePositivePriceCents(record, centsKey, yuanKeys) {
+  const explicitCents = toFiniteNumber(record?.[centsKey]);
+  const cents = explicitCents !== null
+    ? explicitCents
+    : parseYuanToFen(yuanKeys.map((key) => record?.[key]).find((value) => value != null));
+  return cents !== null && cents > 0 ? cents : null;
+}
+
 function resolveGroupPriceRangeYuan(skus) {
   if (!Array.isArray(skus) || skus.length === 0) {
     return { min: null, max: null };
   }
   const cents = skus
-    .map((sku) => toFiniteNumber(sku?.sourcePriceCents) ?? parseYuanToFen(sku?.groupPrice ?? sku?.group_price))
-    .filter((value) => value !== null && value > 0);
+    .map((sku) => resolvePositivePriceCents(sku, 'sourcePriceCents', ['groupPrice', 'group_price']))
+    .filter((value) => value !== null);
   if (cents.length === 0) {
     return { min: null, max: null };
   }
@@ -77,9 +85,8 @@ function resolveGroupPriceRangeYuan(skus) {
 }
 
 function resolveReferencePriceYuan(source) {
-  const cents = toFiniteNumber(source?.sourceReferencePriceCents)
-    ?? parseYuanToFen(source?.linePrice ?? source?.line_price);
-  return cents !== null && cents > 0 ? yuanFromFen(cents) : null;
+  const cents = resolvePositivePriceCents(source, 'sourceReferencePriceCents', ['linePrice', 'line_price']);
+  return cents !== null ? yuanFromFen(cents) : null;
 }
 
 function sourceFetchHeadline(view) {
