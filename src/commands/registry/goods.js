@@ -145,7 +145,8 @@ function registerPublishing(goods, wireAction) {
     .command('publish')
     .description('从 PDD 商品链接或本地结构化货源 JSON 文件上货（默认创建草稿，--confirm 提交发布）')
     .addOption(new Option('--url <url>', '源商品链接或纯数字 goods_id（与 --source-file 互斥）').conflicts('sourceFile'))
-    .addOption(new Option('--source-file <file>', '本地结构化货源 JSON 文件路径（按当前工作目录解析，与 --url 互斥）').conflicts('url'))
+    .addOption(new Option('--source-file <file>', '本地结构化货源 JSON 文件路径（按当前工作目录解析，与 --url、--source-headed 互斥）').conflicts(['url', 'sourceHeaded']))
+    .addOption(new Option('--source-headed', '仅以有头独立浏览器执行消费端源商品抓取（商家后台保持默认运行模式，与 --source-file 互斥）').conflicts('sourceFile'))
     .option('--confirm', '直接提交发布（默认仅创建草稿）')
     .option('--cost-template <id>', '运费模板 ID（默认取第一个）');
   preserveParseErrorCommand(publishCommand);

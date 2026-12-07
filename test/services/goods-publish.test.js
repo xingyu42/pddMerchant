@@ -562,6 +562,7 @@ async function makePublishCtx({
     scrapeCooldown,
     sourceProxyEnv: parsedEnv.sourceProxyEnv,
     scrapeSimulate: parsedEnv.scrapeSimulate,
+    sourceBrowserMode: parsedEnv.sourceBrowserMode,
     browserPort,
     browserSession,
     observePage: effectiveObserve,
@@ -1839,6 +1840,129 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           && err.detail?.source_cached === false,
       );
       assert.equal(readFileSync(validFile, 'utf8'), raw);
+    });
+  });
+
+  describe('consumer browser session isolation in publishGoods', () => {
+    it('isolates consumer fetch under --source-headed and PDD_SOURCE_BROWSER_MODE=headed across direct and 3-attempt proxy retries while keeping merchant session open', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+      seedConsumerAccount();
+
+      // 1. Default inherit reuses merchant browserSession
+      const inheritHarness = await makePublishCtx();
+      const inheritResult = await publishGoods(inheritHarness.ctx, { url: '123456' });
+      assert.equal(inheritResult.data.status, '草稿');
+      assert.equal(inheritHarness.browserPort.launches.length, 1);
+      assert.equal(inheritHarness.browserPort.launches[0].ownerTag, 'test-goods-publish');
+      assert.equal(inheritHarness.browserPort.launches[0].closed, false);
+      assert.equal(inheritHarness.browserPort.derivedContexts.length, 1);
+      assert.equal(
+        inheritHarness.browserPort.derivedContexts[0].profile,
+        inheritHarness.browserPort.launches[0].profile,
+      );
+
+      // 2. --source-headed launches isolated { headed: true, ownerTag: 'source-fetch' } and reuses it across 3 proxy retries
+      let proxyCall = 0;
+      const acquireProxyLease = vi.fn(async () => {
+        proxyCall += 1;
+        if (proxyCall === 1) {
+          throw new PddCliError({ code: 'E_PROXY_UNAVAILABLE', message: 'busy', exitCode: ExitCodes.NETWORK });
+        }
+        return {
+          provider: 'qingguo',
+          server: `http://198.51.100.${proxyCall}:42001`,
+          expiresAt: Date.now() + 120_000,
+          area: '330100',
+          isp: '电信',
+          requestIdHash: `fp:req${proxyCall}`,
+        };
+      });
+      let observeCall = 0;
+      const observePage = vi.fn(async (page) => {
+        observeCall += 1;
+        if (observeCall === 1) throw new Error('page.goto: net::ERR_PROXY_CONNECTION_FAILED');
+        return { earlyObservation: null, observation: makeExtractedSource(), pageUrl: page.url() };
+      });
+
+      const headedHarness = await makePublishCtx({
+        env: qingguoProxyEnv,
+        acquireProxyLease,
+        observePage,
+      });
+      const pending = publishGoods(headedHarness.ctx, { url: '123456' }, { sourceHeaded: true });
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(1000);
+      const headedResult = await pending;
+
+      assert.equal(headedResult.data.status, '草稿');
+      assert.deepEqual(headedResult.warnings, ['source_proxy_retry_recovered']);
+      assert.equal(headedHarness.browserPort.launches.length, 2);
+      assert.equal(headedHarness.browserPort.launches[1].headed, true);
+      assert.equal(headedHarness.browserPort.launches[1].ownerTag, 'source-fetch');
+      assert.equal(headedHarness.browserPort.launches[1].closed, true);
+      assert.equal(headedHarness.browserPort.launches[0].closed, false);
+      assert.equal(headedHarness.browserPort.derivedContexts.length, 2);
+      assert.ok(headedHarness.browserPort.derivedContexts.every(
+        (c) => c.profile === headedHarness.browserPort.launches[1].profile && c.profile.mode === 'headed' && c.closed,
+      ));
+      assert.ok(headedHarness.transport.calls.every((call) => call.page === headedHarness.ctx.page));
+      const merchantCtxCheck = await headedHarness.browserPort.deriveConsumerContext(headedHarness.ctx.browserSession);
+      await merchantCtxCheck.close();
+
+      // 3. PDD_SOURCE_BROWSER_MODE=headed activates isolated-headed without --source-headed
+      const envHeadedHarness = await makePublishCtx({
+        env: { PDD_SOURCE_BROWSER_MODE: 'headed' },
+      });
+      const envResult = await publishGoods(envHeadedHarness.ctx, { url: '123456' });
+      assert.equal(envResult.data.status, '草稿');
+      assert.equal(envHeadedHarness.browserPort.launches.length, 2);
+      assert.equal(envHeadedHarness.browserPort.launches[1].headed, true);
+      assert.equal(envHeadedHarness.browserPort.launches[1].ownerTag, 'source-fetch');
+      assert.equal(envHeadedHarness.browserPort.launches[1].closed, true);
+      assert.equal(envHeadedHarness.browserPort.launches[0].closed, false);
+
+      vi.useRealTimers();
+    });
+
+    it('ignores PDD_SOURCE_BROWSER_MODE=headed for --source-file and rejects --source-file + --source-headed with E_USAGE', async () => {
+      const dir = makeTempSourceDir();
+      const sourceFile = join(dir, 'source.json');
+      writeFileSync(sourceFile, JSON.stringify({
+        goodsID: '123456',
+        goodsName: 'Synthetic Cotton Tee',
+        catID: 1003,
+        catID1: 1001,
+        catID2: 1002,
+        catID3: 1003,
+        linePrice: '59',
+        carousel: ['https://img.pddpic.com/carousel-1.jpg'],
+        skuDimensions: [{ name: '颜色', values: [{ id: '1', text: '白色' }] }],
+        skus: [{
+          skuID: 'sku-w',
+          groupPrice: '14.70',
+          normalPrice: '25.80',
+          quantity: 10,
+          thumbUrl: 'https://img.pddpic.com/white.jpg',
+          specValues: { 颜色: '白色' },
+        }],
+        goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' }],
+      }), 'utf8');
+
+      const fileHarness = await makePublishCtx({
+        openBrowserSession: false,
+        env: { PDD_SOURCE_BROWSER_MODE: 'headed' },
+      });
+      const result = await publishGoods(fileHarness.ctx, { sourceFile });
+      assert.equal(result.data.status, '草稿');
+      assert.equal(fileHarness.browserPort.launches.length, 0);
+      assert.equal(fileHarness.browserPort.derivedContexts.length, 0);
+
+      await assert.rejects(
+        publishGoods(fileHarness.ctx, { sourceFile }, { sourceHeaded: true }),
+        (err) => err instanceof PddCliError && err.code === 'E_USAGE' && err.exitCode === ExitCodes.USAGE,
+      );
+      assert.equal(fileHarness.browserPort.launches.length, 0);
     });
   });
 });

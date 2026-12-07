@@ -39,4 +39,5 @@
 - Mock 模式：`PDD_TEST_ADAPTER=fixture` + `PDD_TEST_FIXTURE_DIR=<dir>`，再用临时 `PDD_DB_PATH` 隔离数据库，可在无浏览器、无真实账号时跑通命令。
 - 日志：CLI 日志写入 `log/cli/YYYY-MM-DD.log`，daemon 日志写入 `log/daemon/YYYY-MM-DD.log`。
 - 上货代理：`goods publish --url` 源商品抓取可选青果代理（`PDD_SOURCE_PROXY_PROVIDER=qingguo`、`PDD_QINGGUO_AUTH_KEY`、`PDD_QINGGUO_AREA`）；启用后失败不回退直连。真实 AuthKey 只放在本地环境变量中，远离仓库、日志与命令行参数。
+- 源抓取浏览器隔离：`goods publish --url` 默认复用商家浏览器会话（`PDD_SOURCE_BROWSER_MODE=inherit`）；传 `--source-headed` 或设置 `PDD_SOURCE_BROWSER_MODE=headed` 时，商家后台维持默认模式，仅消费端源商品抓取使用独立有头浏览器实例并在完成后关闭（`--source-file` 忽略该环境变量）。
 - 其他环境变量见 `.env.example`。

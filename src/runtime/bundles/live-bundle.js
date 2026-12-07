@@ -40,6 +40,7 @@ export function createLiveBundle({ seal, clock, env, overrides = {}, includeCons
       scrapeCooldown,
       sourceProxyEnv: parsedEnv.sourceProxyEnv,
       scrapeSimulate: parsedEnv.scrapeSimulate,
+      sourceBrowserMode: parsedEnv.sourceBrowserMode,
       browserPort,
       sleep: clock.sleep,
       now: clock.now,

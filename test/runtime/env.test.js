@@ -105,4 +105,21 @@ describe('parseRuntimeEnv whitelist parser', () => {
       assert.equal(invalid.patrolIntervalMs, null);
     }
   });
+
+  it('parses PDD_SOURCE_BROWSER_MODE in live and fixture modes and rejects invalid values with E_CONFIG_INVALID', () => {
+    assert.equal(parseRuntimeEnv({}).sourceBrowserMode, 'inherit');
+    assert.equal(parseRuntimeEnv({ PDD_SOURCE_BROWSER_MODE: '' }).sourceBrowserMode, 'inherit');
+    assert.equal(parseRuntimeEnv({ PDD_SOURCE_BROWSER_MODE: 'inherit' }).sourceBrowserMode, 'inherit');
+    assert.equal(parseRuntimeEnv({ PDD_SOURCE_BROWSER_MODE: 'headed' }).sourceBrowserMode, 'headed');
+    assert.equal(parseRuntimeEnv({ PDD_SOURCE_BROWSER_MODE: 'headed' }, { mode: 'fixture' }).sourceBrowserMode, 'headed');
+
+    for (const invalidValue of ['headless', 'isolated-headed', 'HEADED', '1', 'true', ' ', null]) {
+      assert.throws(
+        () => parseRuntimeEnv({ PDD_SOURCE_BROWSER_MODE: invalidValue }),
+        (err) => err?.code === 'E_CONFIG_INVALID'
+          && err.detail?.source === 'runtime'
+          && err.detail?.reason === 'invalid_source_browser_mode',
+      );
+    }
+  });
 });

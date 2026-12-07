@@ -402,4 +402,51 @@ describe('Live BrowserRuntimePort ADR-0002 & ADR-0003 contracts', () => {
     assert.equal(result, 'main-world-result');
     assert.deepEqual(evaluate.mock.calls, [[fn, { id: 1 }, undefined, false]]);
   });
+
+  it('supports isolated headed source-fetch sessions without disrupting sibling merchant sessions or daemon orphan reclaim', async () => {
+    const fake = createFakeChromium({ version: '136.0.7103.92' });
+    const kill = vi.fn();
+    const runtime = createLiveBrowserRuntime({
+      loadChromium: async () => fake.chromium,
+      platform: 'linux',
+      dbPrefix: 'deadbeef',
+      kill,
+      listProcesses: () => [
+        { pid: 31, imageName: 'chrome', commandLine: 'chrome --pdd-cli-daemon=source-fetch' },
+      ],
+    });
+
+    const merchant = await runtime.openSession({ headed: false });
+    try {
+      await runtime.withSession({ headed: true, ownerTag: 'source-fetch' }, async (isolated) => {
+        const consumer = await runtime.deriveConsumerContext(isolated, {
+          storageState: { cookies: [], origins: [] },
+          proxy: { server: 'http://198.51.100.1:42001' },
+        });
+        await consumer.close();
+      });
+
+      assert.deepEqual(fake.launches[1], {
+        headless: false,
+        channel: 'chromium',
+        args: ['--pdd-cli-daemon=source-fetch'],
+      });
+      const isolatedBrowser = fake.browsers[1];
+      assert.equal(isolatedBrowser.isClosed, true);
+      assert.deepEqual(isolatedBrowser.contexts()[1].options, {
+        viewport: null,
+        storageState: { cookies: [], origins: [] },
+        proxy: { server: 'http://198.51.100.1:42001' },
+      });
+      assert.equal(isolatedBrowser.contexts()[1].addInitScript.mock.calls.length, 0);
+
+      assert.equal(fake.browsers[0].isClosed, false);
+      const merchantConsumer = await runtime.deriveConsumerContext(merchant);
+      await merchantConsumer.close();
+      assert.equal(await runtime.reclaimOrphans(), 0);
+      assert.equal(kill.mock.calls.length, 0);
+    } finally {
+      await runtime.closeAll();
+    }
+  });
 });

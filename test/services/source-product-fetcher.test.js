@@ -649,6 +649,283 @@ describe('SourceProductFetcher', () => {
       await session.close();
     }
   });
+
+  it('supports inherit, isolated-headed, and isolated-headless session strategies while leaving merchant browserSession open', async () => {
+    seedConsumerAccount();
+    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
+    const browser = createInMemoryBrowserRuntime();
+    const merchantSession = await browser.openSession({ headed: false, ownerTag: 'merchant-cmd' });
+    const observePage = vi.fn(async (page) => ({
+      earlyObservation: null,
+      observation: makeValidObservation(),
+      pageUrl: page.url(),
+    }));
+
+    try {
+      const headedByDefaultFetcher = createSourceProductFetcher({
+        sourceCache: makeMemoryCache(),
+        scrapeCooldown: cooldown,
+        sourceBrowserMode: 'headed',
+        browserPort: browser,
+        browserSession: merchantSession,
+        observePage,
+        log: makeFakeLogger(),
+      });
+
+      const acqHeaded = await headedByDefaultFetcher.prepare('123456');
+      const sourceHeaded = await acqHeaded.fetch();
+      assert.equal(sourceHeaded.goodsID, '123456');
+      assert.equal(browser.launches.length, 2);
+      assert.equal(browser.launches[1].headed, true);
+      assert.equal(browser.launches[1].ownerTag, 'source-fetch');
+      assert.equal(browser.launches[1].closed, true);
+      assert.equal(browser.launches[0].closed, false);
+      assert.equal(browser.derivedContexts.length, 1);
+      assert.equal(browser.derivedContexts[0].profile, browser.launches[1].profile);
+      assert.equal(browser.derivedContexts[0].profile.mode, 'headed');
+      assert.equal(browser.derivedContexts[0].closed, true);
+
+      const acqInheritOverride = await (createSourceProductFetcher({
+        sourceCache: makeMemoryCache(),
+        scrapeCooldown: cooldown,
+        sourceBrowserMode: 'headed',
+        browserPort: browser,
+        browserSession: merchantSession,
+        observePage,
+        log: makeFakeLogger(),
+      })).prepare('123456');
+      await acqInheritOverride.fetch({ sourceSessionMode: 'inherit' });
+      assert.equal(browser.launches.length, 2);
+      assert.equal(browser.derivedContexts.length, 2);
+      assert.equal(browser.derivedContexts[1].profile, browser.launches[0].profile);
+      assert.equal(browser.derivedContexts[1].profile.mode, 'headless');
+      assert.equal(browser.derivedContexts[1].closed, true);
+
+      const acqIsolatedHeadless = await (createSourceProductFetcher({
+        sourceCache: makeMemoryCache(),
+        scrapeCooldown: cooldown,
+        sourceBrowserMode: 'inherit',
+        browserPort: browser,
+        browserSession: merchantSession,
+        observePage,
+        log: makeFakeLogger(),
+      })).prepare('123456');
+      await acqIsolatedHeadless.fetch({ sourceSessionMode: 'isolated-headless' });
+      assert.equal(browser.launches.length, 3);
+      assert.equal(browser.launches[2].headed, false);
+      assert.equal(browser.launches[2].ownerTag, 'source-fetch');
+      assert.equal(browser.launches[2].closed, true);
+      assert.equal(browser.derivedContexts.length, 3);
+      assert.equal(browser.derivedContexts[2].profile, browser.launches[2].profile);
+      assert.notEqual(browser.launches[2].profile, browser.launches[0].profile);
+      assert.equal(browser.derivedContexts[2].closed, true);
+
+      // Merchant browserSession remains open and usable.
+      const stillOpen = await browser.deriveConsumerContext(merchantSession);
+      await stillOpen.close();
+      assert.equal(browser.launches[0].closed, false);
+    } finally {
+      await merchantSession.close();
+    }
+  });
+
+  it('reuses one isolated-headed session across 3 proxy retry attempts and closes it on success, degradation, empty-shell, and abort', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+    seedConsumerAccount();
+
+    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
+    const browser = createInMemoryBrowserRuntime();
+    const merchantSession = await browser.openSession({ headed: false, ownerTag: 'merchant-cmd' });
+
+    const acquireRetryLease = vi.fn()
+      .mockImplementationOnce(async () => {
+        throw new PddCliError({ code: 'E_PROXY_UNAVAILABLE', message: 'busy', exitCode: ExitCodes.NETWORK });
+      })
+      .mockImplementationOnce(async () => ({
+        provider: 'qingguo',
+        server: 'http://198.51.100.2:42001',
+        expiresAt: Date.now() + 120_000,
+        area: '330100',
+        isp: '电信',
+        requestIdHash: 'fp:req2',
+      }))
+      .mockImplementationOnce(async () => ({
+        provider: 'qingguo',
+        server: 'http://198.51.100.3:42001',
+        expiresAt: Date.now() + 120_000,
+        area: '330100',
+        isp: '移动',
+        requestIdHash: 'fp:req3',
+      }));
+    let attempt = 0;
+    const observeRetry = vi.fn(async (page) => {
+      attempt += 1;
+      if (attempt === 1) throw new Error('page.goto: net::ERR_PROXY_CONNECTION_FAILED');
+      return { earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() };
+    });
+
+    try {
+      const retryFetcher = createSourceProductFetcher({
+        sourceCache: makeMemoryCache(),
+        scrapeCooldown: cooldown,
+        sourceProxyEnv: proxyEnv,
+        browserPort: browser,
+        browserSession: merchantSession,
+        acquireProxyLease: acquireRetryLease,
+        observePage: observeRetry,
+        log: makeFakeLogger(),
+      });
+      const retryAcq = await retryFetcher.prepare('123456');
+      const retryPending = retryAcq.fetch({ sourceSessionMode: 'isolated-headed' });
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(1000);
+      const source = await retryPending;
+
+      assert.equal(source.goodsID, '123456');
+      assert.equal(browser.launches.length, 2);
+      assert.equal(browser.launches[1].headed, true);
+      assert.equal(browser.launches[1].ownerTag, 'source-fetch');
+      assert.equal(browser.launches[1].closed, true);
+      assert.equal(browser.derivedContexts.length, 2);
+      assert.ok(browser.derivedContexts.every((ctx) => ctx.profile === browser.launches[1].profile && ctx.closed));
+      assert.equal(browser.launches[0].closed, false);
+
+      // Empty-shell error closes isolated session
+      const leaseOne = vi.fn(async () => ({
+        provider: 'qingguo',
+        server: 'http://198.51.100.4:42001',
+        expiresAt: Date.now() + 120_000,
+        area: '330100',
+        isp: '电信',
+        requestIdHash: 'fp:req4',
+      }));
+      const emptyShellFetcher = createSourceProductFetcher({
+        sourceCache: makeMemoryCache(),
+        scrapeCooldown: cooldown,
+        sourceProxyEnv: proxyEnv,
+        browserPort: browser,
+        browserSession: merchantSession,
+        acquireProxyLease: leaseOne,
+        observePage: async () => ({
+          earlyObservation: null,
+          observation: makeValidObservation({
+            goodsName: '拼多多',
+            catID: null,
+            catID3: null,
+            price: null,
+            carousel: [],
+            skuText: '',
+            _fiberFound: false,
+            _maskHint: true,
+            _appWall: true,
+            _decodedSkuSource: null,
+          }),
+          pageUrl: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456',
+        }),
+        log: makeFakeLogger(),
+      });
+      await assert.rejects(
+        (await emptyShellFetcher.prepare('123456')).fetch({ sourceSessionMode: 'isolated-headed' }),
+        { code: 'E_RATE_LIMIT' },
+      );
+      assert.equal(browser.launches.length, 3);
+      assert.equal(browser.launches[2].closed, true);
+      assert.equal(browser.derivedContexts[2].profile, browser.launches[2].profile);
+      assert.equal(browser.derivedContexts[2].closed, true);
+
+      // Consumer Account Degradation closes isolated session
+      const cooldownClean = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
+      const degradedFetcher = createSourceProductFetcher({
+        sourceCache: makeMemoryCache(),
+        scrapeCooldown: cooldownClean,
+        sourceProxyEnv: proxyEnv,
+        browserPort: browser,
+        browserSession: merchantSession,
+        acquireProxyLease: leaseOne,
+        observePage: async () => ({
+          earlyObservation: null,
+          observation: makeValidObservation({ price: '0', _decodedSkuSource: null }),
+          pageUrl: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456',
+        }),
+        log: makeFakeLogger(),
+      });
+      await assert.rejects(
+        (await degradedFetcher.prepare('123456')).fetch({ sourceSessionMode: 'isolated-headed' }),
+        { code: 'E_RISK_CONTROL_SOFT' },
+      );
+      assert.equal(browser.launches.length, 4);
+      assert.equal(browser.launches[3].closed, true);
+      assert.equal(browser.derivedContexts[3].closed, true);
+
+      // AbortSignal during proxy backoff closes isolated session while merchant session stays open
+      seedConsumerAccount({ identity: 'consumer-2002', displayName: 'Second Consumer' });
+      const controller = new AbortController();
+      const abortFetcher = createSourceProductFetcher({
+        sourceCache: makeMemoryCache(),
+        scrapeCooldown: cooldownClean,
+        sourceProxyEnv: proxyEnv,
+        browserPort: browser,
+        browserSession: merchantSession,
+        acquireProxyLease: vi.fn(async () => {
+          throw new PddCliError({ code: 'E_PROXY_UNAVAILABLE', message: 'busy', exitCode: ExitCodes.NETWORK });
+        }),
+        log: makeFakeLogger(),
+      });
+      const abortAcq = await abortFetcher.prepare('123456');
+      const abortPending = abortAcq.fetch({ signal: controller.signal, sourceSessionMode: 'isolated-headed' }).catch((err) => err);
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort();
+      const abortErr = await abortPending;
+      assert.equal(abortErr.code, 'E_TIMEOUT');
+      assert.equal(browser.launches.length, 5);
+      assert.equal(browser.launches[4].closed, true);
+
+      // Pre-launch guards launch 0 browsers (aborted signal, cooldown, cache hit, missing browserPort, invalid mode)
+      const preAborted = new AbortController();
+      preAborted.abort();
+      await assert.rejects(
+        (await abortFetcher.prepare('123456')).fetch({ signal: preAborted.signal, sourceSessionMode: 'isolated-headed' }),
+        { code: 'E_TIMEOUT' },
+      );
+      assert.equal(browser.launches.length, 5);
+
+      const cacheHitFetcher = createSourceProductFetcher({
+        sourceCache: makeMemoryCache({ 123456: makeCachedSource() }),
+        scrapeCooldown: cooldownClean,
+        browserPort: browser,
+        log: makeFakeLogger(),
+      });
+      const hitAcq = await cacheHitFetcher.prepare('123456');
+      assert.equal((await hitAcq.fetch({ sourceSessionMode: 'isolated-headed' })).goodsID, '123456');
+      assert.equal(browser.launches.length, 5);
+
+      const noBrowserFetcher = createSourceProductFetcher({
+        sourceCache: makeMemoryCache(),
+        scrapeCooldown: cooldownClean,
+        log: makeFakeLogger(),
+      });
+      await assert.rejects(
+        (await noBrowserFetcher.prepare('123456')).fetch({ sourceSessionMode: 'isolated-headed' }),
+        (err) => err.code === 'E_BROWSER_RUNTIME' && err.detail?.reason === 'browser_profile_missing',
+      );
+      await assert.rejects(
+        (await abortFetcher.prepare('123456')).fetch({ sourceSessionMode: 'bad-mode' }),
+        { code: 'E_CONFIG_INVALID' },
+      );
+      assert.throws(
+        () => createSourceProductFetcher({ scrapeCooldown: cooldownClean, sourceBrowserMode: 'bad-mode' }),
+        { code: 'E_CONFIG_INVALID' },
+      );
+      assert.equal(browser.launches.length, 5);
+
+      const merchantStillUsable = await browser.deriveConsumerContext(merchantSession);
+      await merchantStillUsable.close();
+      assert.equal(browser.launches[0].closed, false);
+    } finally {
+      await merchantSession.close();
+    }
+  });
 });
 
 describe('SourceProductFetcher.prepareFromFile', () => {
