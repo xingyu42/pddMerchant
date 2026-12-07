@@ -86,6 +86,13 @@ export function createInMemoryBrowserRuntime({
       version: '136.0.0.0',
     });
     const record = { closed: false, profile, session: null };
+    const launchEntry = {
+      headed,
+      ownerTag,
+      storageState: storageState ? structuredClone({ cookies: storageState.cookies, origins: storageState.origins }) : undefined,
+      profile,
+      closed: false,
+    };
 
     const session = Object.freeze({
       page,
@@ -93,6 +100,7 @@ export function createInMemoryBrowserRuntime({
       async close() {
         if (record.closed) return;
         record.closed = true;
+        launchEntry.closed = true;
         activeSessions.delete(session);
         await page.close?.();
         await context.close?.();
@@ -107,7 +115,7 @@ export function createInMemoryBrowserRuntime({
     record.session = session;
     sessionRecords.set(session, record);
     activeSessions.add(session);
-    launches.push({ headed, ownerTag, storageState: storageState ? structuredClone({ cookies: storageState.cookies, origins: storageState.origins }) : undefined });
+    launches.push(launchEntry);
     return session;
   }
 
@@ -128,12 +136,18 @@ export function createInMemoryBrowserRuntime({
     assertValidStorageState(storageState);
     const context = makeMemoryContext(storageState);
     const page = createPage ? createPage(context, { storageState, proxy }) : makeMemoryPage(context);
-    const entry = { profile: record.profile, proxy: proxy ?? null, storageState: storageState ? structuredClone({ cookies: storageState.cookies, origins: storageState.origins }) : null };
+    const entry = {
+      profile: record.profile,
+      proxy: proxy ?? null,
+      storageState: storageState ? structuredClone({ cookies: storageState.cookies, origins: storageState.origins }) : null,
+      closed: false,
+    };
     derivedContexts.push(entry);
     return {
       context,
       page,
       async close() {
+        entry.closed = true;
         await page.close?.();
         await context.close?.();
       },

@@ -169,6 +169,8 @@ async function prepareAndFetchSource({
   sourceSpec,
   cwd,
   costTemplateId = null,
+  sourceHeaded = false,
+  sourceSessionMode: explicitSessionMode,
   sourceFetcher,
   warnings,
   getSourceCached,
@@ -184,6 +186,12 @@ async function prepareAndFetchSource({
     resolvePublishCostTemplate(ctx, costTemplateId),
   );
 
+  const resolvedSourceSessionMode = sourceSpec.kind === 'file'
+    ? undefined
+    : (sourceHeaded
+      ? 'isolated-headed'
+      : (explicitSessionMode ?? (ctx.runtime?.env?.sourceBrowserMode === 'headed' ? 'isolated-headed' : undefined)));
+
   const source = await runPublishStage('scrape_source', getSourceCached, async () => {
     const fetchOpts = sourceSpec.kind === 'file'
       ? { signal: ctx.signal, log: ctx.log }
@@ -192,6 +200,7 @@ async function prepareAndFetchSource({
           consumerAccount: ctx.config?.consumerAccount,
           warnings,
           browserSession: ctx.browserSession,
+          ...(resolvedSourceSessionMode ? { sourceSessionMode: resolvedSourceSessionMode } : {}),
           log: ctx.log,
         };
     const fetched = await acquisition.fetch(fetchOpts);
@@ -285,6 +294,14 @@ export async function publishGoods(ctx, sourceInput = {}, opts = {}) {
       exitCode: ExitCodes.USAGE,
     });
   }
+  if (opts?.sourceHeaded && (hasSourceFile || sourceFile !== undefined)) {
+    throw new PddCliError({
+      code: 'E_USAGE',
+      message: '--source-file 与 --source-headed 不能同时使用',
+      hint: '本地结构化货源文件模式不启动消费端浏览器，请移除 --source-headed 或改用 --url',
+      exitCode: ExitCodes.USAGE,
+    });
+  }
   if (!hasUrl && !hasSourceFile) {
     if (url !== undefined) return publishGoodsFromLink(ctx, url, opts);
     if (sourceFile !== undefined) return runPublishWithSpec(ctx, { kind: 'file', sourceFile }, opts);
@@ -312,6 +329,8 @@ async function runPublishFlow(ctx, sourceSpec, opts = {}) {
     sourceSpec,
     cwd: opts.cwd,
     costTemplateId: opts.costTemplateId ?? null,
+    sourceHeaded: Boolean(opts.sourceHeaded),
+    sourceSessionMode: opts.sourceSessionMode,
     sourceFetcher,
     warnings,
     getSourceCached,

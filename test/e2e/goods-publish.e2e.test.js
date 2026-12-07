@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from 'vitest';
 import { GOODS_PUBLISH_SOURCE_CACHE_DIR, SCRAPE_COOLDOWN_PATH } from '../../src/infra/paths.js';
 import { serializeSourceCachePayload } from '../../src/services/goods-publish/source-normalizer.js';
@@ -14,7 +15,11 @@ import {
   createSyntheticPublishProperty,
   createSyntheticPublishSource,
 } from '../fixtures/test-data.js';
-import { runCli } from '../helpers/isolated-cli.js';
+import { createCliSandbox, runCli, spawnNode } from '../helpers/isolated-cli.js';
+import { DEFAULT_ACCOUNT, seedDb } from '../helpers/seed-db.js';
+
+const cliPath = fileURLToPath(new URL('../../bin/pdd.js', import.meta.url));
+const preloadUrl = new URL('../helpers/offline-preload.js', import.meta.url).href;
 
 function snapshotDir(dirPath) {
   if (!existsSync(dirPath)) return null;
@@ -185,6 +190,71 @@ describe('goods templates and goods publish fixture E2E', () => {
     assert.equal(missing.envelope.command, 'goods.publish');
     assert.equal(missing.envelope.error.code, 'E_USAGE');
     assert.equal(missing.envelope.meta.xhr_count ?? 0, 0);
+
+    for (const args of [
+      ['goods', 'publish', '--source-file', 'source.json', '--source-headed'],
+      ['goods', 'publish', '--source-headed', '--source-file', 'source.json'],
+      ['goods', 'publish', '--source-headed'],
+    ]) {
+      const rejected = runCli(args, { authInvalid: true });
+      assert.equal(rejected.status, 2, args.join(' '));
+      assert.equal(rejected.envelope.command, 'goods.publish', args.join(' '));
+      assert.equal(rejected.envelope.error.code, 'E_USAGE', args.join(' '));
+      assert.equal(rejected.envelope.meta.xhr_count ?? 0, 0, args.join(' '));
+    }
+  });
+
+  it('supports --source-headed and PDD_SOURCE_BROWSER_MODE in fixture E2E without touching real disk cache or cooldown', async () => {
+    const beforeCache = snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR);
+    const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
+
+    const headedFlagRun = runCli(
+      ['goods', 'publish', '--url', '123456', '--source-headed'],
+      { fixtures: { ...createFactFixtures(), ...createPublishFixtures() } },
+    );
+    assert.equal(headedFlagRun.status, 0, headedFlagRun.stderr);
+    assert.equal(headedFlagRun.envelope.data.status, '草稿');
+    assert.equal(headedFlagRun.envelope.data.source_goods_id, '123456');
+
+    const sandbox = createCliSandbox({
+      ...createFactFixtures(),
+      ...createPublishFixtures(),
+    });
+    const workDir = mkdtempSync(join(tmpdir(), 'pdd-publish-e2e-mode-'));
+    try {
+      seedDb(sandbox.env.PDD_DB_PATH, {
+        accounts: [DEFAULT_ACCOUNT],
+        authStates: [{ slug: DEFAULT_ACCOUNT.slug, state: { cookies: [], origins: [] } }],
+      });
+      writeFileSync(join(workDir, 'source.json'), JSON.stringify(createSyntheticPublishSource()), 'utf8');
+
+      const envHeadedUrl = await spawnNode(
+        ['--import', preloadUrl, cliPath, 'goods', 'publish', '--url', '123456', '--json'],
+        { env: { ...sandbox.env, PDD_SOURCE_BROWSER_MODE: 'headed' } },
+      );
+      assert.equal(envHeadedUrl.status, 0, envHeadedUrl.stderr);
+      assert.equal(JSON.parse(envHeadedUrl.stdout.trim()).data.status, '草稿');
+
+      const envHeadedFile = await spawnNode(
+        ['--import', preloadUrl, cliPath, 'goods', 'publish', '--source-file', 'source.json', '--json'],
+        { cwd: workDir, env: { ...sandbox.env, PDD_SOURCE_BROWSER_MODE: 'headed' } },
+      );
+      assert.equal(envHeadedFile.status, 0, envHeadedFile.stderr);
+      assert.equal(JSON.parse(envHeadedFile.stdout.trim()).data.status, '草稿');
+
+      const envInvalid = await spawnNode(
+        ['--import', preloadUrl, cliPath, 'goods', 'publish', '--url', '123456', '--json'],
+        { env: { ...sandbox.env, PDD_SOURCE_BROWSER_MODE: 'headless' } },
+      );
+      assert.equal(envInvalid.status, 1, envInvalid.stderr);
+      assert.equal(JSON.parse(envInvalid.stdout.trim()).error.code, 'E_CONFIG_INVALID');
+    } finally {
+      sandbox.dispose();
+      rmSync(workDir, { recursive: true, force: true });
+    }
+
+    assert.deepEqual(snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR), beforeCache);
+    assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
   });
 
   it('publishes from CWD-relative --source-file (direct object and v4 envelope) without touching source file, disk cache, or cooldown', () => {

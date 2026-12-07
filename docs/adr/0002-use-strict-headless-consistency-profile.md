@@ -4,6 +4,7 @@
 
 Accepted — 2026-07-15
 Amended — 2026-12-06 (unified on Patchright bundled Chromium `channel:'chromium'`; retired system-Chrome-first launch and fallback)
+Amended — 2026-12-07 (allow isolated consumer Browser session and Runtime Browser Profile for Source Product Fetch under the closed two-profile boundary)
 
 ## Context
 
@@ -21,6 +22,7 @@ The goal is not to promise an undetectable browser. Modern detection can combine
 - Limit handwritten property changes to `outerWidth=1920`, `outerHeight=1080`, and `screen.availHeight=1050`. Wrap the native getters with `Proxy` and retain their descriptors.
 - Keep headed Contexts natural with `viewport:null` and no UA, locale, timezone, DPR, screen, or init-script overrides.
 - Bind the resolved mode, channel, browser version, and Context profile to the Browser with a WeakMap. Fresh consumer Contexts inherit it and may then add only their read-only storage state and source-fetch proxy.
+  - Amended — 2026-12-07: Consumer `Source Product Fetch` may run either on the caller's shared merchant Browser (`inherit`) or on its own short-lived isolated Browser launched via `BrowserRuntimePort.withSession({ headed, ownerTag: 'source-fetch' })` (`isolated-headed` via `--source-headed` / `PDD_SOURCE_BROWSER_MODE=headed` / headed standalone fetch, or `isolated-headless` via headless standalone fetch). Each isolated Browser binds its own `Runtime Browser Profile` (`Desktop Natural Profile` when headed, `Headless Consistency Profile` when headless), derives fresh read-only consumer or `Proxy Attempt Context` instances across bounded retries, and closes deterministically in `finally` while keeping any merchant Browser session intact. All launches still enforce `Bundled Chromium Path` (`channel:'chromium'`) and the closed two-profile boundary without custom Context overrides.
 - Do not patch webdriver, plugins, WebGL, Canvas, Audio, memory, Client Hints, languages, color depth, or GPU identity.
 - Keep doctor focused on the required bundled Chromium runtime and login checks; do not turn it into an online fingerprint scorer.
 - Keep the bundled-Chromium Linux WebGL requirement strict: require a real hardware WebGL renderer and do not introduce WebGL waivers.

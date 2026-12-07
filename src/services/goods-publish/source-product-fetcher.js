@@ -21,6 +21,38 @@ import { readStructuredSourceFile } from './source-file-reader.js';
 
 const SOURCE_PROXY_MAX_ATTEMPTS = 3;
 const SOURCE_PROXY_RETRY_DELAYS = [500, 1000];
+const SOURCE_BROWSER_MODES = new Set(['inherit', 'headed']);
+const SOURCE_SESSION_MODES = new Set(['inherit', 'isolated-headed', 'isolated-headless']);
+
+function normalizeSourceBrowserMode(mode) {
+  if (mode === undefined) return 'inherit';
+  if (typeof mode !== 'string' || !SOURCE_BROWSER_MODES.has(mode)) {
+    throw new PddCliError({
+      code: 'E_CONFIG_INVALID',
+      message: `Unsupported sourceBrowserMode: ${String(mode)}`,
+      detail: { source: 'runtime', reason: 'invalid_source_browser_mode', mode: mode ?? null },
+      exitCode: ExitCodes.GENERAL,
+    });
+  }
+  return mode;
+}
+
+/** Resolve effective consumer browser session mode from explicit call mode and runtime default. */
+export function resolveSourceSessionMode(sourceSessionMode, sourceBrowserMode = 'inherit') {
+  const defaultBrowserMode = normalizeSourceBrowserMode(sourceBrowserMode);
+  if (sourceSessionMode === undefined) {
+    return defaultBrowserMode === 'headed' ? 'isolated-headed' : 'inherit';
+  }
+  if (typeof sourceSessionMode !== 'string' || !SOURCE_SESSION_MODES.has(sourceSessionMode)) {
+    throw new PddCliError({
+      code: 'E_CONFIG_INVALID',
+      message: `Unsupported sourceSessionMode: ${String(sourceSessionMode)}`,
+      detail: { source: 'runtime', reason: 'invalid_source_session_mode', mode: sourceSessionMode ?? null },
+      exitCode: ExitCodes.GENERAL,
+    });
+  }
+  return sourceSessionMode;
+}
 
 function isRetryableProxyAttemptError(err) {
   return err?.code === 'E_PROXY_UNAVAILABLE' || err?.code === 'E_PROXY_NETWORK';
@@ -156,6 +188,39 @@ function buildContextOpener({ browserPort, browserSession, loadConsumerAuthState
   };
 }
 
+async function runWithSourceSession({
+  sessionMode,
+  browserPort,
+  inheritedSession,
+  loadConsumerAuthState,
+  signal,
+  run,
+}) {
+  if (sessionMode === 'inherit') {
+    const openContext = buildContextOpener({
+      browserPort,
+      browserSession: inheritedSession,
+      loadConsumerAuthState,
+    });
+    return run(openContext);
+  }
+  if (typeof browserPort?.withSession !== 'function' || typeof browserPort?.deriveConsumerContext !== 'function') {
+    throw browserRuntimeError('browser_profile_missing');
+  }
+  return browserPort.withSession(
+    { headed: sessionMode === 'isolated-headed', ownerTag: 'source-fetch' },
+    async (isolatedSession) => {
+      throwIfAborted(signal);
+      const openContext = buildContextOpener({
+        browserPort,
+        browserSession: isolatedSession,
+        loadConsumerAuthState,
+      });
+      return run(openContext);
+    },
+  );
+}
+
 async function invalidateDegradedConsumerAuth(err, consumerAccountId, deleteConsumerAuthState, log) {
   if (err?.code !== 'E_RISK_CONTROL_SOFT') return;
   const cleanup = await deleteConsumerAuthState(consumerAccountId);
@@ -265,16 +330,19 @@ function createLiveAcquisition({ goodsId, proxyConfig, warnings, clearCache, scr
     goodsId,
     cacheHit: false,
     warnings,
-    async fetch({ signal, consumerAccount, warnings: callerWarnings, browserSession: callSession, log: callLog } = {}) {
+    async fetch({
+      signal,
+      consumerAccount,
+      warnings: callerWarnings,
+      browserSession: callSession,
+      sourceSessionMode,
+      log: callLog,
+    } = {}) {
       throwIfAborted(signal);
       scrapeCooldown.check();
+      const sessionMode = resolveSourceSessionMode(sourceSessionMode, scrapeDeps.sourceBrowserMode);
       const log = resolveActiveLog(scrapeDeps, callLog);
       const target = await resolveConsumerTarget(consumerAccount, resolveConsumerAccount);
-      const openContext = buildContextOpener({
-        browserPort,
-        browserSession: callSession ?? browserSession,
-        loadConsumerAuthState,
-      });
       const onRetryRecovered = () => {
         appendUniqueWarnings(warnings, ['source_proxy_retry_recovered']);
         appendUniqueWarnings(callerWarnings, ['source_proxy_retry_recovered']);
@@ -283,9 +351,16 @@ function createLiveAcquisition({ goodsId, proxyConfig, warnings, clearCache, scr
       let source;
       try {
         log.info({ goodsId }, 'goods-publish: Phase A — scraping source');
-        source = proxyConfig.enabled
-          ? await scrapeWithProxy({ goodsId, proxyConfig, target, openContext, signal, onRetryRecovered, scrapeDeps, log })
-          : await scrapeDirect({ goodsId, target, openContext, scrapeDeps, log });
+        source = await runWithSourceSession({
+          sessionMode,
+          browserPort,
+          inheritedSession: callSession ?? browserSession,
+          loadConsumerAuthState,
+          signal,
+          run: (openContext) => (proxyConfig.enabled
+            ? scrapeWithProxy({ goodsId, proxyConfig, target, openContext, signal, onRetryRecovered, scrapeDeps, log })
+            : scrapeDirect({ goodsId, target, openContext, scrapeDeps, log })),
+        });
       } catch (err) {
         await invalidateDegradedConsumerAuth(err, target.accountId, deleteConsumerAuthState, log);
         throw err;
@@ -349,11 +424,17 @@ async function prepareSourceFromFile(filePath, { cwd, log: _callLog } = {}) {
 }
 
 export function createSourceProductFetcher(options = {}) {
-  const { sourceProxyEnv = {}, readProxyConfig = readSourceProxyConfig } = options;
+  const {
+    sourceProxyEnv = {},
+    readProxyConfig = readSourceProxyConfig,
+    sourceBrowserMode = 'inherit',
+  } = options;
+  const resolvedSourceBrowserMode = normalizeSourceBrowserMode(sourceBrowserMode);
   const scrapeDeps = {
     sourceCache: options.sourceCache ?? defaultSourceGoodsCache,
     scrapeCooldown: options.scrapeCooldown,
     scrapeSimulate: options.scrapeSimulate ?? true,
+    sourceBrowserMode: resolvedSourceBrowserMode,
     browserPort: options.browserPort ?? null,
     browserSession: options.browserSession ?? null,
     observePage: options.observePage ?? observeSourceGoodsPage,

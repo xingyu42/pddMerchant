@@ -7,11 +7,12 @@ export const run = withCommand({
   needsMall: 'switch',
   allowAllAccounts: false,
   async run(ctx) {
-    const { url, sourceFile, confirm, costTemplate } = ctx.config;
+    const { url, sourceFile, sourceHeaded, confirm, costTemplate } = ctx.config;
 
     return publishGoods(ctx, { url, sourceFile }, {
       draftOnly: !confirm,
       costTemplateId: costTemplate ?? null,
+      sourceHeaded: Boolean(sourceHeaded),
     });
   },
 });
