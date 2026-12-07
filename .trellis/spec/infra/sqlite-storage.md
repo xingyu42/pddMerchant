@@ -56,9 +56,9 @@ deleteAuthState(accountId) -> { removed, existed }
 authStateConflict() -> PddCliError(E_AUTH_STATE_CONFLICT)
 ```
 
-Schema v1 表：`meta`、`accounts`、`auth_states`、`leases`、`credentials`、`relogin_states`、`pending_actions`（完整 DDL 见 `src/infra/db.js` 的 `SCHEMA_V1`）。后续任务只能以 v2、v3… 追加迁移，不修改既有列语义。
+Schema v1 表：`meta`、`accounts`、`auth_states`、`leases`、`credentials`、`relogin_states`、`pending_actions`（完整 DDL 见 `src/infra/db.js` 的 `SCHEMA_V1`）。后续任务只能以 v2、v3、v4… 追加迁移，不修改既有列语义。
 
-schema v2 在 v1 上追加 `console_tokens`、`console_sessions`，两个表的可空 account_id 均级联删除，只保存 token/session 的哈希。当前 schema v3 再追加 `goods_cost_entries`；新库同事务依次执行 V1/V2/V3，旧库仅执行缺失版本，`user_version > 3` 拒绝。迁移失败 DDL/版本号同事务回滚，旧版本二进制拒绝 v3；回退须恢复升级前一致 DB 备份与配对 master.key，避免手工降低版本号。
+schema v2 在 v1 上追加 `console_tokens`、`console_sessions`，两个表的可空 account_id 均级联删除，只保存 token/session 的哈希；schema v3 追加 `goods_cost_entries`；当前 schema v4 追加 `goods_publish_source_cache(goods_id PRIMARY KEY, version, payload_json, cached_at, expires_at)` 及过期索引 `goods_publish_source_cache_expires_at(expires_at)`。新库同事务依次执行 V1/V2/V3/V4，旧库仅执行缺失版本，`user_version > 4` 拒绝。迁移失败 DDL/版本号同事务回滚，旧版本二进制拒绝 v4；回退须恢复升级前一致 DB 备份与配对 master.key，避免手工降低版本号。
 
 ## 3. Contracts
 

@@ -10,12 +10,14 @@ function options(env = {}, cliFlags = {}) {
   return { env, cliFlags, configPath: join(dirname(getDatabasePath()), 'absent-config.json') };
 }
 
-it('loads the password relogin baseline and standalone timeout', async () => {
+it('loads the password relogin baseline, sourceCacheTtlMs, and standalone timeout', async () => {
   const config = await loadRuntimeConfig(options());
   assert.equal(config.passwordReloginMinIntervalMs, 1_800_000);
+  assert.equal(config.sourceCacheTtlMs, 259_200_000);
   assert.equal(TIMEOUTS.LOGIN_PASSWORD, 90_000);
   const inspection = await inspectConfig(options());
   assert.equal(inspection.sources.passwordReloginMinIntervalMs, 'baseline');
+  assert.equal(inspection.sources.sourceCacheTtlMs, 'baseline');
 });
 
 it('accepts positive integer overrides in environment and CLI with normal precedence', async () => {
@@ -23,11 +25,18 @@ it('accepts positive integer overrides in environment and CLI with normal preced
   assert.equal((await loadRuntimeConfig(options(env))).passwordReloginMinIntervalMs, 60_000);
   assert.equal((await loadRuntimeConfig(options(env, { passwordReloginMinIntervalMs: 1 }))).passwordReloginMinIntervalMs, 1);
   assert.equal(parseWritableConfigField('passwordReloginMinIntervalMs', '100'), 100);
+
+  const ttlEnv = { PDD_SOURCE_CACHE_TTL_MS: '60000' };
+  assert.equal((await loadRuntimeConfig(options(ttlEnv))).sourceCacheTtlMs, 60_000);
+  assert.equal((await loadRuntimeConfig(options(ttlEnv, { sourceCacheTtlMs: 30_000 }))).sourceCacheTtlMs, 30_000);
+  assert.equal(parseWritableConfigField('sourceCacheTtlMs', '120000'), 120_000);
 });
 
-it.each(['0', '-1', '1.5', 'invalid', 'Infinity'])('rejects invalid password relogin interval %s', async (value) => {
+it.each(['0', '-1', '1.5', 'invalid', 'Infinity'])('rejects invalid password relogin interval and sourceCacheTtlMs %s', async (value) => {
   await assert.rejects(loadRuntimeConfig(options({ PDD_PASSWORD_RELOGIN_MIN_INTERVAL_MS: value })), { code: 'E_CONFIG_INVALID' });
   assert.throws(() => parseWritableConfigField('passwordReloginMinIntervalMs', value), { code: 'E_CONFIG_INVALID' });
+  await assert.rejects(loadRuntimeConfig(options({ PDD_SOURCE_CACHE_TTL_MS: value })), { code: 'E_CONFIG_INVALID' });
+  assert.throws(() => parseWritableConfigField('sourceCacheTtlMs', value), { code: 'E_CONFIG_INVALID' });
 });
 
 it('loads daemon and console defaults exclusively from the baseline', async () => {

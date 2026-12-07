@@ -1,5 +1,4 @@
-// 🛍️ Goods 分组注册：读操作 + update 写操作子组 + publish/templates（design D-3）
-import { Option } from 'commander';
+import { InvalidArgumentError, Option } from 'commander';
 import * as list from '../goods/list.js';
 import * as segment from '../goods/segment.js';
 import * as updateStatus from '../goods/update/status.js';
@@ -8,6 +7,7 @@ import * as updateStock from '../goods/update/stock.js';
 import * as updateTitle from '../goods/update/title.js';
 import * as updateBatch from '../goods/update/batch.js';
 import * as publish from '../goods/publish.js';
+import * as sourceFetch from '../goods/source/fetch.js';
 import * as templates from '../goods/templates.js';
 import * as costList from '../goods/cost/list.js';
 import * as costSet from '../goods/cost/set.js';
@@ -17,7 +17,10 @@ import * as profit from '../goods/profit.js';
 import * as traffic from '../goods/traffic.js';
 import * as receipt from '../goods/receipt.js';
 import * as reviews from '../goods/reviews.js';
-import { goodsIdArg, goodsIdListArg, integerArg, preserveParseErrorCommand, starsArg, withReportDays } from '../option-parsers.js';
+import {
+  goodsIdArg, goodsIdListArg, integerArg, jsonFileArg, preserveParseErrorCommand, starsArg, validateParsedOptions,
+  withReportDays,
+} from '../option-parsers.js';
 import { GOODS_REVIEWS_REPORT } from '../../services/reviews.js';
 import { GOODS_TRAFFIC_REPORT } from '../../services/goods-traffic.js';
 import { GOODS_PROFIT_REPORT } from '../../services/goods-profit.js';
@@ -139,16 +142,23 @@ function registerOtherUpdates(goodsUpdate, wireAction) {
 }
 
 function registerPublishing(goods, wireAction) {
-  wireAction(
-    goods
-      .command('publish')
-      .description('从 PDD 商品链接上货（默认创建草稿，--confirm 提交发布）')
-      .requiredOption('--url <url>', '源商品链接或纯数字 goods_id')
-      .option('--confirm', '直接提交发布（默认仅创建草稿）')
-      .option('--cost-template <id>', '运费模板 ID（默认取第一个）'),
-    'goods.publish',
-    publish.run
-  );
+  const publishCommand = goods
+    .command('publish')
+    .description('从 PDD 商品链接或本地结构化货源 JSON 文件上货（默认创建草稿，--confirm 提交发布）')
+    .addOption(new Option('--url <url>', '源商品链接或纯数字 goods_id（与 --source-file 互斥）').conflicts('sourceFile'))
+    .addOption(new Option('--source-file <file>', '本地结构化货源 JSON 文件路径（按当前工作目录解析，与 --url、--source-headed 互斥）').conflicts(['url', 'sourceHeaded']))
+    .addOption(new Option('--source-headed', '仅以有头独立浏览器执行消费端源商品抓取（商家后台保持默认运行模式，与 --source-file 互斥）').conflicts('sourceFile'))
+    .option('--confirm', '直接提交发布（默认仅创建草稿）')
+    .option('--cost-template <id>', '运费模板 ID（默认取第一个）');
+  preserveParseErrorCommand(publishCommand);
+  validateParsedOptions(publishCommand, ({ url, sourceFile }) => {
+    const hasUrl = typeof url === 'string' && url.trim() !== '';
+    const hasSourceFile = typeof sourceFile === 'string' && sourceFile.trim() !== '';
+    if (!hasUrl && !hasSourceFile) {
+      throw new InvalidArgumentError('必须提供 --url 或 --source-file 参数之一');
+    }
+  });
+  wireAction(publishCommand, 'goods.publish', publish.run);
 
   wireAction(
     goods
@@ -157,6 +167,17 @@ function registerPublishing(goods, wireAction) {
     'goods.templates',
     templates.run
   );
+}
+
+function registerSource(goods, wireAction) {
+  const goodsSource = goods.command('source').description('消费端源商品抓取与导出（无需商家登录）');
+  const fetchCommand = goodsSource
+    .command('fetch')
+    .description('独立抓取拼多多消费端源商品数据并写入临时缓存（可选导出 v4 结构化 JSON）')
+    .requiredOption('--url <url>', '源商品链接或纯数字 goods_id')
+    .option('--out <file>', '导出标准 v4 结构化货源 JSON 文件（.json，按当前工作目录解析）', jsonFileArg('导出文件'));
+  preserveParseErrorCommand(fetchCommand);
+  wireAction(fetchCommand, 'goods.source.fetch', sourceFetch.run);
 }
 
 export function register(program, wireAction) {
@@ -168,5 +189,6 @@ export function register(program, wireAction) {
   const goodsUpdate = goods.command('update').description('商品编辑（写操作，需 --confirm 确认）');
   registerStatusAndPrice(goodsUpdate, wireAction);
   registerOtherUpdates(goodsUpdate, wireAction);
+  registerSource(goods, wireAction);
   registerPublishing(goods, wireAction);
 }

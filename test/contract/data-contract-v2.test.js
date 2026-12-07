@@ -1,11 +1,13 @@
 import { describe, it } from 'vitest';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { assertDataContractV2 } from '../helpers/data-contract.js';
 import { discoverRegisteredCommands } from '../helpers/registered-commands.js';
 import { runCliAsync } from '../helpers/isolated-cli.js';
 import {
-  createAccounts, createFactFixtures, createPublishFixtures, createUpstreamGoods, createExperienceFixtures,
+  createAccounts, createFactFixtures, createPublishFixtures, createSyntheticPublishSource, createUpstreamGoods, createExperienceFixtures,
   createCustomerServiceFixtures, createReviewFixtures, createTrafficFixtures, createGoodsTrafficFixtures,
   createGoodsReceiptFixtures, allCaliberReceiptGoods, createAfterSalesFixtures, createUpstreamOrderDetail,
   createOrderTrackFixtures,
@@ -25,7 +27,7 @@ import {
   COST_TEMPLATE_VIEW_FIELDS, GOODS_LIST_SKU_FIELDS, GOODS_LIST_WITH_SKUS_ITEM_FIELDS,
   GOODS_PROMOTION_VIEW_FIELDS, GOODS_STOCK_ITEM_FIELDS, GOODS_STOCK_SKU_FIELDS, GOODS_VIEW_FIELDS,
 } from '../../src/services/views/goods.js';
-import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
+import { PUBLISH_VIEW_FIELDS, SOURCE_FETCH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
 import { GOODS_SEGMENT_ITEM_FIELDS } from '../../src/services/goods-segmentation.js';
 import { PROMO_ROI_ITEM_FIELDS, PROMO_TOTALS_FIELDS } from '../../src/services/views/promo.js';
 import { STALE_SAMPLE_FIELDS } from '../../src/services/views/diagnose.js';
@@ -279,6 +281,22 @@ const V2_CASES = [
     entityFields: { 'items[]': COST_TEMPLATE_VIEW_FIELDS },
   },
   {
+    command: 'goods.source.fetch',
+    args: ['goods', 'source', 'fetch', '--url', '123456'],
+    fixtures: { ...createFactFixtures(), ...createPublishFixtures() },
+    entityFields: { '': SOURCE_FETCH_VIEW_FIELDS },
+    checkData: (data) => {
+      assert.equal(data.source_goods_id, '123456');
+      assert.equal(data.cache_hit, false);
+      assert.equal(data.cached, true);
+      assert.equal(data.sku_count, 2);
+      assert.equal(data.min_group_price_yuan, 14.7);
+      assert.equal(data.max_group_price_yuan, 16);
+      assert.equal(data.reference_price_yuan, 59);
+      assert.equal(data.exported_file, null);
+    },
+  },
+  {
     command: 'goods.publish',
     args: ['goods', 'publish', '--url', '123456'],
     fixtures: { ...createFactFixtures(), ...createPublishFixtures() },
@@ -302,6 +320,28 @@ const V2_CASES = [
       assert.deepEqual(data.property_mapping, { mapped_count: 2, skipped_count: 0 });
       assert.equal(data.sku_preview_count, 2);
       assert.equal(data.image_transform_enabled, false);
+    },
+  },
+  {
+    command: 'goods.publish',
+    args: ['goods', 'publish', '--source-file', 'source.json'],
+    entityFields: { '': PUBLISH_VIEW_FIELDS },
+    execute: async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'pdd-v2-source-file-'));
+      try {
+        writeFileSync(join(dir, 'source.json'), JSON.stringify(createSyntheticPublishSource()), 'utf8');
+        return await runCliAsync(['goods', 'publish', '--source-file', 'source.json'], {
+          cwd: dir,
+          fixtures: { ...createFactFixtures(), ...createPublishFixtures() },
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    checkData: (data) => {
+      assert.equal(data.status, '草稿');
+      assert.equal(data.source_goods_id, '123456');
+      assert.equal(data.sku_preview_count, 2);
     },
   },
   { command: 'goods.update.status', args: ['goods', 'update', 'status', '--goods-id', '101', '--status', 'offline'] },

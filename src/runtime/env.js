@@ -1,4 +1,5 @@
 import { PddCliError, ExitCodes } from '../infra/errors.js';
+import { normalizeSourceBrowserMode } from '../infra/source-browser-mode.js';
 
 const VALID_MODES = new Set(['live', 'fixture']);
 
@@ -58,11 +59,16 @@ function collectPrefixedEnv(sourceEnv) {
 export function parseRuntimeEnv(env = process.env, { mode } = {}) {
   const sourceEnv = env && typeof env === 'object' ? env : {};
   const resolvedMode = resolveRuntimeMode(sourceEnv, mode);
+  const sourceBrowserMode = normalizeSourceBrowserMode(sourceEnv.PDD_SOURCE_BROWSER_MODE, {
+    allowEmpty: true,
+    label: 'PDD_SOURCE_BROWSER_MODE',
+  });
   const isFixture = resolvedMode === 'fixture';
   const { testEntries, sourceProxyEntries } = collectPrefixedEnv(sourceEnv);
 
   return Object.freeze({
     mode: resolvedMode,
+    sourceBrowserMode,
     fixtureDir: isFixture ? nonEmptyEnvString(sourceEnv.PDD_TEST_FIXTURE_DIR) : undefined,
     authInvalid: isFixture && sourceEnv.PDD_TEST_AUTH_INVALID === '1',
     authIndeterminate: isFixture && sourceEnv.PDD_TEST_AUTH_INDETERMINATE === '1',

@@ -97,7 +97,8 @@ pdd goods update price  --goods-id <id> --price-yuan <元> [--sku-id <id>] [--co
 pdd goods update stock  --goods-id <id> --quantity <n> [--sku-id <id>] [--confirm]
 pdd goods update title  --goods-id <id> --title "<新标题>" [--confirm]
 pdd goods update batch  --changes '[{"goods_id":1001,"field":"price_yuan","value":29.9}]' [--confirm]
-pdd goods publish --url <链接或goods_id> [--cost-template <id>] [--confirm]
+pdd goods source fetch  --url <链接或goods_id> [--out <file.json>]
+pdd goods publish <--url <链接或goods_id> [--source-headed]|--source-file <file.json>> [--cost-template <id>] [--confirm]
 ```
 
 - `goods list` 默认省略 `skus` 键（适合 `--size 50` 扫目录），加 `--with-skus` 单次请求展开 5 字段 `skus[]`（含 `sku_id`、`spec`、`out_sku_sn`、`quantity`、`on_sale`）；`origin_price_*` 为日常拼单价、`sold_quantity` / `sold_quantity_30d` 为商品列表口径销量，口径见 [reports.md](reports.md#goods-list)。
@@ -107,7 +108,8 @@ pdd goods publish --url <链接或goods_id> [--cost-template <id>] [--confirm]
   2. 不带 `--confirm` 预演，确认返回 `dry_run:true`，把预演 `headline` 发给用户。
   3. 用户明确同意后再带 `--confirm` 执行。
   4. 完成标准：`ok:true` 且 `dry_run:false`；`batch` 逐项检查 `results[].ok`。
-- `goods publish` 不带 `--confirm` 创建草稿，带 `--confirm` 提交发布；先用 `pdd goods templates` 查运费模板。
+- `goods source fetch` 为本地 `local` 命令，无需商家登录、切店或运费模板查询（拒绝 `--all-accounts`）；复用全局 `--headed`（启动独立 `Desktop Natural Profile` 消费端浏览器）与 `--consumer-account <ref>`，命中 v4 临时源缓存时跳过浏览器与代理消耗，并可选通过 `--out <file>` 按当前工作目录原子写出标准 v4 JSON（可直接传给 `goods publish --source-file`）；stdout 仅返回脱敏计数、元单位价格、类目 ID 与导出路径，不含原始图片 URL、SKU/属性详情或链接查询参数。
+- `goods publish` 不带 `--confirm` 创建草稿，带 `--confirm` 提交发布；先用 `pdd goods templates` 查运费模板。`--url` 与 `--source-file` 二选一互斥：`--source-file` 按当前工作目录读取 UTF-8 `.json`（≤1 MiB，兼容直接货源对象与 v4 信封），跳过消费端抓包与临时缓存；`--source-headed` 仅与 `--url` 配合使用（与 `--source-file` 互斥），让商家后台保持默认运行模式而仅消费端源抓取使用独立有头浏览器实例（也可通过 `PDD_SOURCE_BROWSER_MODE=headed` 默认启用，`--source-file` 忽略该环境变量）。
 
 ### 商品成本
 

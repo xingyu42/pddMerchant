@@ -7,7 +7,7 @@
 ### Breaking
 
 - **移除未使用的 `pdd doctor --probe` 选项**：携带 `--probe` 会在参数解析阶段以 `E_USAGE`（退出码 2）失败；直接运行 `pdd doctor` 即可完成诊断。
-- **数据库升级到 schema v3**（新增商品成本表）：新版首次运行自动升级；回退旧版需恢复升级前一致备份的数据库与配对 `master.key`，请勿手动降低 `user_version`。
+- **数据库升级到 schema v4**（在 schema v3 商品成本表基础上新增源商品临时缓存表 `goods_publish_source_cache` 与过期索引）：新版首次运行自动升级；回退旧版需恢复升级前一致备份的数据库与配对 `master.key`，请勿手动降低 `user_version`。
 - **`goods cost` 去掉手填运费险**：`goods cost set` 不再接受 `--insurance-yuan`（未知选项，退出码 2）；`goods cost list` / `set` / `remove` 输出去掉 `insurance_yuan`；`goods cost import` 的记录含 `insurance_yuan` 时整批以 `E_COST_IMPORT_INVALID` 失败。运费险由 `goods profit` 按平台收费记录自动计算。数据库中已录入的运费险保留但不再读取或输出，无需迁移。
 - **`diagnose funnel` 已移除，`diagnose shop` 维度调整为订单 / 库存 / 推广 / 售后**（售后单明细与退款原因分布使用 `orders after-sales`）。
 - **CLI 命令整合（51 → 43 个子命令，12 → 10 个顶层分组）**：
@@ -45,6 +45,12 @@
   - `goods list`（含 `--low-stock` 模式）的商品基础视图新增 9 个目录字段：`out_goods_sn`（商家商品编码）、`origin_price_min_yuan` / `origin_price_max_yuan`（日常拼单价区间）、`sold_quantity` / `sold_quantity_30d`（商品列表口径累计/近 30 天销量）、`fav_count`（收藏数）、`cost_template_id`（运费模板 ID，未绑定归为 `null`）、`created_at` / `updated_at`（北京时间；`0` 或缺失为 `null`）。
   - `goods list` 默认仍省略 `skus` 键，新增 `--with-skus` 选项在同一条请求内按需展开每个商品的 `skus[]`（`sku_id`、`spec`、`out_sku_sn`、`quantity`、`on_sale`，缺失与 `[]` 区分），并在 `headline` 末尾追加 1 行规格统计。
   - `goods list --low-stock` 模式的 `skus[]` 同步透出 `out_sku_sn`。
+
+- **源商品本地缓存迁入 SQLite 并增加 TTL 过期**：源商品临时缓存从独立目录文件迁入 `data/pdd.db` 的 `goods_publish_source_cache` 表，默认缓存有效期 3 天（可通过 `sourceCacheTtlMs` / `PDD_SOURCE_CACHE_TTL_MS` 配置正整数毫秒，默认 `259200000`）；读取时自动删除已过期记录并触发重新抓取，写入新记录时同步清理全表过期条目，上货草稿保存或 `--confirm` 提交成功后保留缓存直至过期。
+- **`goods source fetch` 独立源商品抓取与 v4 导出**：新增本地命令 `pdd goods source fetch --url <链接|goods_id> [--out <file.json>]`（`ADR-0008` `local` 生命周期，无需商家登录、切店或运费模板查询，拒绝 `--all-accounts`）。支持复用全局 `--headed`（以独立 `Desktop Natural Profile` 有头浏览器运行，默认 `isolated-headless`）与 `--consumer-account <ref>`，命中有效 SQLite 源缓存时跳过浏览器与代理消耗，并完整保留代理重试、空壳冷却记录与消费者账号降级处置；可选 `--out <file.json>` 在解析阶段校验 `.json` 扩展名（非法参数以 `E_USAGE` 退出码 2 失败），按当前工作目录以同目录临时文件原子重命名导出标准 v4 JSON（不自动创建缺失父目录，目录或写失败返回脱敏 `E_SOURCE_FILE_IO`，退出码 2）。stdout 仅返回脱敏计数、元单位价格、类目 ID 与导出路径，不输出原始图片 URL、SKU/属性详情或链接查询参数。
+- **`goods publish` 结构化货源导入与消费端浏览器隔离**：
+  - `goods publish` 新增 `--source-file <file.json>` 与 `--url <url>` 互斥且二选一必填（冲突或同缺在解析阶段以 `E_USAGE` 退出码 2 失败）。`--source-file` 按当前工作目录读取 UTF-8 `.json`（不超过 `1 MiB`，兼容直接结构化货源对象与 v4 导出信封），在 `prepare_source` 阶段早于运费模板查询与草稿创建完成 v4 写安全校验（读写失败返回 `E_SOURCE_FILE_IO`，格式或字段缺失返回 `E_SOURCE_FILE_INVALID`，退出码均为 2；导出序列化校验失败的 `E_SOURCE_FILE_INVALID` 退出码为 6），全程跳过消费者账号解析、软封冷却、代理配置与租约、消费端浏览器与临时源缓存读写删。
+  - 新增 `--source-headed` 开关（与 `--source-file` 互斥）及环境变量 `PDD_SOURCE_BROWSER_MODE=inherit|headed`（默认 `inherit`，非法取值在运行时装配阶段返回 `E_CONFIG_INVALID`，退出码 1；`--source-file` 忽略该环境变量）：保持商家后台默认运行模式不变，仅将消费端 `Source Product Fetch` 隔离至独立 `Desktop Natural Profile` 浏览器实例（`ownerTag: 'source-fetch'`，复用覆盖最多 3 次代理重试并在结束或取消时立即关闭）。
 
 ### Fixed
 

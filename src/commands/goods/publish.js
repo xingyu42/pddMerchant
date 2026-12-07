@@ -1,6 +1,5 @@
 import { withCommand } from '../_runner.js';
-import { PddCliError, ExitCodes } from '../../infra/errors.js';
-import { publishGoodsFromLink } from '../../services/goods-publish.js';
+import { publishGoods } from '../../services/goods-publish.js';
 
 export const run = withCommand({
   name: 'goods.publish',
@@ -8,20 +7,12 @@ export const run = withCommand({
   needsMall: 'switch',
   allowAllAccounts: false,
   async run(ctx) {
-    const { url, confirm, costTemplate } = ctx.config;
+    const { url, sourceFile, sourceHeaded, confirm, costTemplate } = ctx.config;
 
-    if (!url) {
-      throw new PddCliError({
-        code: 'E_USAGE',
-        message: '--url 参数必填',
-        hint: '用法: pdd goods publish --url <商品链接>',
-        exitCode: ExitCodes.USAGE,
-      });
-    }
-
-    return publishGoodsFromLink(ctx, url, {
+    return publishGoods(ctx, { url, sourceFile }, {
       draftOnly: !confirm,
       costTemplateId: costTemplate ?? null,
+      sourceHeaded: Boolean(sourceHeaded),
     });
   },
 });

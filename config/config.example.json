@@ -16,5 +16,6 @@
   "categoryApiBase": "https://api.gj.dangxun.com",
   "consumerLoginUrl": "https://mobile.yangkeduo.com/login.html",
   "mallIdStrictParse": true,
-  "fullCountDiscountRate": 0.95
+  "fullCountDiscountRate": 0.95,
+  "sourceCacheTtlMs": 259200000
 }

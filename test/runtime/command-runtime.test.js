@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { describe, it, vi } from 'vitest';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
+import { get, run } from '../../src/infra/db.js';
 import { PddCliError, ExitCodes } from '../../src/infra/errors.js';
 import { runCloseAllHooks } from '../../src/infra/runtime-cleanup.js';
 import { withCommand } from '../../src/commands/_runner.js';
@@ -21,6 +22,7 @@ import {
   createInMemoryDaemonProcessPort,
 } from '../helpers/in-memory-ports.js';
 import { createMemoryEndpointTransport } from '../helpers/test-ctx.js';
+import { createSyntheticPublishSource } from '../fixtures/test-data.js';
 
 const PASS_STATE = { cookies: [{ name: 'PASS_ID', value: 'synthetic' }], origins: [] };
 
@@ -478,6 +480,7 @@ describe('composeCommandRuntime', () => {
         });
         const port = rt.ports.goodsPublish;
         assert.equal(typeof port?.sourceFetcher?.prepare, 'function', mode);
+        assert.equal(typeof port?.sourceFetcher?.prepareFromFile, 'function', mode);
         assert.equal(typeof port?.categoryResolver?.resolve, 'function', mode);
         assert.equal(typeof port?.draftEditor?.openDraft, 'function', mode);
         assert.equal(typeof port?.draftEditor?.populateAndSaveDraft, 'function', mode);
@@ -511,6 +514,53 @@ describe('composeCommandRuntime', () => {
     } finally {
       fetchSpy.mockRestore();
       if (runtime) await runtime.closeAll();
+      config.dispose();
+    }
+  });
+
+  it('supports prepareFromFile in fixture GoodsPublishPort without launching browser sessions or deriving contexts', async () => {
+    const config = makeTempConfigDir();
+    const browser = createInMemoryBrowserRuntime();
+    const fileDir = mkdtempSync(join(tmpdir(), 'pdd-rt-source-file-'));
+    let runtime = null;
+    try {
+      runtime = await composeCommandRuntime({
+        mode: 'fixture',
+        env: { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: '' },
+        overrides: { browser },
+        configOptions: config.configOptions,
+      });
+      writeFileSync(join(fileDir, 'source.json'), JSON.stringify({
+        goodsID: '123456',
+        goodsName: 'Runtime Fixture Tee',
+        catID: 1003,
+        catID1: 1001,
+        catID2: 1002,
+        catID3: 1003,
+        linePrice: '59',
+        carousel: ['https://img.pddpic.com/c.jpg'],
+        skuDimensions: [{ name: '颜色', values: [{ id: '1', text: '白色' }] }],
+        skus: [{
+          skuID: 'sku-w',
+          groupPrice: '14.70',
+          normalPrice: '25.80',
+          quantity: 5,
+          thumbUrl: 'https://img.pddpic.com/w.jpg',
+          specValues: { 颜色: '白色' },
+        }],
+        goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' }],
+      }), 'utf8');
+
+      const fileAcq = await runtime.ports.goodsPublish.sourceFetcher.prepareFromFile('source.json', { cwd: fileDir });
+      assert.equal(fileAcq.goodsId, '123456');
+      assert.equal(fileAcq.cacheHit, false);
+      assert.equal((await fileAcq.fetch()).goodsName, 'Runtime Fixture Tee');
+      await fileAcq.clearCache();
+      assert.equal(browser.launches.length, 0);
+      assert.equal(browser.derivedContexts.length, 0);
+    } finally {
+      if (runtime) await runtime.closeAll();
+      rmSync(fileDir, { recursive: true, force: true });
       config.dispose();
     }
   });
@@ -593,5 +643,205 @@ describe('composeCommandRuntime', () => {
     assert.equal(spawns.length, 1);
     assert.equal(Object.hasOwn(spawns[0].env, 'PDD_TEST_ADAPTER'), false);
     assert.equal(spawns[0].env.PDD_TEST_EXTRA, '1');
+  });
+
+  it('freezes PDD_SOURCE_BROWSER_MODE on runtime.env and rejects invalid values at composeCommandRuntime', async () => {
+    const config = makeTempConfigDir();
+    try {
+      const defaultRt = await composeCommandRuntime({
+        mode: 'live',
+        env: {},
+        configOptions: config.configOptions,
+      });
+      assert.equal(defaultRt.env.sourceBrowserMode, 'inherit');
+      assert.equal(Object.isFrozen(defaultRt.env), true);
+      await defaultRt.closeAll();
+
+      const headedRt = await composeCommandRuntime({
+        mode: 'fixture',
+        env: { PDD_SOURCE_BROWSER_MODE: 'headed' },
+        configOptions: config.configOptions,
+      });
+      assert.equal(headedRt.env.sourceBrowserMode, 'headed');
+      await headedRt.closeAll();
+
+      await assert.rejects(
+        composeCommandRuntime({
+          mode: 'live',
+          env: { PDD_SOURCE_BROWSER_MODE: 'headless' },
+          configOptions: config.configOptions,
+        }),
+        { code: 'E_CONFIG_INVALID' },
+      );
+    } finally {
+      config.dispose();
+    }
+  });
+
+  it('wires PDD_SOURCE_BROWSER_MODE into live and fixture GoodsPublishPort without fixture-source-fetch double launches', async () => {
+    const config = makeTempConfigDir();
+    const consumer = insertAccount({ kind: 'consumer', identity: 'consumer-rt-1', displayName: 'RT Consumer' }, { setDefault: true });
+    saveAuthStateSnapshot({ cookies: [{ name: 'PDDAccessToken', value: 'tok', domain: '.yangkeduo.com', path: '/' }], origins: [] }, consumer.id);
+
+    const fixtureBrowser = createInMemoryBrowserRuntime({
+      createPage: () => ({
+        __memory: true,
+        url: () => 'https://mobile.yangkeduo.com/goods.html?goods_id=123456',
+        close: async () => {},
+      }),
+    });
+
+    try {
+      const fixtureHeadedRt = await composeCommandRuntime({
+        mode: 'fixture',
+        env: { PDD_SOURCE_BROWSER_MODE: 'headed' },
+        overrides: { browser: fixtureBrowser },
+        configOptions: config.configOptions,
+      });
+      try {
+        const acq1 = await fixtureHeadedRt.ports.goodsPublish.sourceFetcher.prepare('123456');
+        assert.equal(acq1.cached, false);
+        const src1 = await acq1.fetch();
+        assert.equal(src1.goodsID, '123456');
+        assert.equal(acq1.cached, true);
+        assert.equal(fixtureBrowser.launches.length, 1);
+        assert.equal(fixtureBrowser.launches[0].headed, true);
+        assert.equal(fixtureBrowser.launches[0].ownerTag, 'source-fetch');
+        assert.equal(fixtureBrowser.launches[0].closed, true);
+        assert.equal(fixtureBrowser.derivedContexts.length, 1);
+        assert.equal(fixtureBrowser.derivedContexts[0].profile, fixtureBrowser.launches[0].profile);
+        assert.equal(fixtureBrowser.derivedContexts[0].closed, true);
+
+        const acq2 = await fixtureHeadedRt.ports.goodsPublish.sourceFetcher.prepare('123457');
+        await acq2.fetch({ sourceSessionMode: 'isolated-headless' });
+        assert.equal(fixtureBrowser.launches.length, 2);
+        assert.equal(fixtureBrowser.launches[1].headed, false);
+        assert.equal(fixtureBrowser.launches[1].ownerTag, 'source-fetch');
+        assert.equal(fixtureBrowser.launches[1].closed, true);
+
+        const merchantSession = await fixtureBrowser.openSession({ headed: false, ownerTag: 'merchant-rt' });
+        try {
+          const acq3 = await fixtureHeadedRt.ports.goodsPublish.sourceFetcher.prepare('123458');
+          await acq3.fetch({ sourceSessionMode: 'inherit', browserSession: merchantSession });
+          assert.equal(fixtureBrowser.launches.length, 3);
+          assert.equal(fixtureBrowser.derivedContexts[2].profile, fixtureBrowser.launches[2].profile);
+          assert.equal(fixtureBrowser.launches[2].closed, false);
+        } finally {
+          await merchantSession.close();
+        }
+      } finally {
+        await fixtureHeadedRt.closeAll();
+      }
+
+      const liveBrowser = createInMemoryBrowserRuntime({
+        createPage: () => ({
+          __memory: true,
+          url: () => 'https://mobile.yangkeduo.com/goods.html?goods_id=999001',
+          waitForResponse: async () => null,
+          goto: async () => {
+            throw new Error('synthetic-live-stop');
+          },
+          close: async () => {},
+        }),
+      });
+      const liveHeadedRt = await composeCommandRuntime({
+        mode: 'live',
+        env: { PDD_SOURCE_BROWSER_MODE: 'headed' },
+        overrides: { browser: liveBrowser },
+        configOptions: config.configOptions,
+      });
+      try {
+        const liveAcq = await liveHeadedRt.ports.goodsPublish.sourceFetcher.prepare('999001');
+        await assert.rejects(liveAcq.fetch(), { message: 'synthetic-live-stop' });
+        assert.equal(liveBrowser.launches.length, 1);
+        assert.equal(liveBrowser.launches[0].headed, true);
+        assert.equal(liveBrowser.launches[0].ownerTag, 'source-fetch');
+        assert.equal(liveBrowser.launches[0].closed, true);
+        assert.equal(liveBrowser.derivedContexts.length, 1);
+        assert.equal(liveBrowser.derivedContexts[0].profile, liveBrowser.launches[0].profile);
+        assert.equal(liveBrowser.derivedContexts[0].closed, true);
+      } finally {
+        await liveHeadedRt.closeAll();
+      }
+
+      const fixtureInheritRt = await composeCommandRuntime({
+        mode: 'fixture',
+        env: {},
+        overrides: { browser: fixtureBrowser },
+        configOptions: config.configOptions,
+      });
+      try {
+        const acqFallback = await fixtureInheritRt.ports.goodsPublish.sourceFetcher.prepare('123456');
+        await acqFallback.fetch();
+        assert.equal(acqFallback.cached, true);
+        assert.equal(fixtureBrowser.launches.length, 4);
+        assert.equal(fixtureBrowser.launches[3].ownerTag, 'fixture-source-fetch');
+        assert.equal(fixtureBrowser.launches[3].closed, true);
+      } finally {
+        await fixtureInheritRt.closeAll();
+      }
+    } finally {
+      config.dispose();
+    }
+  });
+
+  it('wires runtimeConfig.sourceCacheTtlMs and injected clock.now into live goodsPublish.sourceFetcher with SQLite TTL', async () => {
+    const config = makeTempConfigDir();
+    let nowMs = 1_000_000;
+    const liveBrowser = createInMemoryBrowserRuntime();
+
+    try {
+      await assert.rejects(
+        composeCommandRuntime({
+          mode: 'live',
+          overrides: { runtimeConfig: { sourceCacheTtlMs: 0 }, browser: liveBrowser },
+          configOptions: config.configOptions,
+        }),
+        (err) => err.code === 'E_CONFIG_INVALID' && err.detail?.field === 'sourceCacheTtlMs',
+      );
+
+      const rt = await composeCommandRuntime({
+        mode: 'live',
+        clock: { now: () => nowMs, sleep: async () => {} },
+        overrides: { runtimeConfig: { sourceCacheTtlMs: 5_000 }, browser: liveBrowser },
+        configOptions: config.configOptions,
+      });
+
+      try {
+        const cachedAt = new Date(nowMs).toISOString();
+        const expiresAt = new Date(nowMs + rt.runtimeConfig.sourceCacheTtlMs).toISOString();
+        const payload = JSON.stringify({
+          version: 4,
+          goods_id: '123456',
+          cached_at: cachedAt,
+          source: createSyntheticPublishSource({ goodsID: '123456' }),
+        });
+        run(
+          `INSERT INTO goods_publish_source_cache (goods_id, version, payload_json, cached_at, expires_at)
+           VALUES (?, 4, ?, ?, ?)`,
+          '123456',
+          payload,
+          cachedAt,
+          expiresAt,
+        );
+
+        nowMs += 4_999;
+        const acqBefore = await rt.ports.goodsPublish.sourceFetcher.prepare('123456');
+        assert.equal(acqBefore.cacheHit, true);
+        assert.equal(acqBefore.cached, true);
+        assert.equal((await acqBefore.fetch()).goodsID, '123456');
+        assert.equal(liveBrowser.launches.length, 0);
+
+        nowMs += 1;
+        const acqExpired = await rt.ports.goodsPublish.sourceFetcher.prepare('123456');
+        assert.equal(acqExpired.cacheHit, false);
+        assert.equal(acqExpired.cached, false);
+        assert.equal(get('SELECT * FROM goods_publish_source_cache WHERE goods_id = ?', '123456'), undefined);
+      } finally {
+        await rt.closeAll();
+      }
+    } finally {
+      config.dispose();
+    }
   });
 });

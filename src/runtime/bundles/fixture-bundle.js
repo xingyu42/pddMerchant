@@ -25,7 +25,11 @@ import { createLiveMerchantDraftEditor } from '../../adapter/goods-publish/merch
 import { FIXTURE_QR_IMAGE, openFixtureTakeover, createFixtureConsoleLoginDriver } from '../../adapter/console-login-fixture.js';
 import { invalidTakeoverInput } from '../../adapter/takeover.js';
 import { consoleRequestError } from '../../services/console-runtime.js';
-import { createSourceProductFetcher } from '../../services/goods-publish/source-product-fetcher.js';
+import { throwIfAborted } from '../../infra/abort.js';
+import {
+  createSourceProductFetcher,
+  resolveSourceSessionMode,
+} from '../../services/goods-publish/source-product-fetcher.js';
 import {
   convergeDynamicProperties,
   fullCountDiscountPayloadValue,
@@ -134,12 +138,14 @@ export function createFixtureBundle({ seal, clock, parsedEnv, env, overrides = {
     : Object.freeze([]);
   const loadFixture = (relPath) => fixtureStore.load(relPath);
 
-  function createFixtureSourceFetcher({ browserPort, scrapeCooldown }) {
+  function createFixtureSourceFetcher({ parsedEnv: envConfig, browserPort, scrapeCooldown }) {
+    const sourceBrowserMode = envConfig?.sourceBrowserMode ?? parsedEnv?.sourceBrowserMode ?? 'inherit';
     const baseFetcher = createSourceProductFetcher({
       sourceCache: createNullSourceGoodsCache(),
       scrapeCooldown,
       sourceProxyEnv: {},
       scrapeSimulate: false,
+      sourceBrowserMode,
       browserPort,
       observePage: createFixtureObserveSourcePage({ fixtureStore }),
       resolveConsumerAccount: async () => ({ accountId: 'fixture-consumer' }),
@@ -149,14 +155,22 @@ export function createFixtureBundle({ seal, clock, parsedEnv, env, overrides = {
       now: clock.now,
     });
     return Object.freeze({
-      async prepare(goodsUrl) {
-        const acquisition = await baseFetcher.prepare(goodsUrl);
+      async prepare(goodsUrl, prepareOpts) {
+        const acquisition = await baseFetcher.prepare(goodsUrl, prepareOpts);
         return Object.freeze({
-          ...acquisition,
+          goodsId: acquisition.goodsId,
+          cacheHit: acquisition.cacheHit,
+          get cached() {
+            return acquisition.cached;
+          },
+          warnings: acquisition.warnings,
+          clearCache: acquisition.clearCache,
           async fetch(fetchOpts = {}) {
-            if (fetchOpts.browserSession) {
+            const effectiveMode = resolveSourceSessionMode(fetchOpts.sourceSessionMode, sourceBrowserMode);
+            if (acquisition.cacheHit || fetchOpts.browserSession || effectiveMode !== 'inherit') {
               return acquisition.fetch(fetchOpts);
             }
+            throwIfAborted(fetchOpts.signal);
             return browserPort.withSession(
               { ownerTag: 'fixture-source-fetch' },
               (session) => acquisition.fetch({ ...fetchOpts, browserSession: session }),
@@ -164,6 +178,7 @@ export function createFixtureBundle({ seal, clock, parsedEnv, env, overrides = {
           },
         });
       },
+      prepareFromFile: (filePath, prepareOpts) => baseFetcher.prepareFromFile(filePath, prepareOpts),
     });
   }
 
