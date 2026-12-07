@@ -21,7 +21,7 @@ cleanupOrphanBrowsers({ listProcesses?, kill? }) -> number
 不允许重新加入 caller-defined viewport 或 `extraContextOptions`。依赖与安装：
 
 ```text
-patchright@1.61.1
+patchright@1.64.3
 npx patchright install chromium
 ```
 
@@ -63,7 +63,7 @@ Headless 固定配置：
 
 ## 5. Patchright And Lifecycle Contracts
 
-- Patchright 默认 `page.evaluate()` 位于隔离世界。读取页面全局、React expando 或站点包装 fetch 时 MUST 使用 `evaluateInMainWorld()`，第三参数为 `false`。
+- Patchright 默认 `page.evaluate()` 位于隔离世界。读取页面全局、React expando 或站点包装 fetch 时 MUST 使用 `evaluateInMainWorld()`，其通过 `page.evaluate(pageFunction, arg, undefined, false)` 将第四参数 `isolatedContext` 设为 `false`（适配 Patchright 1.64+ 新增的第三参数 `options`）。
 - Browser/Context/Page 清理 MUST 覆盖成功、callback 失败、版本错误、`newContext()`、`addInitScript()` 和 `newPage()` 失败。
 - `closeAllBrowsers()` 保持重入安全；`withBrowser()` MUST 保留业务错误身份。
 - `ghost-cursor-playwright.createCursor()` MUST await，并传入 `locator.boundingBox()` 的具体矩形。

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it, vi } from 'vitest';
-import { createLiveBrowserRuntime } from '../../src/adapter/browser.js';
+import { createLiveBrowserRuntime, evaluateInMainWorld } from '../../src/adapter/browser.js';
 import { createFixtureBrowserRuntime } from '../../src/adapter/fixtures/browser.js';
 import {
   OWNER_TAG_PATTERN,
@@ -393,5 +393,13 @@ describe('Live BrowserRuntimePort ADR-0002 & ADR-0003 contracts', () => {
     assert.throws(() => assertValidOwnerTag('BAD'), { code: 'E_BROWSER_RUNTIME' });
     assert.doesNotThrow(() => assertValidStorageState({ cookies: [], origins: [] }, { required: true }));
     assert.throws(() => assertValidStorageState(null, { required: true }), { code: 'E_BROWSER_RUNTIME' });
+  });
+
+  it('passes isolatedContext=false as the 4th argument in evaluateInMainWorld for Patchright 1.64+', async () => {
+    const evaluate = vi.fn(async () => 'main-world-result');
+    const fn = () => globalThis.location;
+    const result = await evaluateInMainWorld({ evaluate }, fn, { id: 1 });
+    assert.equal(result, 'main-world-result');
+    assert.deepEqual(evaluate.mock.calls, [[fn, { id: 1 }, undefined, false]]);
   });
 });

@@ -1,6 +1,6 @@
 # Patchright 实际评价（截至 2026-07-12）
 
-> 历史研究快照：本文的依赖判断只代表 2026-07-12。当前仓库已直接依赖 `patchright@1.61.1`，安装命令为 `npx patchright install chromium`；下文关于当时 Playwright/Rebrowser 安装状态的描述不应作为当前配置依据。
+> 历史研究快照：本文的依赖判断只代表 2026-07-12。当前仓库已直接依赖 `patchright@1.64.3`，安装命令为 `npx patchright install chromium`；下文关于当时 Playwright/Rebrowser 安装状态的描述不应作为当前配置依据。
 
 ## 结论
 

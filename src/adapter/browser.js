@@ -111,7 +111,7 @@ export async function getBrowserExecutablePath() {
 }
 
 export function evaluateInMainWorld(page, pageFunction, arg) {
-  return page.evaluate(pageFunction, arg, false);
+  return page.evaluate(pageFunction, arg, undefined, false);
 }
 
 async function launchBundledChromium(headless, ownerTag, { resolveChromium = loadChromium } = {}) {
