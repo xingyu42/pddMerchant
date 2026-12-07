@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { describe, it, vi } from 'vitest';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
+import { get, run } from '../../src/infra/db.js';
 import { PddCliError, ExitCodes } from '../../src/infra/errors.js';
 import { runCloseAllHooks } from '../../src/infra/runtime-cleanup.js';
 import { withCommand } from '../../src/commands/_runner.js';
@@ -21,6 +22,7 @@ import {
   createInMemoryDaemonProcessPort,
 } from '../helpers/in-memory-ports.js';
 import { createMemoryEndpointTransport } from '../helpers/test-ctx.js';
+import { createSyntheticPublishSource } from '../fixtures/test-data.js';
 
 const PASS_STATE = { cookies: [{ name: 'PASS_ID', value: 'synthetic' }], origins: [] };
 
@@ -777,6 +779,66 @@ describe('composeCommandRuntime', () => {
         assert.equal(fixtureBrowser.launches[3].closed, true);
       } finally {
         await fixtureInheritRt.closeAll();
+      }
+    } finally {
+      config.dispose();
+    }
+  });
+
+  it('wires runtimeConfig.sourceCacheTtlMs and injected clock.now into live goodsPublish.sourceFetcher with SQLite TTL', async () => {
+    const config = makeTempConfigDir();
+    let nowMs = 1_000_000;
+    const liveBrowser = createInMemoryBrowserRuntime();
+
+    try {
+      await assert.rejects(
+        composeCommandRuntime({
+          mode: 'live',
+          overrides: { runtimeConfig: { sourceCacheTtlMs: 0 }, browser: liveBrowser },
+          configOptions: config.configOptions,
+        }),
+        (err) => err.code === 'E_CONFIG_INVALID' && err.detail?.field === 'sourceCacheTtlMs',
+      );
+
+      const rt = await composeCommandRuntime({
+        mode: 'live',
+        clock: { now: () => nowMs, sleep: async () => {} },
+        overrides: { runtimeConfig: { sourceCacheTtlMs: 5_000 }, browser: liveBrowser },
+        configOptions: config.configOptions,
+      });
+
+      try {
+        const cachedAt = new Date(nowMs).toISOString();
+        const expiresAt = new Date(nowMs + rt.runtimeConfig.sourceCacheTtlMs).toISOString();
+        const payload = JSON.stringify({
+          version: 4,
+          goods_id: '123456',
+          cached_at: cachedAt,
+          source: createSyntheticPublishSource({ goodsID: '123456' }),
+        });
+        run(
+          `INSERT INTO goods_publish_source_cache (goods_id, version, payload_json, cached_at, expires_at)
+           VALUES (?, 4, ?, ?, ?)`,
+          '123456',
+          payload,
+          cachedAt,
+          expiresAt,
+        );
+
+        nowMs += 4_999;
+        const acqBefore = await rt.ports.goodsPublish.sourceFetcher.prepare('123456');
+        assert.equal(acqBefore.cacheHit, true);
+        assert.equal(acqBefore.cached, true);
+        assert.equal((await acqBefore.fetch()).goodsID, '123456');
+        assert.equal(liveBrowser.launches.length, 0);
+
+        nowMs += 1;
+        const acqExpired = await rt.ports.goodsPublish.sourceFetcher.prepare('123456');
+        assert.equal(acqExpired.cacheHit, false);
+        assert.equal(acqExpired.cached, false);
+        assert.equal(get('SELECT * FROM goods_publish_source_cache WHERE goods_id = ?', '123456'), undefined);
+      } finally {
+        await rt.closeAll();
       }
     } finally {
       config.dispose();

@@ -1,5 +1,3 @@
-// Integration suite for publishGoodsFromLink via in-memory GoodsPublishPort + real EndpointPort (ctx.client),
-// replacing all T0 direct-adapter vi.mocks with zero module mocking.
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,7 +16,6 @@ import { insertAccount } from '../../src/infra/account-store.js';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 import {
   DATA_DIR,
-  GOODS_PUBLISH_SOURCE_CACHE_DIR,
   SCRAPE_COOLDOWN_PATH,
 } from '../../src/infra/paths.js';
 import { createScrapeCooldown } from '../../src/infra/scrape-cooldown.js';
@@ -292,24 +289,16 @@ function snapshotDir(dirPath) {
     });
 }
 
-function captureRepoIsolationState(goodsId = '123456') {
+function captureRepoIsolationState() {
   return {
-    goodsId,
     dataDir: snapshotDir(DATA_DIR),
-    cacheDir: snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR),
     cooldownFile: snapshotFile(SCRAPE_COOLDOWN_PATH),
-    goodsCacheFile: snapshotFile(join(GOODS_PUBLISH_SOURCE_CACHE_DIR, `${goodsId}.json`)),
   };
 }
 
 function assertRepoIsolationUnchanged(before) {
   assert.deepEqual(snapshotDir(DATA_DIR), before.dataDir);
-  assert.deepEqual(snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR), before.cacheDir);
   assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), before.cooldownFile);
-  assert.deepEqual(
-    snapshotFile(join(GOODS_PUBLISH_SOURCE_CACHE_DIR, `${before.goodsId}.json`)),
-    before.goodsCacheFile,
-  );
 }
 
 function makeFakeLogger() {
@@ -476,7 +465,6 @@ async function makePublishCtx({
   resolveConsumerAccount,
   loadConsumerAuthState,
   deleteConsumerAuthState,
-  readProxyConfig,
   openBrowserSession = true,
   sessionHarnessOptions = {},
   categoryResult = {
@@ -571,7 +559,6 @@ async function makePublishCtx({
     ...(resolveConsumerAccount ? { resolveConsumerAccount } : {}),
     ...(loadConsumerAuthState ? { loadConsumerAuthState } : {}),
     ...(deleteConsumerAuthState ? { deleteConsumerAuthState } : {}),
-    ...(readProxyConfig ? { readProxyConfig } : {}),
     sleep: (ms, abortSignal) => abortableSleep(ms, abortSignal),
     now: Date.now,
     log,
@@ -636,8 +623,8 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
     assert.deepEqual(result.warnings, []);
     assert.equal(ctx.scrapeCooldown.calls.recordSuccess, 1);
     assert.deepEqual(ctx.sourceGoodsCache.calls.write, ['123456']);
-    assert.deepEqual(ctx.sourceGoodsCache.calls.remove, ['123456']);
-    assert.equal(ctx.sourceGoodsCache.peek('123456'), null);
+    assert.deepEqual(ctx.sourceGoodsCache.calls.remove, []);
+    assert.notEqual(ctx.sourceGoodsCache.peek('123456'), null);
     assertRepoIsolationUnchanged(beforeRepoState);
   });
 
@@ -649,42 +636,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         && err.code === 'E_CONFIG_INVALID'
         && err.detail?.reason === 'goods_publish_port_missing',
     );
-  });
-
-  it('snapshots non-empty directories with pre-existing files and detects created or modified entries', () => {
-    const tempRoot = mkdtempSync(join(tmpdir(), 'pdd-publish-snapshot-'));
-    try {
-      const fakeDataDir = join(tempRoot, 'data');
-      const fakeCacheDir = join(tempRoot, 'tmp', 'goods-publish-source-cache');
-      mkdirSync(fakeDataDir, { recursive: true });
-      mkdirSync(fakeCacheDir, { recursive: true });
-      writeFileSync(join(fakeDataDir, 'pdd.db'), 'sqlite-bytes', 'utf8');
-      writeFileSync(join(fakeDataDir, 'master.key'), 'key-bytes', 'utf8');
-
-      const beforeData = snapshotDir(fakeDataDir);
-      const beforeCache = snapshotDir(fakeCacheDir);
-      const beforeCooldown = snapshotFile(join(fakeDataDir, 'scrape-cooldown.json'));
-      const beforeGoodsCache = snapshotFile(join(fakeCacheDir, '123456.json'));
-
-      assert.deepEqual(beforeData?.map((entry) => entry.name), ['master.key', 'pdd.db']);
-      assert.deepEqual(beforeCache, []);
-      assert.equal(beforeCooldown, null);
-      assert.equal(beforeGoodsCache, null);
-      assert.deepEqual(snapshotDir(fakeDataDir), beforeData);
-
-      writeFileSync(join(fakeDataDir, 'scrape-cooldown.json'), '{"consecutiveSoftBlock":1}', 'utf8');
-      writeFileSync(join(fakeCacheDir, '123456.json'), '{"version":4}', 'utf8');
-      assert.notDeepEqual(snapshotDir(fakeDataDir), beforeData);
-      assert.notDeepEqual(snapshotFile(join(fakeDataDir, 'scrape-cooldown.json')), beforeCooldown);
-      assert.notDeepEqual(snapshotFile(join(fakeCacheDir, '123456.json')), beforeGoodsCache);
-
-      const modifiedBefore = snapshotFile(join(fakeDataDir, 'pdd.db'));
-      writeFileSync(join(fakeDataDir, 'pdd.db'), 'sqlite-bytes-modified', 'utf8');
-      assert.notDeepEqual(snapshotFile(join(fakeDataDir, 'pdd.db')), modifiedBefore);
-      assert.notDeepEqual(snapshotDir(fakeDataDir), beforeData);
-    } finally {
-      rmSync(tempRoot, { recursive: true, force: true });
-    }
   });
 
   describe('Source Fetch Proxy retry and fail-closed contracts', () => {
@@ -1399,7 +1350,8 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.equal(result.data.cost_template_id, '3002');
       assert.deepEqual(result.warnings, ['draft_verification_unavailable']);
       assert.equal(transport.calls.some((call) => call.spec === GOODS_PUBLISH_SUBMIT), false);
-      assert.equal(sourceCache.peek('123456'), null);
+      assert.deepEqual(sourceCache.calls.remove, []);
+      assert.notEqual(sourceCache.peek('123456'), null);
     });
 
     it('fails strict draft detail verification when available response confirms missing fields and retains v4 cache', async () => {
@@ -1455,12 +1407,12 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.equal(retryResult.data.status, '草稿');
       assert.equal(retry.browserPort.derivedContexts.length, 0);
       assert.equal(retry.spies.observePage.mock.calls.length, 0);
-      assert.deepEqual(sourceCache.calls.remove, ['123456']);
-      assert.equal(sourceCache.peek('123456'), null);
+      assert.deepEqual(sourceCache.calls.remove, []);
+      assert.notEqual(sourceCache.peek('123456'), null);
       assertRepoIsolationUnchanged(beforeRepoState);
     });
 
-    it('retains v4 cache if --confirm submit is rejected via EndpointPort errorMapper and clears cache only after submit succeeds', async () => {
+    it('retains v4 cache across --confirm submit rejection and after submit succeeds', async () => {
       const sourceCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
 
       const rejected = await makePublishCtx({
@@ -1488,8 +1440,8 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         success.transport.calls.filter((call) => call.spec === GOODS_PUBLISH_SUBMIT).length,
         1,
       );
-      assert.deepEqual(sourceCache.calls.remove, ['123456']);
-      assert.equal(sourceCache.peek('123456'), null);
+      assert.deepEqual(sourceCache.calls.remove, []);
+      assert.notEqual(sourceCache.peek('123456'), null);
     });
 
     it('rejects unconfirmed submitDraft ({ success: false } without raw) at submit_draft and retains source cache', async () => {
@@ -1520,7 +1472,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.deepEqual(sourceCache.calls.remove, []);
     });
 
-    it('tolerates source cache read/write errors and emits source_cache_cleanup_failed without reversing publish success', async () => {
+    it('tolerates source cache read/write errors and skips automatic cache removal after publish success', async () => {
       seedConsumerAccount();
       const sourceCache = createMemorySourceCache();
       sourceCache.faults.read = new Error('ENOENT-or-read-error');
@@ -1531,10 +1483,10 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       const result = await publishGoodsFromLink(ctx, '123456');
 
       assert.equal(result.data.status, '草稿');
-      assert.deepEqual(result.warnings, ['source_cache_cleanup_failed']);
+      assert.deepEqual(result.warnings, []);
       assert.deepEqual(sourceCache.calls.read, ['123456']);
       assert.deepEqual(sourceCache.calls.write, ['123456']);
-      assert.deepEqual(sourceCache.calls.remove, ['123456']);
+      assert.deepEqual(sourceCache.calls.remove, []);
     });
 
     it('stops pre-draft evidence or cost-template errors before category resolution and draft creation', async () => {
@@ -1684,7 +1636,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       const sourceCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
       let consumerResolverCalls = 0;
       let proxyLeaseCalls = 0;
-      let proxyConfigReads = 0;
       let observeCalls = 0;
       const beforeRepoState = captureRepoIsolationState('123456');
 
@@ -1697,10 +1648,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         sourceGoodsCache: sourceCache,
         openBrowserSession: false,
         env: { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: '' },
-        readProxyConfig: () => {
-          proxyConfigReads += 1;
-          throw new Error('readProxyConfig must not run');
-        },
         resolveConsumerAccount: async () => {
           consumerResolverCalls += 1;
           throw new Error('resolveConsumerAccount must not run');
@@ -1754,7 +1701,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
 
       assert.equal(consumerResolverCalls, 0);
       assert.equal(proxyLeaseCalls, 0);
-      assert.equal(proxyConfigReads, 0);
       assert.equal(observeCalls, 0);
       assert.deepEqual(cooldown.calls, { check: 0, recordSoftBlock: 0, recordSuccess: 0 });
       assert.deepEqual(sourceCache.calls, { read: [], write: [], remove: [] });
@@ -1868,7 +1814,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
       seedConsumerAccount();
 
-      // 1. Default inherit reuses merchant browserSession
       const inheritHarness = await makePublishCtx();
       const inheritResult = await publishGoods(inheritHarness.ctx, { url: '123456' });
       assert.equal(inheritResult.data.status, '草稿');
@@ -1881,7 +1826,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         inheritHarness.browserPort.launches[0].profile,
       );
 
-      // 2. --source-headed launches isolated { headed: true, ownerTag: 'source-fetch' } and reuses it across 3 proxy retries
       let proxyCall = 0;
       const acquireProxyLease = vi.fn(async () => {
         proxyCall += 1;
@@ -1929,7 +1873,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       const merchantCtxCheck = await headedHarness.browserPort.deriveConsumerContext(headedHarness.ctx.browserSession);
       await merchantCtxCheck.close();
 
-      // 3. PDD_SOURCE_BROWSER_MODE=headed activates isolated-headed without --source-headed
       const envHeadedHarness = await makePublishCtx({
         env: { PDD_SOURCE_BROWSER_MODE: 'headed' },
       });
@@ -2065,7 +2008,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
     it('fetches without ctx.client or merchant browserSession using isolated-headless by default and isolated-headed with --headed, reporting accurate cached status and clean v2 view', async () => {
       seedConsumerAccount({ identity: 'consumer-solo', displayName: 'Solo Consumer' });
 
-      // 1. Default headless isolated session + successful cache persistence
       const headlessHarness = makeStandaloneFetchCtx();
       const headlessResult = await fetchSourceGoods(
         headlessHarness.ctx,
@@ -2105,7 +2047,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.equal(serializedView.includes('skus'), false);
       assert.equal(serializedView.includes('goodsProperties'), false);
 
-      // 2. Global --headed triggers Desktop Natural Profile (isolated-headed) and closes on completion
       const headedHarness = makeStandaloneFetchCtx({ config: { headed: true } });
       const headedResult = await fetchSourceGoods(headedHarness.ctx, '123456');
       assert.equal(headedResult.data.cache_hit, false);
@@ -2117,7 +2058,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.equal(headedHarness.browserPort.derivedContexts[0].profile.mode, 'headed');
       assert.equal(headedHarness.browserPort.derivedContexts[0].closed, true);
 
-      // 3. Cache write failure reports cached: false while still succeeding
       const writeFailHarness = makeStandaloneFetchCtx();
       writeFailHarness.sourceGoodsCache.faults.write = new Error('EACCES');
       const writeFailResult = await fetchSourceGoods(writeFailHarness.ctx, '123456');
@@ -2130,7 +2070,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       vi.setSystemTime(new Date('2026-12-07T02:00:00Z'));
       const account = seedConsumerAccount({ identity: 'consumer-proxy-1', displayName: 'Proxy Consumer' });
 
-      // 1. Proxy retry recovered -> meta.warnings receives source_proxy_retry_recovered, consumerAccount forwarded
       const seenConsumerRefs = [];
       let attempt = 0;
       const proxyHarness = makeStandaloneFetchCtx({
@@ -2170,7 +2109,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.equal(proxyHarness.browserPort.launches.length, 1);
       assert.equal(proxyHarness.browserPort.launches[0].closed, true);
 
-      // 2. Empty-Shell Response records cooldown, preserves consumer auth, and closes isolated browser
       const emptyHarness = makeStandaloneFetchCtx({
         observePage: async (page) => ({
           earlyObservation: null,
@@ -2201,7 +2139,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.equal(emptyHarness.browserPort.launches[0].closed, true);
       assert.notEqual(loadAuthState(account.id).state, null);
 
-      // 3. Consumer Account Degradation invalidates consumer auth without updating cooldown
       const degradedHarness = makeStandaloneFetchCtx({
         observePage: async (page) => ({
           earlyObservation: null,
@@ -2236,7 +2173,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       const exportSubDir = join(workDir, 'exports');
       mkdirSync(exportSubDir, { recursive: true });
 
-      // 1. Early --out validation before sourceFetcher.prepare or browser launch
       let prepareCalled = false;
       const guardHarness = makeStandaloneFetchCtx();
       const guardedFetcher = guardHarness.ctx.runtime.ports.goodsPublish.sourceFetcher;
@@ -2257,7 +2193,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.equal(prepareCalled, false);
       assert.equal(guardHarness.browserPort.launches.length, 0);
 
-      // 2. Live fetch + atomic CWD-relative export + overwrite + direct round-trip into publishGoods --source-file
       const existingOut = join(exportSubDir, 'fetched.json');
       writeFileSync(existingOut, '{"stale":true}', 'utf8');
 
@@ -2280,7 +2215,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.equal(exportedPayload.source.goodsID, '123456');
       assert.equal(Object.hasOwn(exportedPayload.source, '_fiberFound'), false);
 
-      // Round-trip into publishGoods --source-file --confirm
       const publishHarness = await makePublishCtx({ openBrowserSession: false });
       const publishedFromExport = await publishGoods(publishHarness.ctx, { sourceFile: 'exports/fetched.json' }, {
         cwd: workDir,
@@ -2290,7 +2224,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.equal(publishedFromExport.data.source_goods_id, '123456');
       assert.equal(publishHarness.browserPort.launches.length, 0);
 
-      // 3. Cache hit skips browser & cooldown while still exporting --out, and leaves cache warm for publishGoods --url
       const cachedSource = liveHarness.sourceGoodsCache.peek('123456');
       const trippedCooldown = createMemoryScrapeCooldown({ threshold: 1 });
       trippedCooldown.tripNow();

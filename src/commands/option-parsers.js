@@ -20,7 +20,6 @@ function resolveCommandPath(command) {
 
 export function preserveParseErrorCommand(command) {
   command.exitOverride((error) => {
-    // 参数校验提前后仍保留原命令的 envelope.command。
     if (PRESERVED_PARSE_ERROR_CODES.has(error.code)) {
       error.commandName = resolveCommandPath(command);
     }

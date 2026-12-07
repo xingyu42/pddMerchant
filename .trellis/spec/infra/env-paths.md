@@ -59,7 +59,7 @@ config/config.example.json (required)
 Default sensitive paths：
 
 ```text
-data/pdd.db                 # accounts + encrypted auth state (PDD_DB_PATH)
+data/pdd.db                 # accounts + encrypted auth state + goods cost + source cache (PDD_DB_PATH)
 data/master.key             # beside the DB; POSIX 0600; back up together with the DB
 data/scrape-cooldown.json
 ```
@@ -69,12 +69,6 @@ Default log paths（gitignored `log/`；路径固定、不可配置）：
 ```text
 log/cli/YYYY-MM-DD.log      # CLI runtime
 log/daemon/YYYY-MM-DD.log   # pdd daemon（前台 run 另写 stderr）
-```
-
-Default temporary paths：
-
-```text
-tmp/goods-publish-source-cache/<numeric-goods-id>.json
 ```
 
 ## 3. Contracts
@@ -92,7 +86,8 @@ tmp/goods-publish-source-cache/<numeric-goods-id>.json
 - Time/cooldown envs MUST be testable without real multi-minute sleeps.
 - The source proxy extraction AuthKey MUST remain environment-only. When a cache miss requires a live Qingguo source fetch, `PDD_QINGGUO_AUTH_KEY` is required before cost-template, proxy, or PDD live requests; a valid temporary source cache bypasses this source-only configuration. Fixture mode ignores the live-only configuration. Proxy node username/password authentication is not configured in the first version.
 - `PDD_QINGGUO_AREA` is optional. When set, it MUST contain one or more six-digit area codes separated by commas; surrounding whitespace is normalized before the value is sent as Qingguo's `area` query parameter. When unset, Qingguo selects a random area.
-- Goods-publish source cache files MUST stay under ignored `tmp/goods-publish-source-cache/`; they are retained only across failed publish attempts and removed after verified draft save or confirmed submit success.
+- Goods-publish temporary source cache entries MUST live in SQLite table `goods_publish_source_cache` inside `data/pdd.db` (`PDD_DB_PATH` isolated) with TTL controlled by `PDD_SOURCE_CACHE_TTL_MS` / `sourceCacheTtlMs` (`src/infra/config.js`, default `259200000` ms / 3 days). Expired rows are deleted on read and pruned during writes; active entries are retained across publishes (draft save and `--confirm` submit) until TTL expiration.
+- `PDD_SOURCE_CACHE_TTL_MS` / `sourceCacheTtlMs` MUST be a positive safe integer in milliseconds; non-positive, fractional, or non-numeric values fail configuration/cache validation with `E_CONFIG_INVALID`.
 - `PDD_FULL_COUNT_DISCOUNT_RATE` maps only through `src/infra/config.js` to required runtime field `fullCountDiscountRate`. It accepts `0.50-0.99` or percentage form `50-99` in increments of `0.01`; invalid values MUST fail configuration validation before browser/page writes.
 - `PDD_SOURCE_BROWSER_MODE` is parsed strictly at the composition root (`src/runtime/env.js`, `parseRuntimeEnv`, via `src/infra/source-browser-mode.js`) and MUST NOT be read directly in lower layers. Allowed values are `inherit` (default; empty string also resolves to `inherit`) and `headed`; any other value MUST fail with `E_CONFIG_INVALID`. CLI `--source-headed` overrides `inherit`, and `--source-file` ignores it.
 
@@ -114,6 +109,7 @@ tmp/goods-publish-source-cache/<numeric-goods-id>.json
 | unsupported source proxy provider on cache miss | `E_USAGE`, no direct fallback                                    |
 | Qingguo area contains an invalid code            | `E_USAGE` before proxy extraction                                |
 | `PDD_SOURCE_BROWSER_MODE` non-empty outside `inherit` \| `headed` | `E_CONFIG_INVALID` at `parseRuntimeEnv` before command execution |
+| `PDD_SOURCE_CACHE_TTL_MS` / `sourceCacheTtlMs` non-positive or invalid | `E_CONFIG_INVALID` before command/cache use |
 | (n/a) log path configuration                    | removed; fixed `log/cli/`                                       |
 | Playwright browser missing                      | `E_CHROMIUM_MISSING` style diagnostic; user runs install command |
 
@@ -133,6 +129,7 @@ tmp/goods-publish-source-cache/<numeric-goods-id>.json
 - Cooldown/rate-limit tests with fake timers or injectable clock.
 - Source proxy env tests for disabled/default, complete, incomplete, unsupported-provider, optional area normalization/validation, and fixture-bypass behavior; assertions must not print credential values.
 - `PDD_SOURCE_BROWSER_MODE` tests (`test/infra/source-browser-mode.test.js`, `test/runtime/env.test.js`, `test/runtime/command-runtime.test.js`) covering default, empty string, `inherit`/`headed` overrides, and `E_CONFIG_INVALID` rejection.
+- `PDD_SOURCE_CACHE_TTL_MS` / `sourceCacheTtlMs` tests (`test/infra/config.test.js`, `test/services/goods-publish-source-cache.test.js`, `test/runtime/command-runtime.test.js`) covering default 3-day baseline, overrides, expiration/pruning, and `E_CONFIG_INVALID` rejection.
 
 ## 7. Wrong vs Correct
 

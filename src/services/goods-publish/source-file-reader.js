@@ -1,8 +1,6 @@
 import { ExitCodes, PddCliError } from '../../infra/errors.js';
 import { readBoundedJsonFile } from '../../infra/json-file.js';
-import { normalizeSourceForCache, SOURCE_CACHE_VERSION } from './source-normalizer.js';
-
-const DIGITS_ONLY_RE = /^\d+$/;
+import { asObject, GOODS_ID_RE, normalizeSourceForCache, SOURCE_CACHE_VERSION } from './source-normalizer.js';
 
 const READER_ERROR_MESSAGES = Object.freeze({
   missing_path: '结构化货源文件路径不能为空',
@@ -12,10 +10,6 @@ const READER_ERROR_MESSAGES = Object.freeze({
   invalid_utf8: '结构化货源文件必须为严格 UTF-8 编码',
   invalid_json: '结构化货源文件包含无效的 JSON 语法',
 });
-
-function asPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null;
-}
 
 function sourceFileInvalid(reason, message, { issues } = {}) {
   return new PddCliError({
@@ -57,12 +51,12 @@ function parseDigitsId(rawId) {
     if (!Number.isSafeInteger(rawId) || rawId < 0) return null;
     return String(rawId);
   }
-  if (typeof rawId === 'string' && DIGITS_ONLY_RE.test(rawId)) return rawId;
+  if (typeof rawId === 'string' && GOODS_ID_RE.test(rawId)) return rawId;
   return null;
 }
 
 function unwrapStructuredPayload(parsed) {
-  const root = asPlainObject(parsed);
+  const root = asObject(parsed);
   if (!root) {
     throw sourceFileInvalid('invalid_root_type', '结构化货源 JSON 顶层必须为对象');
   }
@@ -75,7 +69,7 @@ function unwrapStructuredPayload(parsed) {
     if (!envelopeGoodsId) {
       throw sourceFileInvalid('invalid_goods_id', 'v4 货源信封的 goods_id 必须为纯数字');
     }
-    const sourceObj = asPlainObject(root.source);
+    const sourceObj = asObject(root.source);
     if (!sourceObj) {
       throw sourceFileInvalid('invalid_envelope_source', 'v4 货源信封缺少有效的 source 对象');
     }
@@ -89,7 +83,6 @@ function unwrapStructuredPayload(parsed) {
   return { goodsId: directGoodsId, source: root };
 }
 
-/** Read and validate a bounded UTF-8 structured source JSON file (direct object or v4 envelope). */
 export async function readStructuredSourceFile(filePath, { cwd = process.cwd() } = {}) {
   const parsed = await readBoundedJsonFile(filePath, { cwd, mapError: mapReaderError });
   const { goodsId, source } = unwrapStructuredPayload(parsed);

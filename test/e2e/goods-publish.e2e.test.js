@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'vitest';
-import { GOODS_PUBLISH_SOURCE_CACHE_DIR, SCRAPE_COOLDOWN_PATH } from '../../src/infra/paths.js';
+import { closeDatabase, get, openDatabase } from '../../src/infra/db.js';
+import { DATA_DIR, SCRAPE_COOLDOWN_PATH } from '../../src/infra/paths.js';
 import { serializeSourceCachePayload } from '../../src/services/goods-publish/source-normalizer.js';
 import { COST_TEMPLATE_VIEW_FIELDS } from '../../src/services/views/goods.js';
 import { PUBLISH_VIEW_FIELDS, SOURCE_FETCH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
@@ -56,8 +57,8 @@ describe('goods templates and goods publish fixture E2E', () => {
     assert.deepEqual(empty.envelope.data.headline, ['当前店铺没有运费模板']);
   });
 
-  it('runs deep fixture publish in draft-only mode without touching real disk cache or cooldown files', () => {
-    const beforeCache = snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR);
+  it('runs deep fixture publish in draft-only mode without touching real disk data or cooldown files', () => {
+    const beforeData = snapshotDir(DATA_DIR);
     const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
 
     const result = runCli(
@@ -81,7 +82,7 @@ describe('goods templates and goods publish fixture E2E', () => {
     assert.equal(result.envelope.data.mall_id, '900001');
     assert.deepEqual(result.envelope.meta.warnings, []);
 
-    assert.deepEqual(snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR), beforeCache);
+    assert.deepEqual(snapshotDir(DATA_DIR), beforeData);
     assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
   });
 
@@ -204,8 +205,8 @@ describe('goods templates and goods publish fixture E2E', () => {
     }
   });
 
-  it('supports --source-headed and PDD_SOURCE_BROWSER_MODE in fixture E2E without touching real disk cache or cooldown', async () => {
-    const beforeCache = snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR);
+  it('supports --source-headed and PDD_SOURCE_BROWSER_MODE in fixture E2E without touching real disk data or cooldown', async () => {
+    const beforeData = snapshotDir(DATA_DIR);
     const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
 
     const headedFlagRun = runCli(
@@ -248,18 +249,25 @@ describe('goods templates and goods publish fixture E2E', () => {
       );
       assert.equal(envInvalid.status, 1, envInvalid.stderr);
       assert.equal(JSON.parse(envInvalid.stdout.trim()).error.code, 'E_CONFIG_INVALID');
+
+      openDatabase(sandbox.env.PDD_DB_PATH);
+      try {
+        assert.equal(get('SELECT count(*) AS count FROM goods_publish_source_cache').count, 0);
+      } finally {
+        closeDatabase();
+      }
     } finally {
       sandbox.dispose();
       rmSync(workDir, { recursive: true, force: true });
     }
 
-    assert.deepEqual(snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR), beforeCache);
+    assert.deepEqual(snapshotDir(DATA_DIR), beforeData);
     assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
   });
 
-  it('publishes from CWD-relative --source-file (direct object and v4 envelope) without touching source file, disk cache, or cooldown', () => {
+  it('publishes from CWD-relative --source-file (direct object and v4 envelope) without touching source file, disk data, or cooldown', () => {
     const workDir = mkdtempSync(join(tmpdir(), 'pdd-publish-e2e-cwd-'));
-    const beforeCache = snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR);
+    const beforeData = snapshotDir(DATA_DIR);
     const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
 
     try {
@@ -328,21 +336,21 @@ describe('goods templates and goods publish fixture E2E', () => {
       assert.equal(invalidFile.envelope.meta.xhr_count, 0);
       assert.equal(JSON.stringify(invalidFile.envelope).includes('secret-e2e-carousel'), false);
 
-      assert.deepEqual(snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR), beforeCache);
+      assert.deepEqual(snapshotDir(DATA_DIR), beforeData);
       assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
   });
 
-  it('runs standalone goods source fetch without merchant accounts, exports v4 JSON for goods publish --source-file --confirm, and enforces local/export guards without touching real disk cache or cooldown', async () => {
+  it('runs standalone goods source fetch without merchant accounts, exports v4 JSON for goods publish --source-file --confirm, and enforces local/export guards without touching real disk data, SQLite cache, or cooldown', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'pdd-source-fetch-e2e-'));
     const exportDir = join(workDir, 'exports');
     const dirTarget = join(workDir, 'folder.json');
     mkdirSync(exportDir, { recursive: true });
     mkdirSync(dirTarget, { recursive: true });
 
-    const beforeCache = snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR);
+    const beforeData = snapshotDir(DATA_DIR);
     const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
     const unseededSandbox = createCliSandbox({
       ...createFactFixtures(),
@@ -350,7 +358,6 @@ describe('goods templates and goods publish fixture E2E', () => {
     });
 
     try {
-      // 1. Standalone unauthenticated fetch with --headed, --consumer-account, and CWD-relative --out
       const fetchRun = await spawnNode(
         [
           '--import', preloadUrl, cliPath,
@@ -388,7 +395,6 @@ describe('goods templates and goods publish fixture E2E', () => {
       assert.equal(exportedPayload.version, 4);
       assert.equal(exportedPayload.goods_id, '123456');
 
-      // 2. Round-trip exported file into merchant goods publish --source-file --confirm (with source scraper blocked)
       const publishRun = runCli(
         ['goods', 'publish', '--source-file', 'exports/roundtrip.json', '--confirm'],
         {
@@ -405,7 +411,6 @@ describe('goods templates and goods publish fixture E2E', () => {
       assert.equal(publishRun.envelope.data.status, '已提交');
       assert.equal(publishRun.envelope.data.source_goods_id, '123456');
 
-      // 3. Reject --all-accounts, missing --url, non-.json --out, directory target, and missing parent dir
       const allAccountsRun = await spawnNode(
         ['--import', preloadUrl, cliPath, '--all-accounts', 'goods', 'source', 'fetch', '--url', '123456', '--json'],
         { cwd: workDir, env: unseededSandbox.env },
@@ -450,7 +455,14 @@ describe('goods templates and goods publish fixture E2E', () => {
       }
       assert.equal(existsSync(join(workDir, 'missing-parent')), false);
 
-      assert.deepEqual(snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR), beforeCache);
+      openDatabase(unseededSandbox.env.PDD_DB_PATH);
+      try {
+        assert.equal(get('SELECT count(*) AS count FROM goods_publish_source_cache').count, 0);
+      } finally {
+        closeDatabase();
+      }
+
+      assert.deepEqual(snapshotDir(DATA_DIR), beforeData);
       assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
     } finally {
       unseededSandbox.dispose();

@@ -107,6 +107,17 @@ CREATE TABLE goods_cost_entries (
 );
 `;
 
+const SCHEMA_V4 = `
+CREATE TABLE goods_publish_source_cache (
+  goods_id TEXT PRIMARY KEY CHECK (length(goods_id) > 0),
+  version INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  cached_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX goods_publish_source_cache_expires_at ON goods_publish_source_cache(expires_at);
+`;
+
 let database = null;
 let databasePath = null;
 let databaseGeneration = 0;
@@ -135,7 +146,7 @@ function executeTransaction(connection, callback) {
 function migrate(connection) {
   executeTransaction(connection, () => {
     const version = connection.prepare('PRAGMA user_version').get().user_version;
-    if (version > 3) {
+    if (version > 4) {
       throw new PddCliError({
         code: 'E_DATABASE_VERSION_UNSUPPORTED', message: '数据库由更新版本的 pdd-cli 创建，请升级 pdd-cli',
         hint: '请升级 pdd-cli 后重试', exitCode: ExitCodes.AUTH,
@@ -144,7 +155,8 @@ function migrate(connection) {
     if (version < 1) connection.exec(SCHEMA_V1);
     if (version < 2) connection.exec(SCHEMA_V2);
     if (version < 3) connection.exec(SCHEMA_V3);
-    connection.exec('PRAGMA user_version = 3');
+    if (version < 4) connection.exec(SCHEMA_V4);
+    connection.exec('PRAGMA user_version = 4');
   });
 }
 

@@ -24,7 +24,6 @@ const SOURCE_PROXY_MAX_ATTEMPTS = 3;
 const SOURCE_PROXY_RETRY_DELAYS = [500, 1000];
 const SOURCE_SESSION_MODES = new Set(['inherit', 'isolated-headed', 'isolated-headless']);
 
-/** Resolve effective consumer browser session mode from explicit call mode and runtime default. */
 export function resolveSourceSessionMode(sourceSessionMode, sourceBrowserMode = 'inherit') {
   const defaultBrowserMode = normalizeSourceBrowserMode(sourceBrowserMode);
   if (sourceSessionMode === undefined) {
@@ -370,7 +369,7 @@ function createLiveAcquisition({ goodsId, proxyConfig, warnings, clearCache, scr
   });
 }
 
-async function prepareSourceAcquisition(goodsUrl, sourceProxyEnv, readProxyConfig, scrapeDeps, { log: callLog } = {}) {
+async function prepareSourceAcquisition(goodsUrl, sourceProxyEnv, scrapeDeps, { log: callLog } = {}) {
   const { sourceCache, scrapeCooldown } = scrapeDeps;
   const log = resolveActiveLog(scrapeDeps, callLog);
   const goodsId = parseGoodsUrl(goodsUrl);
@@ -401,7 +400,7 @@ async function prepareSourceAcquisition(goodsUrl, sourceProxyEnv, readProxyConfi
     });
   }
   scrapeCooldown.check();
-  const proxyConfig = readProxyConfig(sourceProxyEnv);
+  const proxyConfig = readSourceProxyConfig(sourceProxyEnv);
   return createLiveAcquisition({ goodsId, proxyConfig, warnings, clearCache, scrapeDeps });
 }
 
@@ -424,7 +423,6 @@ async function prepareSourceFromFile(filePath, { cwd, log: _callLog } = {}) {
 export function createSourceProductFetcher(options = {}) {
   const {
     sourceProxyEnv = {},
-    readProxyConfig = readSourceProxyConfig,
     sourceBrowserMode = 'inherit',
   } = options;
   const resolvedSourceBrowserMode = normalizeSourceBrowserMode(sourceBrowserMode);
@@ -447,7 +445,7 @@ export function createSourceProductFetcher(options = {}) {
   };
 
   return Object.freeze({
-    prepare: (goodsUrl, prepareOpts) => prepareSourceAcquisition(goodsUrl, sourceProxyEnv, readProxyConfig, scrapeDeps, prepareOpts),
+    prepare: (goodsUrl, prepareOpts) => prepareSourceAcquisition(goodsUrl, sourceProxyEnv, scrapeDeps, prepareOpts),
     prepareFromFile: (filePath, prepareOpts) => prepareSourceFromFile(filePath, prepareOpts),
   });
 }

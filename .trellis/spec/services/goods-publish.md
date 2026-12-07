@@ -25,6 +25,7 @@ goods publish command
 PDD_SCRAPE_SIMULATE=0                  disable human-behavior simulation
 PDD_SCRAPE_SOFTBLOCK_THRESHOLD=<n>     consecutive soft-block hits before cooldown; default 2
 PDD_SCRAPE_SOFTBLOCK_COOLDOWN_MS=<ms>  cooldown duration; default 7200000
+PDD_SOURCE_CACHE_TTL_MS=<ms>           SQLite source cache TTL in ms; default 259200000 (3d)
 PDD_SOURCE_BROWSER_MODE=inherit|headed consumer source browser isolation mode; default inherit
 ```
 
@@ -36,7 +37,7 @@ PDD_SOURCE_BROWSER_MODE=inherit|headed consumer source browser isolation mode; d
 - Without explicit cost-template selection, the service MAY use `templates[0]` only after verifying the normalized template list is present and non-empty。
 - Normalizers MUST strip raw platform-only keys and return stable schema for envelope `data`。
 - When no valid temporary source cache exists, source-scrape IP soft-block cooldown MUST short-circuit both in `prepare()` (before cost-template resolution) and again in `fetch()` immediately before live page scraping on cache miss (preventing cross-process cooldown races and preventing `recordSuccess()` from clearing a concurrent cooldown; cache hits continue skipping cooldown)。
-- `--confirm` submission MUST verify `submit?.success === true` inside `submit_draft` before clearing source cache; non-confirmed results throw `E_GENERAL` (`detail.stage = 'submit_draft'`) and preserve cached source data for retry.
+- `--confirm` submission MUST verify `submit?.success === true` inside `submit_draft` before returning `status: submitted`; non-confirmed results throw `E_GENERAL` (`detail.stage = 'submit_draft'`). Cached source data stays in SQLite until TTL expiration.
 - Logs/output MUST redact sensitive media/contact fields such as `goods_image`、`phone`、`addr`、receiver fields。
 - Source empty-shell (`_fiberFound === false && _appWall === true`) MUST be classified before missing price/SKU. It is an IP/page degradation signal, not consumer-account degradation, and MUST NOT delete consumer auth.
 - Multi-SKU form fill MUST fail before any page mutation unless source data provides per-SKU price/stock plus a verified dimension-to-row mapping. Never silently fall back to single-SKU fields.
@@ -182,82 +183,86 @@ const source = proxyConfig.enabled
   : await scrapeDirect(ctx, goodsId);
 ```
 
-## 9. Scenario: Temporary Source Cache For Failed Publish Retries
+## 9. Scenario: Temporary Source Cache For Publish And Fetch Reuse
 
 ### 9.1 Scope / Trigger
 
-Use this contract when changing `publishGoodsFromLink()`, source-scrape ordering, goods-publish retry behavior, or files under `tmp/goods-publish-source-cache/`. The cache is a short-lived retry aid, not a durable product catalog.
+Use this contract when changing `publishGoodsFromLink()`, `fetchSourceGoods()`, source-scrape ordering, goods-publish retry behavior, or `goods_publish_source_cache` SQLite storage in `src/services/goods-publish-source-cache.js`. The cache is a TTL-bounded short-lived retry/fetch aid (`DEFAULT_SOURCE_CACHE_TTL_MS = 259200000` / 3 days), not a durable product catalog.
 
 ### 9.2 Signatures
 
 ```js
 const cache = createSourceGoodsCache({
-  cacheDir: GOODS_PUBLISH_SOURCE_CACHE_DIR,
+  ttlMs: runtimeConfig?.sourceCacheTtlMs, // positive int ms, default 259_200_000 (3d)
+  now: clock.now,
 });
 
-await cache.read(goodsId);          // valid source object or null
-await cache.write(goodsId, source); // atomic versioned JSON write
-await cache.remove(goodsId);        // true when removed, false when absent
+await cache.read(goodsId);          // valid non-expired source object or null (expired rows deleted)
+await cache.write(goodsId, source); // transactional expired-row prune + upsert with cached_at & expires_at
+await cache.remove(goodsId);        // explicit invalidation hook; true when removed, false when absent
 ```
 
 ```text
-tmp/goods-publish-source-cache/<numeric-goods-id>.json
+SQLite table goods_publish_source_cache in data/pdd.db (PDD_DB_PATH)
+Columns: goods_id PRIMARY KEY, version, payload_json, cached_at, expires_at (+ expires_at index)
 ```
 
 ### 9.3 Contracts
 
-- Cache keys MUST be normalized numeric `goods_id` values; URL form and plain-ID form share one file.
-- Cache reads MUST happen before source cooldown and Qingguo configuration checks. A hit skips consumer Context creation, proxy acquisition, and source-page requests, but merchant auth, mall context, cost template, category, draft, and optional submit still run.
+- Cache keys MUST be normalized numeric `goods_id` values; URL form and plain-ID form share one SQLite row.
+- Cache reads MUST happen before source cooldown and Qingguo configuration checks. A hit (non-expired row where `expires_at > now()`) skips consumer Context creation, proxy acquisition, and source-page requests, but merchant auth, mall context, cost template, category, draft, and optional submit still run.
+- Expired rows (`expires_at <= now()` or unparseable `expires_at`) MUST NOT hit: `read()` deletes the expired row for `goods_id` and returns `null`; `write()` opportunistically prunes all rows with `expires_at <= cached_at` in the same SQLite transaction before upserting the fresh row.
+- `ttlMs` MUST be a positive safe integer in milliseconds (configured via `config/config.example.json` `sourceCacheTtlMs` or `PDD_SOURCE_CACHE_TTL_MS`); invalid values fail with `E_CONFIG_INVALID`.
 - Only a successful, validated live scrape may be cached. Cache version `4` persists the stable projection including `goodsID`, title, category IDs, carousel/detail image URLs, positive integer `sourceReferencePriceCents`, bounded `goodsProperties`, `skuDimensions`, and normalized `skus[]` (`sourceSkuId`, `specValues`, positive group/single price cents, non-negative stock, `thumbUrl`). Old cache versions, including v3 without properties/SKU previews, are misses. Diagnostic `_` fields, cookies, AuthKey, proxy data, and request IDs MUST NOT be written.
-- Writes MUST use a same-directory temporary file plus `rename`. Read/write failures are optimization failures and MUST fall back or continue without changing the publish result.
-- Any failure after a successful scrape keeps the cache for the next retry.
-- Draft mode removes the cache only after verified draft save. `--confirm` mode removes it only after submit succeeds.
-- Cleanup failure after platform success MUST NOT turn success into failure or trigger another write. Add `source_cache_cleanup_failed` through the reserved warnings channel.
-- Fixture mode MUST NOT read or write this real cache directory.
+- Writes MUST execute inside a synchronous SQLite `transaction` (`ON CONFLICT(goods_id) DO UPDATE`). Read/write failures in `SourceProductFetcher` remain optimization failures and MUST fall back or continue without changing the publish result.
+- Both failed publish attempts and successful publishes (verified draft save or confirmed `--confirm` submit) MUST retain the SQLite cache row until TTL expiration; `publishGoodsFromLink()` MUST NOT automatically clear the cache on success.
+- Explicit `acquisition.clearCache()` remains available on `SourceAcquisition` for direct callers; when called explicitly, cleanup failure adds `source_cache_cleanup_failed` through the reserved warnings channel without turning success into failure.
+- Fixture mode MUST NOT read or write the live `goods_publish_source_cache` SQLite table (`createNullSourceGoodsCache`).
 
 ### 9.4 Validation & Error Matrix
 
 | Condition | Result |
 | --- | --- |
-| cache file missing | live source scrape |
-| invalid key, JSON, version, goods ID, reference price, properties, SKU preview, SKU, or required fields | treat as miss; live scrape may replace it |
-| cache read filesystem error | redacted warning, then live scrape |
+| cache row missing | live source scrape |
+| cache row expired (`expires_at <= now`) | delete expired row, treat as miss, live scrape refreshes row |
+| invalid key, JSON, row/payload version, goods ID, reference price, properties, SKU preview, SKU, or required fields | treat as miss in fetcher (`E_SOURCE_CACHE_*` / `E_SOURCE_CACHE_KEY` in direct store); live scrape may replace it |
+| invalid `sourceCacheTtlMs` / `ttlMs` | `E_CONFIG_INVALID` before cache/command use |
+| cache read SQLite/validation error | redacted warning, then live scrape |
 | live source scrape fails | no cache write |
-| cache write fails after valid scrape | continue current publish with live data |
-| category/form/draft/submit fails | keep cache for retry |
-| verified draft save succeeds | remove cache before returning draft success |
-| confirmed submit succeeds | remove cache before returning submitted success |
-| cache cleanup fails after success | return success plus `source_cache_cleanup_failed` |
+| cache write fails after valid scrape | continue current publish with live data (`cached: false` in `goods source fetch`) |
+| category/form/draft/submit fails | keep cache row for retry (within TTL) |
+| verified draft save or `--confirm` submit succeeds | retain cache row in SQLite until TTL expiry; zero `clearCache` call |
+| explicit `clearCache()` fails | return success plus `source_cache_cleanup_failed` |
 
 ### 9.5 Good / Base / Bad Cases
 
-- Good: scrape succeeds, form save fails, retry reuses the cache without cooldown/proxy/browser work, then verified draft save removes the file.
-- Base: cache is absent, live scrape and publish succeed, and the just-written cache is removed in the same command.
-- Bad: delete the cache immediately after scrape; a later image/form/save failure then forces the retry to scrape again and defeats the feature.
+- Good: scrape succeeds, form save fails or succeeds, retry within 3-day TTL reuses SQLite cache without cooldown/proxy/browser work; retry after TTL misses and scrapes fresh data.
+- Base: cache is absent, live scrape and publish succeed, and the cached row stays available in SQLite until TTL expiration.
+- Bad: delete the cache immediately after scrape or publish success, leave stale rows unbounded forever without TTL, or read/write live SQLite cache in fixture mode.
 
 ### 9.6 Tests Required
 
-- Cache unit: missing file, v4 round-trip, v3 rejection, numeric key safety, whitelist projection, corrupt payload, missing/non-strict reference price/properties/SKU preview rejection, masked price/missing SKU rejection, overwrite, and per-goods removal.
-- Service unit: cache hit occurs before cooldown/proxy/consumer Context; downstream failure keeps data; retry reads once and does not scrape twice; draft and submit success remove data.
-- Failure unit: read/write failures do not block publish; cleanup failure preserves success and emits only `source_cache_cleanup_failed`.
-- Fixture/contract regression: fixture mode and single-line JSON envelope remain unchanged.
+- Cache unit (`test/services/goods-publish-source-cache.test.js`): SQLite round-trip, whitelist projection, `cached_at`/`expires_at`, 3-day default TTL & exact TTL expiration/deletion on `read()`, opportunistic expired-row pruning on `write()`, overwrite TTL refresh, v3/malformed payload rejection (`E_SOURCE_CACHE_INVALID`), numeric key safety (`E_SOURCE_CACHE_KEY`), and invalid `ttlMs` (`E_CONFIG_INVALID`).
+- Fetcher/runtime tests: TTL expiration integration in `SourceProductFetcher`, explicit `clearCache()` failure handling, and `composeCommandRuntime` wiring `runtimeConfig.sourceCacheTtlMs` + `clock.now` into live `sourceFetcher`.
+- Service/port unit: cache hit occurs before cooldown/proxy/consumer Context; downstream failure and verified draft/--confirm submit success both retain cache and make zero `clearCache` calls; retry within TTL reads once and does not scrape twice.
+- Failure unit: cache read/write errors and pre-seeded remove faults do not block publish or alter `warnings`.
+- Fixture/contract regression: fixture mode leaves `goods_publish_source_cache` empty (`0` rows) and single-line JSON envelope remains unchanged.
 
 ### 9.7 Wrong vs Correct
 
 #### Wrong
 
 ```js
-const source = await scrapeSourceGoods(page, goodsId, ctx);
-await sourceCache.remove(goodsId); // removes retry data before the publish outcome is known
-await fillAndSaveDraft(source);
+const result = await fillAndSaveOrSubmit(source);
+await acquisition.clearCache(warnings, ctx.log); // wipes valid cache needed for follow-up/republish within TTL
+return result;
 ```
 
 #### Correct
 
 ```js
 const source = await sourceCache.read(goodsId) ?? await scrapeAndCache(goodsId);
-const result = await fillAndSaveOrSubmit(source);
-await clearCacheWithoutReversingSuccess(goodsId, result.warnings);
+const result = await fillAndSaveOrSubmit(source); // retained in SQLite until TTL expiry
 return result;
 ```
 

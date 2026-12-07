@@ -9,6 +9,7 @@ import { createLiveConsoleLoginDriver } from '../../adapter/console-login-driver
 import { createCategoryResolver } from '../../adapter/goods-publish/category-resolver.js';
 import { createLiveMerchantDraftEditor } from '../../adapter/goods-publish/merchant-draft-editor.js';
 import { createSourceProductFetcher } from '../../services/goods-publish/source-product-fetcher.js';
+import { createSourceGoodsCache } from '../../services/goods-publish-source-cache.js';
 import { convergeDynamicProperties } from '../../services/goods-publish/draft-planner.js';
 import { prepareEditPayload, verifyDraftDetail } from '../../services/goods-publish/draft-guard.js';
 
@@ -36,7 +37,12 @@ export function createLiveBundle({ seal, clock, env, overrides = {}, includeCons
     : null;
 
   function createGoodsPublishPort({ parsedEnv, runtimeConfig, browserPort, endpointPort, scrapeCooldown }) {
+    const sourceCache = createSourceGoodsCache({
+      ...(runtimeConfig?.sourceCacheTtlMs !== undefined ? { ttlMs: runtimeConfig.sourceCacheTtlMs } : {}),
+      now: clock.now,
+    });
     const sourceFetcher = createSourceProductFetcher({
+      sourceCache,
       scrapeCooldown,
       sourceProxyEnv: parsedEnv.sourceProxyEnv,
       scrapeSimulate: parsedEnv.scrapeSimulate,

@@ -130,12 +130,13 @@ describe('publishGoodsFromLink via GoodsPublishPort seam', () => {
     assert.equal(draftResult.data.status, '草稿');
     assert.deepEqual(draftResult.warnings, ['draft_verification_unavailable']);
     assert.equal(port.draftEditor.submitDraft.mock.calls.length, 0);
-    assert.equal(clearCache.mock.calls.length, 1);
+    assert.equal(clearCache.mock.calls.length, 0);
     assert.equal(transport.calls[0].page, opaquePage);
 
     const submittedResult = await publishGoodsFromLink(ctx, '123456', { draftOnly: false });
     assert.equal(submittedResult.data.status, '已提交');
     assert.equal(port.draftEditor.submitDraft.mock.calls.length, 1);
+    assert.equal(clearCache.mock.calls.length, 0);
     assert.equal(port.draftEditor.submitDraft.mock.calls[0][1].page, opaquePage);
   });
 

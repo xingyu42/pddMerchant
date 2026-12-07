@@ -179,49 +179,56 @@ async function prepareAcquisition(sourceFetcher, sourceSpec, ctx, cwd) {
   return sourceFetcher.prepare(sourceSpec.goodsUrl, { log: ctx.log });
 }
 
+function runPrepareSourceStage(getSourceCached, setSourceCached, prepare) {
+  return runPublishStage('prepare_source', getSourceCached, async () => {
+    const prepared = await prepare();
+    setSourceCached(Boolean(prepared?.cacheHit));
+    return prepared;
+  });
+}
+
+function runScrapeSourceStage(acquisition, fetchOpts, warnings, getSourceCached) {
+  return runPublishStage('scrape_source', getSourceCached, async () => {
+    const fetched = await acquisition.fetch(fetchOpts);
+    appendUniqueWarnings(warnings, acquisition.warnings);
+    return fetched;
+  });
+}
+
 async function prepareAndFetchSource({
   ctx,
   sourceSpec,
   cwd,
   costTemplateId = null,
   sourceHeaded = false,
-  sourceSessionMode: explicitSessionMode,
   sourceFetcher,
   warnings,
   getSourceCached,
   setSourceCached,
 }) {
-  const acquisition = await runPublishStage('prepare_source', getSourceCached, async () => {
-    const prepared = await prepareAcquisition(sourceFetcher, sourceSpec, ctx, cwd);
-    setSourceCached(Boolean(prepared?.cacheHit));
-    return prepared;
-  });
+  const acquisition = await runPrepareSourceStage(getSourceCached, setSourceCached, () =>
+    prepareAcquisition(sourceFetcher, sourceSpec, ctx, cwd),
+  );
 
   const selectedTemplate = await runPublishStage('cost_template', getSourceCached, () =>
     resolvePublishCostTemplate(ctx, costTemplateId),
   );
 
-  const resolvedSourceSessionMode = sourceSpec.kind === 'file'
-    ? undefined
-    : (sourceHeaded
-      ? 'isolated-headed'
-      : (explicitSessionMode ?? (ctx.runtime?.env?.sourceBrowserMode === 'headed' ? 'isolated-headed' : undefined)));
+  const resolvedSourceSessionMode = sourceSpec.kind !== 'file' && sourceHeaded
+    ? 'isolated-headed'
+    : undefined;
 
-  const source = await runPublishStage('scrape_source', getSourceCached, async () => {
-    const fetchOpts = sourceSpec.kind === 'file'
-      ? { signal: ctx.signal, log: ctx.log }
-      : {
-          signal: ctx.signal,
-          consumerAccount: ctx.config?.consumerAccount,
-          warnings,
-          browserSession: ctx.browserSession,
-          ...(resolvedSourceSessionMode ? { sourceSessionMode: resolvedSourceSessionMode } : {}),
-          log: ctx.log,
-        };
-    const fetched = await acquisition.fetch(fetchOpts);
-    appendUniqueWarnings(warnings, acquisition.warnings);
-    return fetched;
-  });
+  const fetchOpts = sourceSpec.kind === 'file'
+    ? { signal: ctx.signal, log: ctx.log }
+    : {
+        signal: ctx.signal,
+        consumerAccount: ctx.config?.consumerAccount,
+        warnings,
+        browserSession: ctx.browserSession,
+        ...(resolvedSourceSessionMode ? { sourceSessionMode: resolvedSourceSessionMode } : {}),
+        log: ctx.log,
+      };
+  const source = await runScrapeSourceStage(acquisition, fetchOpts, warnings, getSourceCached);
 
   return { acquisition, selectedTemplate, source };
 }
@@ -289,7 +296,6 @@ async function runPublishWithSpec(ctx, sourceSpec, opts = {}) {
   return { data: toPublishView(result, { sourceGoodsId, mallId: mallIdOf(ctx) }), warnings };
 }
 
-// 对外入口：内部流程（live / mock）结果统一投影为 v2 视图；warnings 单独返回供 runner 汇入 meta.warnings
 export async function publishGoodsFromLink(ctx, goodsUrl, opts = {}) {
   const sourceGoodsId = await runPublishStage('parse_url', () => false, () => parseGoodsUrl(goodsUrl));
   return runPublishWithSpec(ctx, { kind: 'url', goodsUrl, sourceGoodsId }, opts);
@@ -305,29 +311,27 @@ async function scrapeStandaloneSource({
   getSourceCached,
   setSourceCached,
 }) {
-  const acquisition = await runPublishStage('prepare_source', getSourceCached, async () => {
-    const prepared = await sourceFetcher.prepare(goodsUrl, { log: ctx?.log });
-    setSourceCached(Boolean(prepared?.cacheHit));
-    return prepared;
-  });
+  const acquisition = await runPrepareSourceStage(getSourceCached, setSourceCached, () =>
+    sourceFetcher.prepare(goodsUrl, { log: ctx?.log }),
+  );
 
   const sourceSessionMode = headed ? 'isolated-headed' : 'isolated-headless';
-  const source = await runPublishStage('scrape_source', getSourceCached, async () => {
-    const fetched = await acquisition.fetch({
+  const source = await runScrapeSourceStage(
+    acquisition,
+    {
       signal: ctx?.signal,
       consumerAccount,
       warnings,
       sourceSessionMode,
       log: ctx?.log,
-    });
-    appendUniqueWarnings(warnings, acquisition.warnings);
-    return fetched;
-  });
+    },
+    warnings,
+    getSourceCached,
+  );
 
   return { acquisition, source };
 }
 
-/** Fetch a consumer-side source product standalone without merchant session or freight templates. */
 export async function fetchSourceGoods(ctx, goodsUrl, opts = {}) {
   const outFile = opts.outFile !== undefined ? opts.outFile : ctx?.config?.out;
   const outTarget = validateSourceOutPath(outFile, { cwd: opts.cwd ?? process.cwd() });
@@ -402,7 +406,6 @@ function resolvePublishSourceInput(sourceInput, sourceHeaded) {
   return hasSourceFile ? { kind: 'file', sourceFile } : { kind: 'url', url };
 }
 
-/** Publish a product from mutually exclusive `--url` or `--source-file` input. */
 export async function publishGoods(ctx, sourceInput = {}, opts = {}) {
   const target = resolvePublishSourceInput(sourceInput, Boolean(opts?.sourceHeaded));
   if (target.kind === 'file') {
@@ -424,7 +427,6 @@ async function runPublishFlow(ctx, sourceSpec, opts = {}) {
     cwd: opts.cwd,
     costTemplateId: opts.costTemplateId ?? null,
     sourceHeaded: Boolean(opts.sourceHeaded),
-    sourceSessionMode: opts.sourceSessionMode,
     sourceFetcher,
     warnings,
     getSourceCached,
@@ -479,8 +481,6 @@ async function runPublishFlow(ctx, sourceSpec, opts = {}) {
         }
         return result;
       });
-
-  await acquisition.clearCache(warnings, ctx.log);
 
   return {
     goods_id: draft.goodsId,

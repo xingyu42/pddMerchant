@@ -16,9 +16,6 @@ function defaultMapJsonError(reason, meta) {
   });
 }
 
-/**
- * Validate and trim a file path requiring a non-empty string ending in `.json`.
- */
 export function normalizeJsonFilePath(filePath) {
   if (typeof filePath !== 'string' || filePath.trim() === '') {
     return { ok: false, reason: 'missing_path', path: null };
@@ -46,9 +43,6 @@ async function readBoundedUtf8(handle, maxBytes, fail) {
   }
 }
 
-/**
- * Read and parse a bounded UTF-8 `.json` regular file (stripping a leading BOM) with custom error mapping.
- */
 export async function readBoundedJsonFile(filePath, {
   cwd = process.cwd(),
   maxBytes = DEFAULT_MAX_JSON_FILE_BYTES,

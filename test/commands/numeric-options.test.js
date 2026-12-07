@@ -165,10 +165,4 @@ it('preserves full nested command names across parent chains including missing m
   assert.equal(missingOrderSn.envelope.command, 'orders.detail');
   assert.equal(missingOrderSn.envelope.error.code, 'E_USAGE');
   assert.equal(missingOrderSn.envelope.error.detail.commander_code, 'commander.missingMandatoryOptionValue');
-
-  const badFetchOut = runCli(['goods', 'source', 'fetch', '--url', '123456', '--out', 'bad.txt']);
-  assert.equal(badFetchOut.status, 2);
-  assert.equal(badFetchOut.envelope.command, 'goods.source.fetch');
-  assert.equal(badFetchOut.envelope.error.code, 'E_USAGE');
-  assert.equal(badFetchOut.envelope.error.detail.commander_code, 'commander.invalidArgument');
 });

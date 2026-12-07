@@ -5,9 +5,11 @@ import { join } from 'node:path';
 import { afterEach, describe, it, vi } from 'vitest';
 import { loadAuthState, saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { insertAccount } from '../../src/infra/account-store.js';
+import { get } from '../../src/infra/db.js';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 import { createLogger } from '../../src/infra/logger.js';
 import { createScrapeCooldown } from '../../src/infra/scrape-cooldown.js';
+import { createSourceGoodsCache } from '../../src/services/goods-publish-source-cache.js';
 import { serializeSourceCachePayload } from '../../src/services/goods-publish/source-normalizer.js';
 import { createSourceProductFetcher } from '../../src/services/goods-publish/source-product-fetcher.js';
 import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
@@ -720,7 +722,6 @@ describe('SourceProductFetcher', () => {
       assert.notEqual(browser.launches[2].profile, browser.launches[0].profile);
       assert.equal(browser.derivedContexts[2].closed, true);
 
-      // Merchant browserSession remains open and usable.
       const stillOpen = await browser.deriveConsumerContext(merchantSession);
       await stillOpen.close();
       assert.equal(browser.launches[0].closed, false);
@@ -791,7 +792,6 @@ describe('SourceProductFetcher', () => {
       assert.ok(browser.derivedContexts.every((ctx) => ctx.profile === browser.launches[1].profile && ctx.closed));
       assert.equal(browser.launches[0].closed, false);
 
-      // Empty-shell error closes isolated session
       const leaseOne = vi.fn(async () => ({
         provider: 'qingguo',
         server: 'http://198.51.100.4:42001',
@@ -834,7 +834,6 @@ describe('SourceProductFetcher', () => {
       assert.equal(browser.derivedContexts[2].profile, browser.launches[2].profile);
       assert.equal(browser.derivedContexts[2].closed, true);
 
-      // Consumer Account Degradation closes isolated session
       const cooldownClean = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
       const degradedFetcher = createSourceProductFetcher({
         sourceCache: makeMemoryCache(),
@@ -858,7 +857,6 @@ describe('SourceProductFetcher', () => {
       assert.equal(browser.launches[3].closed, true);
       assert.equal(browser.derivedContexts[3].closed, true);
 
-      // AbortSignal during proxy backoff closes isolated session while merchant session stays open
       seedConsumerAccount({ identity: 'consumer-2002', displayName: 'Second Consumer' });
       const controller = new AbortController();
       const abortFetcher = createSourceProductFetcher({
@@ -881,7 +879,6 @@ describe('SourceProductFetcher', () => {
       assert.equal(browser.launches.length, 5);
       assert.equal(browser.launches[4].closed, true);
 
-      // Pre-launch guards launch 0 browsers (aborted signal, cooldown, cache hit, missing browserPort, invalid mode)
       const preAborted = new AbortController();
       preAborted.abort();
       await assert.rejects(
@@ -932,7 +929,6 @@ describe('SourceProductFetcher', () => {
     const browser = createInMemoryBrowserRuntime();
     const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
 
-    // 1. Cache hit -> cached === true
     const hitFetcher = createSourceProductFetcher({
       sourceCache: makeMemoryCache({ 123456: makeCachedSource() }),
       scrapeCooldown: cooldown,
@@ -945,7 +941,6 @@ describe('SourceProductFetcher', () => {
     await hitAcq.fetch({ sourceSessionMode: 'isolated-headless' });
     assert.equal(hitAcq.cached, true);
 
-    // 2. Live fetch with successful cache write -> cached transitions false -> true
     const okCache = makeMemoryCache();
     const okFetcher = createSourceProductFetcher({
       sourceCache: okCache,
@@ -960,7 +955,6 @@ describe('SourceProductFetcher', () => {
     await okAcq.fetch({ sourceSessionMode: 'isolated-headless' });
     assert.equal(okAcq.cached, true);
 
-    // 3. Live fetch with failing cache write -> cached stays false without failing fetch
     const failingCache = makeMemoryCache();
     failingCache.faults.write = new Error('ENOSPC');
     const failWriteFetcher = createSourceProductFetcher({
@@ -1216,7 +1210,6 @@ describe('SourceProductFetcher.prepareFromFile', () => {
       sourceCache: cache,
       scrapeCooldown: cooldown,
       sourceProxyEnv: { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: '' },
-      readProxyConfig: unexpected('readProxyConfig'),
       browserPort: browser,
       observePage: unexpected('observePage'),
       acquireProxyLease: unexpected('acquireProxyLease'),
@@ -1237,5 +1230,61 @@ describe('SourceProductFetcher.prepareFromFile', () => {
     assert.equal(browser.derivedContexts.length, 0);
     assert.equal(cooldown.status().consecutiveSoftBlock, 1);
     assert.equal(readFileSync(filePath, 'utf8'), rawContent);
+  });
+
+  it('expires SQLite source cache entries after ttlMs and refreshes on next fetch', async () => {
+    seedConsumerAccount();
+    let nowMs = Date.parse('2026-12-07T00:00:00.000Z');
+    const sourceCache = createSourceGoodsCache({ ttlMs: 60_000, now: () => nowMs });
+    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null, now: () => nowMs });
+    const browser = createInMemoryBrowserRuntime();
+    let scrapeCount = 0;
+
+    const fetcher = createSourceProductFetcher({
+      sourceCache,
+      scrapeCooldown: cooldown,
+      browserPort: browser,
+      now: () => nowMs,
+      observePage: async (page) => {
+        scrapeCount += 1;
+        return {
+          earlyObservation: null,
+          observation: makeValidObservation({ goodsName: `Scraped Tee v${scrapeCount}` }),
+          pageUrl: page.url(),
+        };
+      },
+      log: makeFakeLogger(),
+    });
+
+    const acq1 = await fetcher.prepare('123456');
+    assert.equal(acq1.cacheHit, false);
+    const src1 = await acq1.fetch({ sourceSessionMode: 'isolated-headless' });
+    assert.equal(src1.goodsName, 'Scraped Tee v1');
+    assert.equal(acq1.cached, true);
+    assert.equal(scrapeCount, 1);
+    assert.equal(
+      get('SELECT expires_at FROM goods_publish_source_cache WHERE goods_id = ?', '123456')?.expires_at,
+      new Date(nowMs + 60_000).toISOString(),
+    );
+
+    nowMs += 59_999;
+    const acq2 = await fetcher.prepare('123456');
+    assert.equal(acq2.cacheHit, true);
+    const src2 = await acq2.fetch({ sourceSessionMode: 'isolated-headless' });
+    assert.equal(src2.goodsName, 'Scraped Tee v1');
+    assert.equal(scrapeCount, 1);
+    assert.equal(browser.launches.length, 1);
+
+    nowMs += 1;
+    const acq3 = await fetcher.prepare('123456');
+    assert.equal(acq3.cacheHit, false);
+    const src3 = await acq3.fetch({ sourceSessionMode: 'isolated-headless' });
+    assert.equal(src3.goodsName, 'Scraped Tee v2');
+    assert.equal(scrapeCount, 2);
+    assert.equal(browser.launches.length, 2);
+    assert.equal(
+      get('SELECT expires_at FROM goods_publish_source_cache WHERE goods_id = ?', '123456')?.expires_at,
+      new Date(nowMs + 60_000).toISOString(),
+    );
   });
 });

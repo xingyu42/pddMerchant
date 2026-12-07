@@ -32,7 +32,6 @@ function sourceExportIoError(fsCode, reason = 'io_error') {
   });
 }
 
-/** Validate optional `--out <file>` against `.json` extension and resolve relative to `cwd`. */
 export function validateSourceOutPath(outFile, { cwd = process.cwd() } = {}) {
   if (outFile === undefined || outFile === null) return null;
   const checked = normalizeJsonFilePath(outFile);
@@ -79,7 +78,6 @@ async function assertExportTargetNotDirectory(targetPath) {
   }
 }
 
-/** Atomically write a v4 structured source JSON payload via same-directory temp file + rename. */
 export async function writeStructuredSourceExport(targetPath, goodsId, source, { clock } = {}) {
   const serialized = serializeExportPayload(goodsId, source, clock);
   await assertExportTargetNotDirectory(targetPath);

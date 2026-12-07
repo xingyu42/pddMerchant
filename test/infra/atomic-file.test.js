@@ -48,7 +48,6 @@ describe('infra/atomic-file', () => {
     await assert.rejects(() => writeFileAtomic(missingParentTarget, 'content'), { code: 'ENOENT' });
     assert.equal(existsSync(join(dir, 'missing-parent')), false);
 
-    // Ensure regular sibling write unaffected by previous cleanup
     const regular = join(dir, 'sibling.json');
     writeFileSync(regular, 'old', 'utf8');
     await writeFileAtomic(regular, 'new');

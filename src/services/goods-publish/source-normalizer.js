@@ -34,13 +34,13 @@ export function normalizeSourceGoodsProperties(rawProperties) {
 
 export const SOURCE_CACHE_VERSION = 4;
 
-const GOODS_ID_RE = /^\d+$/;
+export const GOODS_ID_RE = /^\d+$/;
 const MAX_SKU_DIMENSIONS = 10;
 const MAX_VALUES_PER_DIMENSION = 200;
 const MAX_SOURCE_SKUS = 500;
 const MAX_THUMB_URL_LENGTH = 2048;
 
-function asObject(value) {
+export function asObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null;
 }
 
@@ -91,9 +91,7 @@ export function parseGoodsUrl(url) {
     const parsed = new URL(trimmed);
     const goodsId = parsed.searchParams.get('goods_id');
     if (goodsId && GOODS_ID_RE.test(goodsId)) return goodsId;
-  } catch {
-    // fall through to E_USAGE
-  }
+  } catch {}
 
   throw new PddCliError({
     code: 'E_USAGE',
@@ -435,7 +433,7 @@ export function classifySourceObservation(observation, { earlyObservation = null
   return { kind: 'ok', source: data, skuSnapshot };
 }
 
-function cacheError(code, reason, extra = {}) {
+export function cacheError(code, reason, extra = {}) {
   const error = new Error(`goods-publish source cache invalid: ${reason}`);
   error.code = code;
   if (extra.reasonCode) error.reasonCode = extra.reasonCode;
@@ -556,15 +554,19 @@ export function normalizeSourceForCache(goodsId, source) {
   return projected;
 }
 
-export function serializeSourceCachePayload(goodsId, source, { cachedAt = new Date().toISOString() } = {}) {
+export function serializeSourceCachePayload(goodsId, source, {
+  cachedAt = new Date().toISOString(),
+  pretty = true,
+} = {}) {
   const normalizedId = normalizeCacheGoodsId(goodsId);
   const projected = normalizeSourceForCache(normalizedId, source);
-  return `${JSON.stringify({
+  const payload = {
     version: SOURCE_CACHE_VERSION,
     goods_id: normalizedId,
     cached_at: cachedAt,
     source: projected,
-  }, null, 2)}\n`;
+  };
+  return pretty ? `${JSON.stringify(payload, null, 2)}\n` : JSON.stringify(payload);
 }
 
 export function parseSourceCachePayload(goodsId, raw) {

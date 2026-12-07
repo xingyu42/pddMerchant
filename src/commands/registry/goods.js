@@ -1,4 +1,3 @@
-// 🛍️ Goods 分组注册：读操作 + update 写操作子组 + publish/templates（design D-3）
 import { InvalidArgumentError, Option } from 'commander';
 import * as list from '../goods/list.js';
 import * as segment from '../goods/segment.js';

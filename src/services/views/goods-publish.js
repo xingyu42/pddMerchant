@@ -1,6 +1,5 @@
-// 上货结果视图（输出契约 v2）：live 与 fixture 两条流程的结果统一投影为同一形状。
 import { labelOf, parseYuanToFen, yuanFromFen } from '../../infra/units.js';
-import { text, toFiniteNumber, yuanText } from './_shared.js';
+import { pick, text, toFiniteNumber, yuanText } from './_shared.js';
 
 const PUBLISH_STATUS_LABEL = Object.freeze({ draft: '草稿', submitted: '已提交' });
 
@@ -37,8 +36,6 @@ function publishHeadline(view) {
   return headline;
 }
 
-// result：services/goods-publish.js 内部流程返回（不含 warnings）；缺失项输出 null。
-// 提交失败会在内部流程抛错，故「已提交」即代表提交成功，不再回显 submit 结果。
 export function toPublishView(result, { sourceGoodsId = null, mallId = null } = {}) {
   const view = {
     goods_id: text(result?.goods_id),
@@ -64,7 +61,7 @@ function resolvePositivePriceCents(record, centsKey, yuanKeys) {
   const explicitCents = toFiniteNumber(record?.[centsKey]);
   const cents = explicitCents !== null
     ? explicitCents
-    : parseYuanToFen(yuanKeys.map((key) => record?.[key]).find((value) => value != null));
+    : parseYuanToFen(pick(record, yuanKeys));
   return cents !== null && cents > 0 ? cents : null;
 }
 
@@ -89,16 +86,18 @@ function resolveReferencePriceYuan(source) {
   return cents !== null ? yuanFromFen(cents) : null;
 }
 
+function formatGroupPriceRange(minYuan, maxYuan) {
+  if (minYuan == null || maxYuan == null) return '未知';
+  if (minYuan === maxYuan) return yuanText(minYuan, '未知');
+  return `${minYuan.toFixed(2)}–${maxYuan.toFixed(2)} 元`;
+}
+
 function sourceFetchHeadline(view) {
   const modeText = view.cache_hit ? '命中本地 v4 临时源缓存' : '已实时抓取源商品';
   const titlePart = view.source_title ? `「${view.source_title}」` : '';
   const line1 = `${modeText}：商品 ${view.source_goods_id ?? '未知'}${titlePart}`;
 
-  const priceRange = view.min_group_price_yuan != null && view.max_group_price_yuan != null
-    ? (view.min_group_price_yuan === view.max_group_price_yuan
-      ? `${view.min_group_price_yuan.toFixed(2)} 元`
-      : `${view.min_group_price_yuan.toFixed(2)}–${view.max_group_price_yuan.toFixed(2)} 元`)
-    : '未知';
+  const priceRange = formatGroupPriceRange(view.min_group_price_yuan, view.max_group_price_yuan);
   const skuCount = view.sku_count ?? '未知';
   const dimCount = view.sku_dimension_count ?? '未知';
   const line2 = `共 ${skuCount} 个 SKU（${dimCount} 维规格），拼单价 ${priceRange}，参考价 ${yuanText(view.reference_price_yuan, '未知')}`;
@@ -110,7 +109,6 @@ function sourceFetchHeadline(view) {
   return [line1, line2, line3];
 }
 
-/** Project normalized source goods metadata into a sanitized v2 view without raw URLs or SKU/property blobs. */
 export function toSourceFetchView(source, {
   goodsId = null,
   cacheHit = false,
