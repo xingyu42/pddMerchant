@@ -478,6 +478,7 @@ describe('composeCommandRuntime', () => {
         });
         const port = rt.ports.goodsPublish;
         assert.equal(typeof port?.sourceFetcher?.prepare, 'function', mode);
+        assert.equal(typeof port?.sourceFetcher?.prepareFromFile, 'function', mode);
         assert.equal(typeof port?.categoryResolver?.resolve, 'function', mode);
         assert.equal(typeof port?.draftEditor?.openDraft, 'function', mode);
         assert.equal(typeof port?.draftEditor?.populateAndSaveDraft, 'function', mode);
@@ -511,6 +512,53 @@ describe('composeCommandRuntime', () => {
     } finally {
       fetchSpy.mockRestore();
       if (runtime) await runtime.closeAll();
+      config.dispose();
+    }
+  });
+
+  it('supports prepareFromFile in fixture GoodsPublishPort without launching browser sessions or deriving contexts', async () => {
+    const config = makeTempConfigDir();
+    const browser = createInMemoryBrowserRuntime();
+    const fileDir = mkdtempSync(join(tmpdir(), 'pdd-rt-source-file-'));
+    let runtime = null;
+    try {
+      runtime = await composeCommandRuntime({
+        mode: 'fixture',
+        env: { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: '' },
+        overrides: { browser },
+        configOptions: config.configOptions,
+      });
+      writeFileSync(join(fileDir, 'source.json'), JSON.stringify({
+        goodsID: '123456',
+        goodsName: 'Runtime Fixture Tee',
+        catID: 1003,
+        catID1: 1001,
+        catID2: 1002,
+        catID3: 1003,
+        linePrice: '59',
+        carousel: ['https://img.pddpic.com/c.jpg'],
+        skuDimensions: [{ name: '颜色', values: [{ id: '1', text: '白色' }] }],
+        skus: [{
+          skuID: 'sku-w',
+          groupPrice: '14.70',
+          normalPrice: '25.80',
+          quantity: 5,
+          thumbUrl: 'https://img.pddpic.com/w.jpg',
+          specValues: { 颜色: '白色' },
+        }],
+        goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' }],
+      }), 'utf8');
+
+      const fileAcq = await runtime.ports.goodsPublish.sourceFetcher.prepareFromFile('source.json', { cwd: fileDir });
+      assert.equal(fileAcq.goodsId, '123456');
+      assert.equal(fileAcq.cacheHit, false);
+      assert.equal((await fileAcq.fetch()).goodsName, 'Runtime Fixture Tee');
+      await fileAcq.clearCache();
+      assert.equal(browser.launches.length, 0);
+      assert.equal(browser.derivedContexts.length, 0);
+    } finally {
+      if (runtime) await runtime.closeAll();
+      rmSync(fileDir, { recursive: true, force: true });
       config.dispose();
     }
   });

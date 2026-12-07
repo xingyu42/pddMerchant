@@ -17,6 +17,7 @@ import {
   parseGoodsUrl,
   scoreSourceObservation,
 } from './source-normalizer.js';
+import { readStructuredSourceFile } from './source-file-reader.js';
 
 const SOURCE_PROXY_MAX_ATTEMPTS = 3;
 const SOURCE_PROXY_RETRY_DELAYS = [500, 1000];
@@ -332,6 +333,21 @@ async function prepareSourceAcquisition(goodsUrl, sourceProxyEnv, readProxyConfi
   return createLiveAcquisition({ goodsId, proxyConfig, warnings, clearCache, scrapeDeps });
 }
 
+async function prepareSourceFromFile(filePath, { cwd, log: _callLog } = {}) {
+  const source = await readStructuredSourceFile(filePath, { cwd });
+  const warnings = [];
+  return Object.freeze({
+    goodsId: source.goodsID,
+    cacheHit: false,
+    warnings,
+    async fetch({ signal } = {}) {
+      throwIfAborted(signal);
+      return structuredClone(source);
+    },
+    async clearCache() {},
+  });
+}
+
 export function createSourceProductFetcher(options = {}) {
   const { sourceProxyEnv = {}, readProxyConfig = readSourceProxyConfig } = options;
   const scrapeDeps = {
@@ -353,5 +369,6 @@ export function createSourceProductFetcher(options = {}) {
 
   return Object.freeze({
     prepare: (goodsUrl, prepareOpts) => prepareSourceAcquisition(goodsUrl, sourceProxyEnv, readProxyConfig, scrapeDeps, prepareOpts),
+    prepareFromFile: (filePath, prepareOpts) => prepareSourceFromFile(filePath, prepareOpts),
   });
 }

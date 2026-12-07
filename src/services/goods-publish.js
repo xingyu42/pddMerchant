@@ -148,9 +148,26 @@ function categoryTextOf(category) {
   return Array.isArray(cates) ? cates.filter(Boolean).join(' > ') : '';
 }
 
+async function prepareAcquisition(sourceFetcher, sourceSpec, ctx, cwd) {
+  if (sourceSpec.kind === 'file') {
+    if (typeof sourceFetcher.prepareFromFile !== 'function') {
+      throw new PddCliError({
+        code: 'E_CONFIG_INVALID',
+        message: 'publishGoods: SourceProductFetcher.prepareFromFile is required',
+        hint: '请通过支持结构化货源文件的 GoodsPublishPort 运行',
+        detail: { source: 'runtime', reason: 'source_file_prepare_missing' },
+        exitCode: ExitCodes.GENERAL,
+      });
+    }
+    return sourceFetcher.prepareFromFile(sourceSpec.sourceFile, { cwd, log: ctx.log });
+  }
+  return sourceFetcher.prepare(sourceSpec.goodsUrl, { log: ctx.log });
+}
+
 async function prepareAndFetchSource({
   ctx,
-  goodsUrl,
+  sourceSpec,
+  cwd,
   costTemplateId = null,
   sourceFetcher,
   warnings,
@@ -158,7 +175,7 @@ async function prepareAndFetchSource({
   setSourceCached,
 }) {
   const acquisition = await runPublishStage('prepare_source', getSourceCached, async () => {
-    const prepared = await sourceFetcher.prepare(goodsUrl, { log: ctx.log });
+    const prepared = await prepareAcquisition(sourceFetcher, sourceSpec, ctx, cwd);
     setSourceCached(Boolean(prepared?.cacheHit));
     return prepared;
   });
@@ -168,13 +185,16 @@ async function prepareAndFetchSource({
   );
 
   const source = await runPublishStage('scrape_source', getSourceCached, async () => {
-    const fetched = await acquisition.fetch({
-      signal: ctx.signal,
-      consumerAccount: ctx.config?.consumerAccount,
-      warnings,
-      browserSession: ctx.browserSession,
-      log: ctx.log,
-    });
+    const fetchOpts = sourceSpec.kind === 'file'
+      ? { signal: ctx.signal, log: ctx.log }
+      : {
+          signal: ctx.signal,
+          consumerAccount: ctx.config?.consumerAccount,
+          warnings,
+          browserSession: ctx.browserSession,
+          log: ctx.log,
+        };
+    const fetched = await acquisition.fetch(fetchOpts);
     appendUniqueWarnings(warnings, acquisition.warnings);
     return fetched;
   });
@@ -239,14 +259,48 @@ async function createAndPopulateDraft({
   };
 }
 
-// 对外入口：内部流程（live / mock）结果统一投影为 v2 视图；warnings 单独返回供 runner 汇入 meta.warnings
-export async function publishGoodsFromLink(ctx, goodsUrl, opts = {}) {
-  const sourceGoodsId = await runPublishStage('parse_url', () => false, () => parseGoodsUrl(goodsUrl));
-  const { warnings = [], ...result } = await runPublishFlow(ctx, goodsUrl, opts);
+async function runPublishWithSpec(ctx, sourceSpec, opts = {}) {
+  const { warnings = [], source_goods_id: resolvedSourceGoodsId, ...result } = await runPublishFlow(ctx, sourceSpec, opts);
+  const sourceGoodsId = sourceSpec.sourceGoodsId ?? resolvedSourceGoodsId ?? null;
   return { data: toPublishView(result, { sourceGoodsId, mallId: mallIdOf(ctx) }), warnings };
 }
 
-async function runPublishFlow(ctx, goodsUrl, opts = {}) {
+// 对外入口：内部流程（live / mock）结果统一投影为 v2 视图；warnings 单独返回供 runner 汇入 meta.warnings
+export async function publishGoodsFromLink(ctx, goodsUrl, opts = {}) {
+  const sourceGoodsId = await runPublishStage('parse_url', () => false, () => parseGoodsUrl(goodsUrl));
+  return runPublishWithSpec(ctx, { kind: 'url', goodsUrl, sourceGoodsId }, opts);
+}
+
+/** Publish a product from mutually exclusive `--url` or `--source-file` input. */
+export async function publishGoods(ctx, sourceInput = {}, opts = {}) {
+  const { url, sourceFile } = sourceInput ?? {};
+  const hasUrl = typeof url === 'string' && url.trim() !== '';
+  const hasSourceFile = typeof sourceFile === 'string' && sourceFile.trim() !== '';
+
+  if (url !== undefined && sourceFile !== undefined) {
+    throw new PddCliError({
+      code: 'E_USAGE',
+      message: '--url 与 --source-file 不能同时使用',
+      hint: '请二选一：pdd goods publish --url <商品链接> 或 pdd goods publish --source-file <文件.json>',
+      exitCode: ExitCodes.USAGE,
+    });
+  }
+  if (!hasUrl && !hasSourceFile) {
+    if (url !== undefined) return publishGoodsFromLink(ctx, url, opts);
+    if (sourceFile !== undefined) return runPublishWithSpec(ctx, { kind: 'file', sourceFile }, opts);
+    throw new PddCliError({
+      code: 'E_USAGE',
+      message: '必须提供 --url 或 --source-file 参数之一',
+      hint: '用法: pdd goods publish --url <商品链接> 或 pdd goods publish --source-file <文件.json>',
+      exitCode: ExitCodes.USAGE,
+    });
+  }
+
+  if (hasSourceFile) return runPublishWithSpec(ctx, { kind: 'file', sourceFile }, opts);
+  return publishGoodsFromLink(ctx, url, opts);
+}
+
+async function runPublishFlow(ctx, sourceSpec, opts = {}) {
   const draftOnly = opts.draftOnly ?? true;
   const warnings = [];
   let sourceCached = false;
@@ -255,7 +309,8 @@ async function runPublishFlow(ctx, goodsUrl, opts = {}) {
 
   const { acquisition, selectedTemplate, source: fetchedSource } = await prepareAndFetchSource({
     ctx,
-    goodsUrl,
+    sourceSpec,
+    cwd: opts.cwd,
     costTemplateId: opts.costTemplateId ?? null,
     sourceFetcher,
     warnings,
@@ -317,6 +372,7 @@ async function runPublishFlow(ctx, goodsUrl, opts = {}) {
   return {
     goods_id: draft.goodsId,
     goods_commit_id: draft.goodsCommitId,
+    source_goods_id: sourceSpec.sourceGoodsId ?? acquisition.goodsId ?? fetchedSource.goodsID ?? null,
     status: draftOnly ? 'draft' : 'submitted',
     cost_template_id: selectedTemplate.id,
     source_title: preDraftPlan.source.goodsName,

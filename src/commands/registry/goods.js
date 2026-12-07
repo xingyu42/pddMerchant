@@ -1,5 +1,5 @@
 // 🛍️ Goods 分组注册：读操作 + update 写操作子组 + publish/templates（design D-3）
-import { Option } from 'commander';
+import { InvalidArgumentError, Option } from 'commander';
 import * as list from '../goods/list.js';
 import * as segment from '../goods/segment.js';
 import * as updateStatus from '../goods/update/status.js';
@@ -17,7 +17,9 @@ import * as profit from '../goods/profit.js';
 import * as traffic from '../goods/traffic.js';
 import * as receipt from '../goods/receipt.js';
 import * as reviews from '../goods/reviews.js';
-import { goodsIdArg, goodsIdListArg, integerArg, preserveParseErrorCommand, starsArg, withReportDays } from '../option-parsers.js';
+import {
+  goodsIdArg, goodsIdListArg, integerArg, preserveParseErrorCommand, starsArg, validateParsedOptions, withReportDays,
+} from '../option-parsers.js';
 import { GOODS_REVIEWS_REPORT } from '../../services/reviews.js';
 import { GOODS_TRAFFIC_REPORT } from '../../services/goods-traffic.js';
 import { GOODS_PROFIT_REPORT } from '../../services/goods-profit.js';
@@ -139,16 +141,22 @@ function registerOtherUpdates(goodsUpdate, wireAction) {
 }
 
 function registerPublishing(goods, wireAction) {
-  wireAction(
-    goods
-      .command('publish')
-      .description('从 PDD 商品链接上货（默认创建草稿，--confirm 提交发布）')
-      .requiredOption('--url <url>', '源商品链接或纯数字 goods_id')
-      .option('--confirm', '直接提交发布（默认仅创建草稿）')
-      .option('--cost-template <id>', '运费模板 ID（默认取第一个）'),
-    'goods.publish',
-    publish.run
-  );
+  const publishCommand = goods
+    .command('publish')
+    .description('从 PDD 商品链接或本地结构化货源 JSON 文件上货（默认创建草稿，--confirm 提交发布）')
+    .addOption(new Option('--url <url>', '源商品链接或纯数字 goods_id（与 --source-file 互斥）').conflicts('sourceFile'))
+    .addOption(new Option('--source-file <file>', '本地结构化货源 JSON 文件路径（按当前工作目录解析，与 --url 互斥）').conflicts('url'))
+    .option('--confirm', '直接提交发布（默认仅创建草稿）')
+    .option('--cost-template <id>', '运费模板 ID（默认取第一个）');
+  preserveParseErrorCommand(publishCommand);
+  validateParsedOptions(publishCommand, ({ url, sourceFile }) => {
+    const hasUrl = typeof url === 'string' && url.trim() !== '';
+    const hasSourceFile = typeof sourceFile === 'string' && sourceFile.trim() !== '';
+    if (!hasUrl && !hasSourceFile) {
+      throw new InvalidArgumentError('必须提供 --url 或 --source-file 参数之一');
+    }
+  });
+  wireAction(publishCommand, 'goods.publish', publish.run);
 
   wireAction(
     goods

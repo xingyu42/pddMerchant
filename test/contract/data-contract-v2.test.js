@@ -1,11 +1,13 @@
 import { describe, it } from 'vitest';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { assertDataContractV2 } from '../helpers/data-contract.js';
 import { discoverRegisteredCommands } from '../helpers/registered-commands.js';
 import { runCliAsync } from '../helpers/isolated-cli.js';
 import {
-  createAccounts, createFactFixtures, createPublishFixtures, createUpstreamGoods, createExperienceFixtures,
+  createAccounts, createFactFixtures, createPublishFixtures, createSyntheticPublishSource, createUpstreamGoods, createExperienceFixtures,
   createCustomerServiceFixtures, createReviewFixtures, createTrafficFixtures, createGoodsTrafficFixtures,
   createGoodsReceiptFixtures, allCaliberReceiptGoods, createAfterSalesFixtures, createUpstreamOrderDetail,
   createOrderTrackFixtures,
@@ -302,6 +304,28 @@ const V2_CASES = [
       assert.deepEqual(data.property_mapping, { mapped_count: 2, skipped_count: 0 });
       assert.equal(data.sku_preview_count, 2);
       assert.equal(data.image_transform_enabled, false);
+    },
+  },
+  {
+    command: 'goods.publish',
+    args: ['goods', 'publish', '--source-file', 'source.json'],
+    entityFields: { '': PUBLISH_VIEW_FIELDS },
+    execute: async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'pdd-v2-source-file-'));
+      try {
+        writeFileSync(join(dir, 'source.json'), JSON.stringify(createSyntheticPublishSource()), 'utf8');
+        return await runCliAsync(['goods', 'publish', '--source-file', 'source.json'], {
+          cwd: dir,
+          fixtures: { ...createFactFixtures(), ...createPublishFixtures() },
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    checkData: (data) => {
+      assert.equal(data.status, '草稿');
+      assert.equal(data.source_goods_id, '123456');
+      assert.equal(data.sku_preview_count, 2);
     },
   },
   { command: 'goods.update.status', args: ['goods', 'update', 'status', '--goods-id', '101', '--status', 'offline'] },

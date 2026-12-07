@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'vitest';
 import { GOODS_PUBLISH_SOURCE_CACHE_DIR, SCRAPE_COOLDOWN_PATH } from '../../src/infra/paths.js';
+import { serializeSourceCachePayload } from '../../src/services/goods-publish/source-normalizer.js';
 import { COST_TEMPLATE_VIEW_FIELDS } from '../../src/services/views/goods.js';
 import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
+import { assertDataContractV2 } from '../helpers/data-contract.js';
 import {
   createFactFixtures,
   createPublishFixtures,
@@ -166,5 +169,99 @@ describe('goods templates and goods publish fixture E2E', () => {
     assert.equal(badPayload.status, 6);
     assert.equal(badPayload.envelope.error.code, 'E_BUSINESS');
     assert.equal(badPayload.envelope.error.detail.stage, 'populate_and_save_draft');
+  });
+
+  it('rejects --url + --source-file conflict and missing source options at parse time with E_USAGE', () => {
+    const conflict = runCli(['goods', 'publish', '--url', '123456', '--source-file', 'source.json'], {
+      authInvalid: true,
+    });
+    assert.equal(conflict.status, 2);
+    assert.equal(conflict.envelope.command, 'goods.publish');
+    assert.equal(conflict.envelope.error.code, 'E_USAGE');
+    assert.equal(conflict.envelope.meta.xhr_count ?? 0, 0);
+
+    const missing = runCli(['goods', 'publish'], { authInvalid: true });
+    assert.equal(missing.status, 2);
+    assert.equal(missing.envelope.command, 'goods.publish');
+    assert.equal(missing.envelope.error.code, 'E_USAGE');
+    assert.equal(missing.envelope.meta.xhr_count ?? 0, 0);
+  });
+
+  it('publishes from CWD-relative --source-file (direct object and v4 envelope) without touching source file, disk cache, or cooldown', () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'pdd-publish-e2e-cwd-'));
+    const beforeCache = snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR);
+    const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
+
+    try {
+      const directPath = join(workDir, 'direct-source.json');
+      const directContent = `\uFEFF${JSON.stringify(createSyntheticPublishSource())}`;
+      writeFileSync(directPath, directContent, 'utf8');
+
+      const envelopePath = join(workDir, 'v4-envelope.json');
+      const envelopeContent = serializeSourceCachePayload('123456', createSyntheticPublishSource(), {
+        cachedAt: '2026-12-07T00:00:00.000Z',
+      });
+      writeFileSync(envelopePath, envelopeContent, 'utf8');
+
+      const fixtures = {
+        ...createFactFixtures(),
+        ...createPublishFixtures({
+          'goods-publish/source.json': { __throws: true, __error: { code: 'E_BUSINESS', message: 'must not scrape source' } },
+        }),
+      };
+
+      const draftRun = runCli(
+        ['goods', 'publish', '--source-file', 'direct-source.json', '--cost-template', '3002'],
+        { cwd: workDir, fixtures },
+      );
+      assert.equal(draftRun.status, 0, draftRun.stderr);
+      assert.equal(draftRun.envelope.command, 'goods.publish');
+      assertDataContractV2(draftRun.envelope.data, { entityFields: { '': PUBLISH_VIEW_FIELDS } });
+      assert.equal(draftRun.envelope.data.status, '草稿');
+      assert.equal(draftRun.envelope.data.source_goods_id, '123456');
+      assert.equal(draftRun.envelope.data.cost_template_id, '3002');
+      assert.equal(readFileSync(directPath, 'utf8'), directContent);
+
+      const submitRun = runCli(
+        ['goods', 'publish', '--source-file', 'v4-envelope.json', '--confirm'],
+        { cwd: workDir, fixtures },
+      );
+      assert.equal(submitRun.status, 0, submitRun.stderr);
+      assertDataContractV2(submitRun.envelope.data, { entityFields: { '': PUBLISH_VIEW_FIELDS } });
+      assert.equal(submitRun.envelope.data.status, '已提交');
+      assert.equal(submitRun.envelope.data.source_goods_id, '123456');
+      assert.equal(readFileSync(envelopePath, 'utf8'), envelopeContent);
+
+      const missingFile = runCli(
+        ['goods', 'publish', '--source-file', 'missing.json'],
+        { cwd: workDir, fixtures: createFactFixtures() },
+      );
+      assert.equal(missingFile.status, 2);
+      assert.equal(missingFile.envelope.error.code, 'E_SOURCE_FILE_IO');
+      assert.equal(missingFile.envelope.error.detail?.stage, 'prepare_source');
+      assert.equal(missingFile.envelope.error.detail?.source_cached, false);
+      assert.equal(missingFile.envelope.meta.xhr_count, 0);
+
+      const badSourcePath = join(workDir, 'bad-source.json');
+      writeFileSync(badSourcePath, JSON.stringify(createSyntheticPublishSource({
+        carousel: ['https://img.pddpic.com/secret-e2e-carousel.jpg'],
+        goodsProperties: [],
+      })), 'utf8');
+      const invalidFile = runCli(
+        ['goods', 'publish', '--source-file', 'bad-source.json'],
+        { cwd: workDir, fixtures: createFactFixtures() },
+      );
+      assert.equal(invalidFile.status, 2);
+      assert.equal(invalidFile.envelope.error.code, 'E_SOURCE_FILE_INVALID');
+      assert.equal(invalidFile.envelope.error.detail?.stage, 'prepare_source');
+      assert.equal(invalidFile.envelope.error.detail?.source_cached, false);
+      assert.equal(invalidFile.envelope.meta.xhr_count, 0);
+      assert.equal(JSON.stringify(invalidFile.envelope).includes('secret-e2e-carousel'), false);
+
+      assert.deepEqual(snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR), beforeCache);
+      assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
   });
 });
