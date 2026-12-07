@@ -1,14 +1,29 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, it, vi } from 'vitest';
 import { loadAuthState, saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { insertAccount } from '../../src/infra/account-store.js';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 import { createLogger } from '../../src/infra/logger.js';
 import { createScrapeCooldown } from '../../src/infra/scrape-cooldown.js';
+import { serializeSourceCachePayload } from '../../src/services/goods-publish/source-normalizer.js';
 import { createSourceProductFetcher } from '../../src/services/goods-publish/source-product-fetcher.js';
 import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
 
+const tempDirs = [];
+
+function makeTempDir(prefix = 'pdd-source-file-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
 afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { recursive: true, force: true });
+  }
   vi.useRealTimers();
   createLogger({ level: 'silent' });
 });
@@ -149,7 +164,7 @@ describe('SourceProductFetcher', () => {
         acquireProxyLease,
         log: makeFakeLogger(),
       });
-      assert.deepEqual(Object.keys(fetcher), ['prepare']);
+      assert.deepEqual(Object.keys(fetcher), ['prepare', 'prepareFromFile']);
 
       const acquisition = await fetcher.prepare('https://mobile.yangkeduo.com/goods.html?goods_id=123456');
       assert.equal(acquisition.goodsId, '123456');
@@ -633,5 +648,266 @@ describe('SourceProductFetcher', () => {
     } finally {
       await session.close();
     }
+  });
+});
+
+describe('SourceProductFetcher.prepareFromFile', () => {
+  function makeRawDirectSource(overrides = {}) {
+    return {
+      goodsID: '123456',
+      goodsName: 'File Cotton Tee',
+      catID: 1003,
+      catID1: 1001,
+      catID2: 1002,
+      catID3: 1003,
+      price: '14.70',
+      linePrice: '59',
+      carousel: ['https://img.pddpic.com/carousel-1.jpg'],
+      skuText: '颜色\n白色',
+      properties: '',
+      detailImgs: ['https://img.pddpic.com/detail-1.jpg'],
+      skuDimensions: [{ name: '颜色', values: [{ id: '1', text: '白色' }] }],
+      skus: [
+        {
+          skuID: 'sku-w',
+          groupPrice: '14.70',
+          normalPrice: '25.80',
+          quantity: 10,
+          thumbUrl: 'https://img.pddpic.com/white.jpg',
+          specValues: { 颜色: '白色' },
+        },
+      ],
+      goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' }],
+      ...overrides,
+    };
+  }
+
+  it('loads BOM-prefixed direct source objects and v4 envelopes relative to cwd, returning a frozen SourceAcquisition clone with abort and no-op clearCache', async () => {
+    const dir = makeTempDir();
+    const directFile = join(dir, 'direct-source.json');
+    const directText = `\uFEFF${JSON.stringify({ ...makeRawDirectSource(), _fiberFound: true, cookies: [{ name: 'c', value: 'v' }] })}`;
+    writeFileSync(directFile, directText, 'utf8');
+
+    const envelopeFile = join(dir, 'v4-envelope.json');
+    const envelopeText = serializeSourceCachePayload('123456', makeRawDirectSource(), {
+      cachedAt: '2026-12-07T00:00:00.000Z',
+    });
+    writeFileSync(envelopeFile, envelopeText, 'utf8');
+
+    const minimalEnvelopeFile = join(dir, 'v4-envelope-minimal.json');
+    writeFileSync(
+      minimalEnvelopeFile,
+      JSON.stringify({ version: 4, goods_id: '123456', source: makeRawDirectSource() }),
+      'utf8',
+    );
+
+    const fetcher = createSourceProductFetcher({ log: makeFakeLogger() });
+
+    const directAcq = await fetcher.prepareFromFile('direct-source.json', { cwd: dir });
+    assert.equal(Object.isFrozen(directAcq), true);
+    assert.equal(directAcq.goodsId, '123456');
+    assert.equal(directAcq.cacheHit, false);
+    assert.deepEqual(directAcq.warnings, []);
+
+    const firstRead = await directAcq.fetch();
+    assert.equal(firstRead.goodsID, '123456');
+    assert.equal(firstRead.sourceReferencePriceCents, 5900);
+    assert.equal(firstRead.skus[0].sourcePriceCents, 1470);
+    assert.equal(Object.hasOwn(firstRead, '_fiberFound'), false);
+    assert.equal(Object.hasOwn(firstRead, 'cookies'), false);
+    firstRead.goodsName = 'mutated';
+
+    const secondRead = await directAcq.fetch();
+    assert.equal(secondRead.goodsName, 'File Cotton Tee');
+
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(directAcq.fetch({ signal: controller.signal }), { code: 'E_TIMEOUT' });
+
+    await directAcq.clearCache();
+    assert.equal(readFileSync(directFile, 'utf8'), directText);
+
+    const envAcq = await fetcher.prepareFromFile('v4-envelope.json', { cwd: dir });
+    assert.equal(envAcq.goodsId, '123456');
+    assert.equal(envAcq.cacheHit, false);
+    const envSource = await envAcq.fetch();
+    assert.equal(envSource.goodsID, '123456');
+
+    const minAcq = await fetcher.prepareFromFile('v4-envelope-minimal.json', { cwd: dir });
+    assert.equal((await minAcq.fetch()).goodsID, '123456');
+
+    const exactLimitDir = makeTempDir();
+    const baseBytes = Buffer.byteLength(JSON.stringify(makeRawDirectSource()), 'utf8');
+    const padLen = (1024 * 1024) - baseBytes;
+    const exactLimitFile = join(exactLimitDir, 'exact-1mib.json');
+    writeFileSync(exactLimitFile, JSON.stringify(makeRawDirectSource()) + ' '.repeat(padLen), 'utf8');
+    const exactAcq = await fetcher.prepareFromFile(exactLimitFile);
+    assert.equal((await exactAcq.fetch()).goodsID, '123456');
+  });
+
+  it('maps missing files to E_SOURCE_FILE_IO and non-.json, directory, >1 MiB, invalid UTF-8, or malformed JSON to E_SOURCE_FILE_INVALID at prepare_source without leaking paths', async () => {
+    const dir = makeTempDir();
+    const fetcher = createSourceProductFetcher({ log: makeFakeLogger() });
+
+    await assert.rejects(
+      fetcher.prepareFromFile('missing-secret-source.json', { cwd: dir }),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_SOURCE_FILE_IO'
+        && err.exitCode === ExitCodes.USAGE
+        && err.detail?.stage === 'prepare_source'
+        && err.detail?.source_cached === false
+        && !JSON.stringify(err).includes('missing-secret-source'),
+    );
+
+    const txtFile = join(dir, 'source.txt');
+    writeFileSync(txtFile, JSON.stringify(makeRawDirectSource()), 'utf8');
+    await assert.rejects(
+      fetcher.prepareFromFile(txtFile),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_SOURCE_FILE_INVALID'
+        && err.exitCode === ExitCodes.USAGE
+        && err.detail?.stage === 'prepare_source'
+        && err.detail?.source_cached === false,
+    );
+
+    const dirAsJson = join(dir, 'folder.json');
+    mkdirSync(dirAsJson);
+    writeFileSync(join(dir, 'invalid-utf8.json'), Buffer.from([0xff, 0xfe, 0x7b]));
+    writeFileSync(join(dir, 'bad-json.json'), '{bad-secret-content');
+    writeFileSync(join(dir, 'array-root.json'), '[]');
+    writeFileSync(join(dir, 'too-big.json'), ' '.repeat(1024 * 1024 + 1), 'utf8');
+
+    for (const fileName of ['folder.json', 'invalid-utf8.json', 'bad-json.json', 'array-root.json', 'too-big.json']) {
+      await assert.rejects(
+        fetcher.prepareFromFile(fileName, { cwd: dir }),
+        (err) => err instanceof PddCliError
+          && err.code === 'E_SOURCE_FILE_INVALID'
+          && err.exitCode === ExitCodes.USAGE
+          && err.detail?.stage === 'prepare_source'
+          && err.detail?.source_cached === false
+          && !JSON.stringify(err).includes('bad-secret-content'),
+      );
+    }
+  });
+
+  it('rejects non-v4 envelopes, mismatched IDs, and incomplete v4 source fields with E_SOURCE_FILE_INVALID and zero image URL leaks', async () => {
+    const dir = makeTempDir();
+    const fetcher = createSourceProductFetcher({ log: makeFakeLogger() });
+    const secretCarousel = 'https://img.pddpic.com/secret-carousel-do-not-leak.jpg';
+    const secretDetail = 'https://img.pddpic.com/secret-detail-do-not-leak.jpg';
+    const secretThumb = 'https://img.pddpic.com/secret-thumb-do-not-leak.jpg';
+
+    const makeSecretSource = (overrides = {}) => makeRawDirectSource({
+      carousel: [secretCarousel],
+      detailImgs: [secretDetail],
+      skus: [
+        {
+          skuID: 'sku-w',
+          groupPrice: '14.70',
+          normalPrice: '25.80',
+          quantity: 10,
+          thumbUrl: secretThumb,
+          specValues: { 颜色: '白色' },
+        },
+      ],
+      ...overrides,
+    });
+
+    const invalidCases = [
+      ['v3-envelope.json', { version: 3, goods_id: '123456', source: makeSecretSource() }],
+      ['v5-envelope.json', { version: 5, goods_id: '123456', source: makeSecretSource() }],
+      ['string-v4.json', { version: '4', goods_id: '123456', source: makeSecretSource() }],
+      ['null-version.json', { version: null, ...makeSecretSource() }],
+      ['bad-envelope-id.json', { version: 4, goods_id: 'abc', source: makeSecretSource() }],
+      ['missing-envelope-source.json', { version: 4, goods_id: '123456', source: 'invalid' }],
+      ['id-mismatch-envelope.json', { version: 4, goods_id: '123456', source: makeSecretSource({ goodsID: '999999' }) }],
+      ['missing-direct-id.json', makeSecretSource({ goodsID: undefined })],
+      ['bad-direct-id.json', makeSecretSource({ goodsID: 'not-digits' })],
+      ['missing-dimensions.json', makeSecretSource({ skuDimensions: [] })],
+      ['bad-group-price.json', makeSecretSource({
+        skus: [{ skuID: 'sku-w', groupPrice: '0', normalPrice: '25.80', quantity: 10, thumbUrl: secretThumb, specValues: { 颜色: '白色' } }],
+      })],
+      ['bad-normal-price.json', makeSecretSource({
+        skus: [{ skuID: 'sku-w', groupPrice: '14.70', normalPrice: '12.345', quantity: 10, thumbUrl: secretThumb, specValues: { 颜色: '白色' } }],
+      })],
+      ['negative-stock.json', makeSecretSource({
+        skus: [{ skuID: 'sku-w', groupPrice: '14.70', normalPrice: '25.80', quantity: -1, thumbUrl: secretThumb, specValues: { 颜色: '白色' } }],
+      })],
+      ['boolean-stock.json', makeSecretSource({
+        skus: [{ skuID: 'sku-w', groupPrice: '14.70', normalPrice: '25.80', stock: false, thumbUrl: secretThumb, specValues: { 颜色: '白色' } }],
+      })],
+      ['duplicate-combo.json', makeSecretSource({
+        skus: [
+          { skuID: 'sku-1', groupPrice: '14.70', normalPrice: '25.80', quantity: 1, thumbUrl: secretThumb, specValues: { 颜色: '白色' } },
+          { skuID: 'sku-2', groupPrice: '14.70', normalPrice: '25.80', quantity: 1, thumbUrl: secretThumb, specValues: { 颜色: '白色' } },
+        ],
+      })],
+      ['non-strict-ref-price.json', makeSecretSource({ linePrice: '25.80' })],
+      ['missing-preview-thumb.json', makeSecretSource({
+        skus: [{ skuID: 'sku-w', groupPrice: '14.70', normalPrice: '25.80', quantity: 10, thumbUrl: '', specValues: { 颜色: '白色' } }],
+      })],
+      ['empty-properties.json', makeSecretSource({ goodsProperties: [] })],
+      ['empty-carousel.json', makeSecretSource({ carousel: [] })],
+    ];
+
+    for (const [name, payload] of invalidCases) {
+      writeFileSync(join(dir, name), JSON.stringify(payload), 'utf8');
+      await assert.rejects(
+        fetcher.prepareFromFile(name, { cwd: dir }),
+        (err) => {
+          assert.ok(err instanceof PddCliError, name);
+          assert.equal(err.code, 'E_SOURCE_FILE_INVALID', name);
+          assert.equal(err.exitCode, ExitCodes.USAGE, name);
+          assert.equal(err.detail?.stage, 'prepare_source', name);
+          assert.equal(err.detail?.source_cached, false, name);
+          const serialized = JSON.stringify({ message: err.message, hint: err.hint, detail: err.detail });
+          assert.equal(serialized.includes('secret-carousel-do-not-leak'), false, name);
+          assert.equal(serialized.includes('secret-detail-do-not-leak'), false, name);
+          assert.equal(serialized.includes('secret-thumb-do-not-leak'), false, name);
+          return true;
+        },
+      );
+    }
+  });
+
+  it('skips consumer account, cooldown, proxy config/lease, browser contexts, and temp source cache during prepareFromFile', async () => {
+    const dir = makeTempDir();
+    const filePath = join(dir, 'clean-source.json');
+    const rawContent = JSON.stringify(makeRawDirectSource());
+    writeFileSync(filePath, rawContent, 'utf8');
+
+    const cooldown = createScrapeCooldown({ threshold: 1, cooldownMs: 60_000, statePath: null });
+    cooldown.recordSoftBlock({ reason: 'empty_shell' });
+    const cache = makeMemoryCache({ 123456: makeCachedSource() });
+    const browser = createInMemoryBrowserRuntime();
+    const unexpected = (label) => () => {
+      throw new Error(`${label} must not be called in prepareFromFile`);
+    };
+
+    const fetcher = createSourceProductFetcher({
+      sourceCache: cache,
+      scrapeCooldown: cooldown,
+      sourceProxyEnv: { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: '' },
+      readProxyConfig: unexpected('readProxyConfig'),
+      browserPort: browser,
+      observePage: unexpected('observePage'),
+      acquireProxyLease: unexpected('acquireProxyLease'),
+      resolveConsumerAccount: unexpected('resolveConsumerAccount'),
+      loadConsumerAuthState: unexpected('loadConsumerAuthState'),
+      deleteConsumerAuthState: unexpected('deleteConsumerAuthState'),
+      log: makeFakeLogger(),
+    });
+
+    const acquisition = await fetcher.prepareFromFile(filePath);
+    const source = await acquisition.fetch();
+    await acquisition.clearCache();
+
+    assert.equal(source.goodsID, '123456');
+    assert.deepEqual(cache.calls, { read: [], write: [], remove: [] });
+    assert.notEqual(cache.peek('123456'), null);
+    assert.equal(browser.launches.length, 0);
+    assert.equal(browser.derivedContexts.length, 0);
+    assert.equal(cooldown.status().consecutiveSoftBlock, 1);
+    assert.equal(readFileSync(filePath, 'utf8'), rawContent);
   });
 });

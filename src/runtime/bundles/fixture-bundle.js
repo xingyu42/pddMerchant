@@ -149,8 +149,8 @@ export function createFixtureBundle({ seal, clock, parsedEnv, env, overrides = {
       now: clock.now,
     });
     return Object.freeze({
-      async prepare(goodsUrl) {
-        const acquisition = await baseFetcher.prepare(goodsUrl);
+      async prepare(goodsUrl, prepareOpts) {
+        const acquisition = await baseFetcher.prepare(goodsUrl, prepareOpts);
         return Object.freeze({
           ...acquisition,
           async fetch(fetchOpts = {}) {
@@ -164,6 +164,7 @@ export function createFixtureBundle({ seal, clock, parsedEnv, env, overrides = {
           },
         });
       },
+      prepareFromFile: (filePath, prepareOpts) => baseFetcher.prepareFromFile(filePath, prepareOpts),
     });
   }
 

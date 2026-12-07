@@ -45,9 +45,16 @@ function asObject(value) {
 }
 
 function parseInteger(value) {
-  if (typeof value === 'string' && !/^\d+$/.test(value.trim())) return null;
-  const number = Number(value);
-  return Number.isSafeInteger(number) ? number : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const number = Number(trimmed);
+    return Number.isSafeInteger(number) ? number : null;
+  }
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) ? value : null;
+  }
+  return null;
 }
 
 function safePathname(rawUrl) {
@@ -431,50 +438,63 @@ export function classifySourceObservation(observation, { earlyObservation = null
   return { kind: 'ok', source: data, skuSnapshot };
 }
 
-function cacheError(code, reason) {
+function cacheError(code, reason, extra = {}) {
   const error = new Error(`goods-publish source cache invalid: ${reason}`);
   error.code = code;
+  if (extra.reasonCode) error.reasonCode = extra.reasonCode;
+  if (Array.isArray(extra.issues) && extra.issues.length > 0) error.issues = [...extra.issues];
   return error;
 }
 
 export function normalizeCacheGoodsId(goodsId) {
   const normalized = String(goodsId ?? '').trim();
   if (!GOODS_ID_RE.test(normalized)) {
-    throw cacheError('E_SOURCE_CACHE_KEY', 'goods_id must contain digits only');
+    throw cacheError('E_SOURCE_CACHE_KEY', 'goods_id must contain digits only', { reasonCode: 'invalid_goods_id' });
   }
   return normalized;
 }
 
-function assertScalar(value, field) {
+function assertScalar(value, field, extra = {}) {
   if (value == null || value === '') return;
   if (typeof value !== 'string' && typeof value !== 'number') {
-    throw cacheError('E_SOURCE_CACHE_INVALID', `${field} must be a string or number`);
+    throw cacheError('E_SOURCE_CACHE_INVALID', `${field} must be a string or number`, extra);
   }
 }
 
-function assertStringArray(value, field, { required = false } = {}) {
-  if (!Array.isArray(value)) throw cacheError('E_SOURCE_CACHE_INVALID', `${field} must be an array`);
-  if (required && value.length === 0) throw cacheError('E_SOURCE_CACHE_INVALID', `${field} must not be empty`);
+function assertStringArray(value, field, { required = false, reasonCode, issues } = {}) {
+  if (!Array.isArray(value)) throw cacheError('E_SOURCE_CACHE_INVALID', `${field} must be an array`, { reasonCode, issues });
+  if (required && value.length === 0) throw cacheError('E_SOURCE_CACHE_INVALID', `${field} must not be empty`, { reasonCode, issues });
   if (value.some((item) => typeof item !== 'string' || item.trim() === '')) {
-    throw cacheError('E_SOURCE_CACHE_INVALID', `${field} must contain non-empty strings`);
+    throw cacheError('E_SOURCE_CACHE_INVALID', `${field} must contain non-empty strings`, { reasonCode, issues });
   }
 }
 
 export function normalizeSourceForCache(goodsId, source) {
   const normalizedId = normalizeCacheGoodsId(goodsId);
-  if (!asObject(source)) throw cacheError('E_SOURCE_CACHE_INVALID', 'source must be an object');
+  if (!asObject(source)) {
+    throw cacheError('E_SOURCE_CACHE_INVALID', 'source must be an object', { reasonCode: 'invalid_source_object' });
+  }
 
   const skuSnapshot = normalizeSourceSkuSnapshot(source);
   if (!skuSnapshot.complete) {
-    throw cacheError('E_SOURCE_CACHE_INVALID', `structured SKU data is incomplete: ${skuSnapshot.issues.join(',')}`);
+    throw cacheError('E_SOURCE_CACHE_INVALID', `structured SKU data is incomplete: ${skuSnapshot.issues.join(',')}`, {
+      reasonCode: 'sku_snapshot_incomplete',
+      issues: skuSnapshot.issues,
+    });
   }
   const skuPreviewPlan = buildSkuPreviewPlan(skuSnapshot);
   if (!skuPreviewPlan.ok) {
-    throw cacheError('E_SOURCE_CACHE_INVALID', `SKU preview mapping is incomplete: ${skuPreviewPlan.issues.join(',')}`);
+    throw cacheError('E_SOURCE_CACHE_INVALID', `SKU preview mapping is incomplete: ${skuPreviewPlan.issues.join(',')}`, {
+      reasonCode: 'sku_preview_incomplete',
+      issues: skuPreviewPlan.issues,
+    });
   }
   const goodsProperties = normalizeSourceGoodsProperties(source.goodsProperties ?? source.goodsProperty);
   if (goodsProperties.length === 0) {
-    throw cacheError('E_SOURCE_CACHE_INVALID', 'structured goods properties are required');
+    throw cacheError('E_SOURCE_CACHE_INVALID', 'structured goods properties are required', {
+      reasonCode: 'source_properties_missing',
+      issues: ['source_properties_missing'],
+    });
   }
 
   const projected = {
@@ -498,24 +518,41 @@ export function normalizeSourceForCache(goodsId, source) {
   };
 
   if (projected.goodsID !== normalizedId) {
-    throw cacheError('E_SOURCE_CACHE_INVALID', 'source goodsID does not match cache key');
+    throw cacheError('E_SOURCE_CACHE_INVALID', 'source goodsID does not match cache key', { reasonCode: 'goods_id_mismatch' });
   }
   if (typeof projected.goodsName !== 'string' || projected.goodsName.trim() === '') {
-    throw cacheError('E_SOURCE_CACHE_INVALID', 'goodsName is required');
+    throw cacheError('E_SOURCE_CACHE_INVALID', 'goodsName is required', {
+      reasonCode: 'goods_name_missing',
+      issues: ['goods_name_missing'],
+    });
   }
   for (const field of ['catID', 'catID1', 'catID2', 'catID3', 'price']) {
-    assertScalar(projected[field], field);
+    assertScalar(projected[field], field, { reasonCode: `invalid_${field}` });
   }
-  assertStringArray(projected.carousel, 'carousel', { required: true });
-  assertStringArray(projected.detailImgs, 'detailImgs');
-  if (typeof projected.skuText !== 'string') throw cacheError('E_SOURCE_CACHE_INVALID', 'skuText must be a string');
-  if (typeof projected.properties !== 'string') throw cacheError('E_SOURCE_CACHE_INVALID', 'properties must be a string');
+  assertStringArray(projected.carousel, 'carousel', {
+    required: true,
+    reasonCode: 'invalid_carousel',
+    issues: ['source_carousel_invalid'],
+  });
+  assertStringArray(projected.detailImgs, 'detailImgs', {
+    reasonCode: 'invalid_detail_imgs',
+    issues: ['source_detail_imgs_invalid'],
+  });
+  if (typeof projected.skuText !== 'string') {
+    throw cacheError('E_SOURCE_CACHE_INVALID', 'skuText must be a string', { reasonCode: 'invalid_sku_text' });
+  }
+  if (typeof projected.properties !== 'string') {
+    throw cacheError('E_SOURCE_CACHE_INVALID', 'properties must be a string', { reasonCode: 'invalid_properties_text' });
+  }
 
   try {
     validateNormalizedSource(projected, skuSnapshot);
   } catch (err) {
     const detail = err?.message ? `: ${err.message}` : '';
-    const wrapped = cacheError('E_SOURCE_CACHE_INVALID', `source validation failed${detail}`);
+    const wrapped = cacheError('E_SOURCE_CACHE_INVALID', `source validation failed${detail}`, {
+      reasonCode: 'source_validation_failed',
+      issues: Array.isArray(err?.detail?.issues) ? err.detail.issues : ['source_fields_incomplete'],
+    });
     wrapped.cause = err;
     throw wrapped;
   }

@@ -83,7 +83,7 @@ export function runCli(args, options) {
   const sandbox = seededSandbox(options);
   try {
     return parseCliResult(spawnSync(process.execPath, cliArgs(args), {
-      cwd: projectRoot, env: sandbox.env, encoding: 'utf8', timeout: CLI_TIMEOUT_MS, maxBuffer: CLI_MAX_BUFFER,
+      cwd: options?.cwd ?? projectRoot, env: sandbox.env, encoding: 'utf8', timeout: CLI_TIMEOUT_MS, maxBuffer: CLI_MAX_BUFFER,
     }));
   } finally {
     sandbox.dispose();
@@ -117,7 +117,7 @@ export function spawnNode(args, { cwd = projectRoot, env, timeoutMs = CLI_TIMEOU
 export async function runCliAsync(args, options) {
   const sandbox = seededSandbox(options);
   try {
-    return parseCliResult(await spawnNode(cliArgs(args), { env: sandbox.env }));
+    return parseCliResult(await spawnNode(cliArgs(args), { cwd: options?.cwd ?? projectRoot, env: sandbox.env }));
   } finally {
     sandbox.dispose();
   }
