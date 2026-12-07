@@ -2,7 +2,7 @@
 
 ## 1. Scope / Trigger
 
-适用于修改商品发布与选品链路：`src/services/goods-publish.js`、`src/services/goods-publish/**`、`src/services/goods-publish-source-cache.js`、`src/adapter/goods-publish/**`、`src/adapter/endpoints/goods-publish.js`、`docs/goods-publish-api-recon.md` 相关实现。
+适用于修改商品发布与选品链路：`src/services/goods-publish.js`、`src/services/goods-publish/**`、`src/services/goods-publish-source-cache.js`、`src/services/views/goods-publish.js`、`src/adapter/goods-publish/**`、`src/adapter/endpoints/goods-publish.js`、`docs/goods-publish-api-recon.md` 相关实现。
 
 ## 2. Signatures
 
@@ -25,6 +25,7 @@ goods publish command
 PDD_SCRAPE_SIMULATE=0                  disable human-behavior simulation
 PDD_SCRAPE_SOFTBLOCK_THRESHOLD=<n>     consecutive soft-block hits before cooldown; default 2
 PDD_SCRAPE_SOFTBLOCK_COOLDOWN_MS=<ms>  cooldown duration; default 7200000
+PDD_SOURCE_BROWSER_MODE=inherit|headed consumer source browser isolation mode; default inherit
 ```
 
 冷却状态：`data/scrape-cooldown.json`。
@@ -93,7 +94,7 @@ return { goods_id: draft.goodsId, status: 'submitted' };
 
 ### 8.1 Scope / Trigger
 
-Use this contract when changing `goods publish --url` consumer-side source scraping, `src/adapter/goods-publish/qingguo-proxy.js`, consumer context proxy options, or source-scrape retry/cooldown behavior. The proxy boundary MUST NOT spread to merchant draft, form-fill, save, submit, or unrelated commands.
+Use this contract when changing consumer-side source scraping in `goods publish --url` or `goods source fetch --url`, `src/adapter/goods-publish/qingguo-proxy.js`, consumer context proxy options, or source-scrape retry/cooldown behavior. The proxy boundary MUST NOT spread to merchant draft, form-fill, save, submit, or unrelated commands.
 
 ### 8.2 Signatures
 
@@ -111,7 +112,7 @@ await createConsumerContext(browser, {
 });
 ```
 
-Consumer login and source fetching inherit the same host-platform browser RuntimeProfile by default. The flow MUST NOT save a desktop login snapshot and then reuse it under an iPhone UA, mobile viewport, or caller-defined fingerprint profile.
+Consumer login and source fetching inherit the host-platform `RuntimeBrowserProfile` by default (`inherit`), or derive it from an isolated consumer Browser session (`isolated-headed` / `isolated-headless`) when `--source-headed`, `PDD_SOURCE_BROWSER_MODE=headed`, or `goods source fetch` is used (see `ADR-0002` `Amended — 2026-12-07`). The flow MUST NOT save a desktop login snapshot and then reuse it under an iPhone UA, mobile viewport, or custom caller-defined fingerprint overrides.
 
 ### 8.3 Contracts
 
@@ -671,3 +672,55 @@ await clickSaveDraft(page, goodsCommitId, {
   expectedFullCountDiscountRate: rate,
 });
 ```
+
+## 13. Scenario: Structured Source Input, Consumer Session Isolation, And Standalone Fetch
+
+### 13.1 Scope / Trigger
+
+Use this contract when changing `goods publish --source-file` / `--source-headed`, `PDD_SOURCE_BROWSER_MODE`, `goods source fetch`, `src/services/goods-publish/source-file-reader.js`, `src/services/goods-publish/source-file-writer.js`, or `SOURCE_FETCH_VIEW_FIELDS` in `src/services/views/goods-publish.js`.
+
+### 13.2 Signatures
+
+```text
+pdd goods source fetch --url <url> [--out <file.json>]   # ADR-0008 local lifecycle
+pdd goods publish <--url <url> [--source-headed]|--source-file <file.json>> [--cost-template <id>] [--confirm]
+```
+
+```js
+fetchSourceGoods(ctx, goodsUrl, { outFile, headed, consumerAccount, cwd }) -> {
+  data: SOURCE_FETCH_VIEW_FIELDS,
+  warnings,
+}
+
+publishGoods(ctx, { url, sourceFile }, { draftOnly, costTemplateId, sourceHeaded, cwd }) -> {
+  data: PUBLISH_VIEW_FIELDS,
+  warnings,
+}
+```
+
+### 13.3 Contracts
+
+- `goods.source.fetch` MUST use the `ADR-0008` `local` lifecycle (`needsAuth: false`, `needsBrowser: false`, `needsAccount: 'none'`, `needsMall: 'none'`, `allowAllAccounts: false`), reject `--all-accounts` with `E_USAGE`, require no merchant `browserSession` or `ctx.client` freight-template calls, and map global `--headed` to `isolated-headed` (`Desktop Natural Profile`) or default to `isolated-headless` (`Headless Consistency Profile`).
+- `goods.source.fetch` shares `SourceProductFetcher.prepare` / `fetch` (v4 temp cache hit skips browser launch and proxy acquisition, `Proxy-Required Fetch` / `Retryable Source Proxy Fault` / `Empty-Shell Response` / `Consumer Account Degradation` semantics remain intact, and `clearCache()` is NOT called so the v4 temp cache stays warm). `cached` reflects whether the source was hit in cache or persisted by `writeCachedSource`.
+- `--out <file>` resolves relative paths against CWD, MUST reject missing or non-`.json` paths before `sourceFetcher.prepare()` with `E_USAGE`, and on valid source acquisition writes canonical v4 JSON (`serializeSourceCachePayload`) via same-directory temp file + atomic `rename` without auto-creating missing parent directories. Directory targets and filesystem write errors map to sanitized `E_SOURCE_FILE_IO` (`ExitCodes.USAGE`).
+- `SOURCE_FETCH_VIEW_FIELDS` (`headline`, `source_goods_id`, `source_title`, `cat_id_1`, `cat_id_2`, `cat_id_3`, `cache_hit`, `cached`, `sku_dimension_count`, `sku_count`, `property_count`, `carousel_count`, `detail_image_count`, `min_group_price_yuan`, `max_group_price_yuan`, `reference_price_yuan`, `exported_file`) and error details MUST NOT expose image URLs, `skus`/`goodsProperties` blobs, cookies, proxy nodes, or URL query parameters such as `uin`.
+- `goods publish --source-file <file>` and `--url <url>` are mutually exclusive and one is required (`E_USAGE`); `--source-file` and `--source-headed` are mutually exclusive (`E_USAGE`); `--source-file` reads bounded UTF-8 `.json` (`<= 1 MiB`, direct object or v4 envelope) via `normalizeSourceForCache` at `prepare_source` before `cost_template` and `openDraft`, ignores `PDD_SOURCE_BROWSER_MODE`, and triggers zero consumer auth, cooldown, proxy, browser, or temp-cache side effects.
+- Under `goods publish --url`, `--source-headed` or `PDD_SOURCE_BROWSER_MODE=headed` opens one isolated `Desktop Natural Profile` Browser (`ownerTag: 'source-fetch'`) via `BrowserRuntimePort.withSession` for up to 3 `Proxy Attempt Context` retries and closes it deterministically in `finally`, while preserving the merchant `browserSession`.
+
+### 13.4 Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| `goods source fetch --all-accounts` or missing `--url` | `E_USAGE` (`ExitCodes.USAGE`) |
+| `goods source fetch --out` missing `.json` extension | `E_USAGE` before `sourceFetcher.prepare()` |
+| `goods source fetch --out` directory target or missing/unwritable parent dir | sanitized `E_SOURCE_FILE_IO` (`ExitCodes.USAGE`), zero parent `mkdir` |
+| `goods source fetch` live cache write throws | fetch succeeds, warning logged, `cached: false` |
+| `goods publish` missing/conflicting `--url`, `--source-file`, `--source-headed` | parse-time `E_USAGE` (`ExitCodes.USAGE`) |
+| `--source-file` missing/unreadable or malformed/non-v4/incomplete | `E_SOURCE_FILE_IO` / `E_SOURCE_FILE_INVALID` (`ExitCodes.USAGE`, `detail.stage = 'prepare_source'`) before `cost_template` |
+| `PDD_SOURCE_BROWSER_MODE` outside `inherit` \| `headed` | `E_CONFIG_INVALID` at `parseRuntimeEnv` |
+
+### 13.5 Tests Required
+
+- `SourceProductFetcher` unit/port tests: `prepareFromFile`, `inherit` / `isolated-headed` / `isolated-headless`, 3-attempt proxy reuse & deterministic closure, and accurate `acquisition.cached` across cache hit, write success, and write failure.
+- `goods-publish` service tests: `--source-file` end-to-end and pre-draft failures, `--source-headed` / `PDD_SOURCE_BROWSER_MODE=headed` isolation, and standalone `fetchSourceGoods` (without `ctx.client` or merchant `browserSession`, `--out` atomic export, `E_SOURCE_FILE_IO`, and round-trip into `--source-file`).
+- Runtime tests (`command-runtime.test.js` / `env.test.js`), Fixture E2E (`goods-publish.e2e.test.js` including zero-account `goods source fetch --out` -> `goods publish --source-file --confirm`), `data-contract-v2`, and `command-docs`.

@@ -926,6 +926,57 @@ describe('SourceProductFetcher', () => {
       await merchantSession.close();
     }
   });
+
+  it('tracks acquisition.cached accurately across cache hit, live cache write success, and cache write failure', async () => {
+    seedConsumerAccount();
+    const browser = createInMemoryBrowserRuntime();
+    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
+
+    // 1. Cache hit -> cached === true
+    const hitFetcher = createSourceProductFetcher({
+      sourceCache: makeMemoryCache({ 123456: makeCachedSource() }),
+      scrapeCooldown: cooldown,
+      browserPort: browser,
+      log: makeFakeLogger(),
+    });
+    const hitAcq = await hitFetcher.prepare('123456');
+    assert.equal(hitAcq.cacheHit, true);
+    assert.equal(hitAcq.cached, true);
+    await hitAcq.fetch({ sourceSessionMode: 'isolated-headless' });
+    assert.equal(hitAcq.cached, true);
+
+    // 2. Live fetch with successful cache write -> cached transitions false -> true
+    const okCache = makeMemoryCache();
+    const okFetcher = createSourceProductFetcher({
+      sourceCache: okCache,
+      scrapeCooldown: cooldown,
+      browserPort: browser,
+      observePage: async (page) => ({ earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() }),
+      log: makeFakeLogger(),
+    });
+    const okAcq = await okFetcher.prepare('123456');
+    assert.equal(okAcq.cacheHit, false);
+    assert.equal(okAcq.cached, false);
+    await okAcq.fetch({ sourceSessionMode: 'isolated-headless' });
+    assert.equal(okAcq.cached, true);
+
+    // 3. Live fetch with failing cache write -> cached stays false without failing fetch
+    const failingCache = makeMemoryCache();
+    failingCache.faults.write = new Error('ENOSPC');
+    const failWriteFetcher = createSourceProductFetcher({
+      sourceCache: failingCache,
+      scrapeCooldown: cooldown,
+      browserPort: browser,
+      observePage: async (page) => ({ earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() }),
+      log: makeFakeLogger(),
+    });
+    const failAcq = await failWriteFetcher.prepare('123456');
+    assert.equal(failAcq.cacheHit, false);
+    assert.equal(failAcq.cached, false);
+    const fetched = await failAcq.fetch({ sourceSessionMode: 'isolated-headless' });
+    assert.equal(fetched.goodsID, '123456');
+    assert.equal(failAcq.cached, false);
+  });
 });
 
 describe('SourceProductFetcher.prepareFromFile', () => {

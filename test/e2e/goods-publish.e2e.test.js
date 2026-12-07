@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'vitest';
 import { GOODS_PUBLISH_SOURCE_CACHE_DIR, SCRAPE_COOLDOWN_PATH } from '../../src/infra/paths.js';
 import { serializeSourceCachePayload } from '../../src/services/goods-publish/source-normalizer.js';
 import { COST_TEMPLATE_VIEW_FIELDS } from '../../src/services/views/goods.js';
-import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
+import { PUBLISH_VIEW_FIELDS, SOURCE_FETCH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
 import { assertDataContractV2 } from '../helpers/data-contract.js';
 import {
   createFactFixtures,
@@ -331,6 +331,123 @@ describe('goods templates and goods publish fixture E2E', () => {
       assert.deepEqual(snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR), beforeCache);
       assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
     } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs standalone goods source fetch without merchant accounts, exports v4 JSON for goods publish --source-file --confirm, and enforces local/export guards without touching real disk cache or cooldown', async () => {
+    const workDir = mkdtempSync(join(tmpdir(), 'pdd-source-fetch-e2e-'));
+    const exportDir = join(workDir, 'exports');
+    const dirTarget = join(workDir, 'folder.json');
+    mkdirSync(exportDir, { recursive: true });
+    mkdirSync(dirTarget, { recursive: true });
+
+    const beforeCache = snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR);
+    const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
+    const unseededSandbox = createCliSandbox({
+      ...createFactFixtures(),
+      ...createPublishFixtures(),
+    });
+
+    try {
+      // 1. Standalone unauthenticated fetch with --headed, --consumer-account, and CWD-relative --out
+      const fetchRun = await spawnNode(
+        [
+          '--import', preloadUrl, cliPath,
+          '--headed', '--consumer-account', 'demo-consumer',
+          'goods', 'source', 'fetch',
+          '--url', 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET_UIN',
+          '--out', 'exports/roundtrip.json',
+          '--json',
+        ],
+        { cwd: workDir, env: unseededSandbox.env },
+      );
+      assert.equal(fetchRun.status, 0, fetchRun.stderr);
+      const fetchLines = fetchRun.stdout.trim().split(/\r?\n/);
+      assert.equal(fetchLines.length, 1);
+      const fetchEnvelope = JSON.parse(fetchLines[0]);
+      assert.equal(fetchEnvelope.ok, true);
+      assert.equal(fetchEnvelope.command, 'goods.source.fetch');
+      assert.equal(fetchEnvelope.meta.exit_code, 0);
+      assertDataContractV2(fetchEnvelope.data, { entityFields: { '': SOURCE_FETCH_VIEW_FIELDS } });
+      assert.equal(fetchEnvelope.data.source_goods_id, '123456');
+      assert.equal(fetchEnvelope.data.source_title, 'Synthetic Cotton Tee');
+      assert.equal(fetchEnvelope.data.cache_hit, false);
+      assert.equal(fetchEnvelope.data.cached, true);
+      assert.equal(fetchEnvelope.data.sku_count, 2);
+      assert.equal(fetchEnvelope.data.min_group_price_yuan, 14.7);
+      assert.equal(fetchEnvelope.data.max_group_price_yuan, 16);
+      assert.equal(fetchEnvelope.data.reference_price_yuan, 59);
+      assert.equal(fetchEnvelope.data.exported_file, resolve(workDir, 'exports/roundtrip.json'));
+      assert.equal(JSON.stringify(fetchEnvelope.data).includes('img.pddpic.com'), false);
+      assert.equal(JSON.stringify(fetchEnvelope.data).includes('SECRET_UIN'), false);
+      assert.equal(JSON.stringify(fetchEnvelope.data).includes('skus'), false);
+      assert.equal(JSON.stringify(fetchEnvelope.data).includes('goodsProperties'), false);
+
+      const exportedPayload = JSON.parse(readFileSync(join(exportDir, 'roundtrip.json'), 'utf8'));
+      assert.equal(exportedPayload.version, 4);
+      assert.equal(exportedPayload.goods_id, '123456');
+
+      // 2. Round-trip exported file into merchant goods publish --source-file --confirm (with source scraper blocked)
+      const publishRun = runCli(
+        ['goods', 'publish', '--source-file', 'exports/roundtrip.json', '--confirm'],
+        {
+          cwd: workDir,
+          fixtures: {
+            ...createFactFixtures(),
+            ...createPublishFixtures({
+              'goods-publish/source.json': { __throws: true, __error: { code: 'E_BUSINESS', message: 'must not scrape source' } },
+            }),
+          },
+        },
+      );
+      assert.equal(publishRun.status, 0, publishRun.stderr);
+      assert.equal(publishRun.envelope.data.status, '已提交');
+      assert.equal(publishRun.envelope.data.source_goods_id, '123456');
+
+      // 3. Reject --all-accounts, missing --url, non-.json --out, directory target, and missing parent dir
+      const allAccountsRun = await spawnNode(
+        ['--import', preloadUrl, cliPath, '--all-accounts', 'goods', 'source', 'fetch', '--url', '123456', '--json'],
+        { cwd: workDir, env: unseededSandbox.env },
+      );
+      assert.equal(allAccountsRun.status, 2, allAccountsRun.stderr);
+      const allAccountsEnv = JSON.parse(allAccountsRun.stdout.trim());
+      assert.equal(allAccountsEnv.command, 'goods.source.fetch');
+      assert.equal(allAccountsEnv.error.code, 'E_USAGE');
+
+      const missingUrlRun = await spawnNode(
+        ['--import', preloadUrl, cliPath, 'goods', 'source', 'fetch', '--json'],
+        { cwd: workDir, env: unseededSandbox.env },
+      );
+      assert.equal(missingUrlRun.status, 2, missingUrlRun.stderr);
+      assert.equal(JSON.parse(missingUrlRun.stdout.trim()).error.code, 'E_USAGE');
+
+      const badExtRun = await spawnNode(
+        ['--import', preloadUrl, cliPath, 'goods', 'source', 'fetch', '--url', '123456', '--out', 'bad.txt', '--json'],
+        { cwd: workDir, env: unseededSandbox.env },
+      );
+      assert.equal(badExtRun.status, 2, badExtRun.stderr);
+      const badExtEnv = JSON.parse(badExtRun.stdout.trim());
+      assert.equal(badExtEnv.command, 'goods.source.fetch');
+      assert.equal(badExtEnv.error.code, 'E_USAGE');
+
+      for (const badOut of ['folder.json', 'missing-parent/out.json']) {
+        const ioFailRun = await spawnNode(
+          ['--import', preloadUrl, cliPath, 'goods', 'source', 'fetch', '--url', '123456', '--out', badOut, '--json'],
+          { cwd: workDir, env: unseededSandbox.env },
+        );
+        assert.equal(ioFailRun.status, 2, `${badOut}: ${ioFailRun.stderr}`);
+        const ioFailEnv = JSON.parse(ioFailRun.stdout.trim());
+        assert.equal(ioFailEnv.command, 'goods.source.fetch');
+        assert.equal(ioFailEnv.error.code, 'E_SOURCE_FILE_IO');
+        assert.equal(ioFailEnv.error.detail?.stage, 'export_source');
+      }
+      assert.equal(existsSync(join(workDir, 'missing-parent')), false);
+
+      assert.deepEqual(snapshotDir(GOODS_PUBLISH_SOURCE_CACHE_DIR), beforeCache);
+      assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
+    } finally {
+      unseededSandbox.dispose();
       rmSync(workDir, { recursive: true, force: true });
     }
   });
