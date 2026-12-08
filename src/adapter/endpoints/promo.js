@@ -31,7 +31,6 @@ function formatDateTime(d) {
   return d.toISOString().slice(0, 10) + ' 00:00:00';
 }
 
-// MoneyVO.unit → 换算为元的除数（research/upstream-schema-2026-10.md §5）
 const MONEY_UNIT_DIVISOR = { YUAN: 1, FEN: 100 };
 
 function finiteOrNull(value) {
@@ -40,9 +39,6 @@ function finiteOrNull(value) {
   return Number.isFinite(n) ? n : null;
 }
 
-// 新版 poseidon 报表接口金额字段为 MoneyVO {unit, value, unitCode}，拍平为「元」裸数字。
-// unit=YUAN 原值、FEN ÷100；其他非空未知单位 → { value: null, unknownUnit }；无 unit 的裸数字 / 字符串按元处理。
-// 缺失或无效值 → null（不补 0）。
 export function parseMoney(v) {
   if (v == null || typeof v !== 'object') return { value: finiteOrNull(v), unknownUnit: null };
   if (!('value' in v)) return { value: null, unknownUnit: null };
@@ -57,7 +53,6 @@ export function moneyToNumber(v) {
   return parseMoney(v).value;
 }
 
-// 单次 normalize 内收集未知金额单位，供 service 汇入 meta.warnings
 function createMoneyReader() {
   const unknownUnits = new Set();
   const read = (v) => {
@@ -96,10 +91,6 @@ function flattenEntity(e, money = moneyToNumber) {
   };
 }
 
-// 拍平 totalSumReport / sumReport 中的 MoneyVO 字段为元。
-// 只输出下游实际消费的字段集合（避免 60+ 个原始字段经 ...totals 展开泄露到 envelope，
-// 违反 spec「raw 不泄露到 command」）。新增下游消费者时按需补字段。
-// spend 与 cost 为同一口径（spend ?? cost），不再重复输出 cost；上游 ctr 口径未知，由下游按点击/曝光计算。
 function flattenTotals(totals, money = moneyToNumber) {
   if (totals == null) return {};
   return {
@@ -145,9 +136,6 @@ export const PROMO_ENTITY_REPORT = {
   urlPattern: /mms-gateway\/poseidon\/api\/report\/queryEntityReport/,
   apiUrl: '/mms-gateway/poseidon/api/report/queryEntityReport',
   nav: PROMO_NAV,
-  trigger: async () => {
-    // 页面自动加载
-  },
   buildPayload: (params = {}, ctx = {}) => {
     const now = new Date();
     const since = params.since ?? new Date(now.getTime() - 7 * 86400000);
@@ -187,9 +175,6 @@ export const PROMO_HOURLY_REPORT = {
   urlPattern: /mms-gateway\/poseidon\/api\/report\/queryHourlyRangeReport/,
   apiUrl: '/mms-gateway/poseidon/api/report/queryHourlyRangeReport',
   nav: PROMO_NAV,
-  trigger: async () => {
-    // 页面自动加载
-  },
   buildPayload: (params = {}, ctx = {}) => {
     const now = new Date();
     const since = params.since ?? new Date(now.getTime() - 7 * 86400000);

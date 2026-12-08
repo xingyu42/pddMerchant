@@ -3,7 +3,13 @@ import { mockCurrentMall } from './mall.js';
 import { appendFile } from 'node:fs/promises';
 import { abortableSleep, budgetMs } from '../../infra/abort.js';
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
-import { assertAuthTask, assertMerchantVerified, boundMerchantMallId } from '../../infra/auth-task.js';
+import {
+  assertAuthTask,
+  assertMerchantVerified,
+  boundMerchantMallId,
+  precheckMerchantCheck,
+  resolveMerchantCheckScope,
+} from '../../infra/auth-task.js';
 import { createCandidateSeal, deepFreeze } from '../../infra/candidate-seal.js';
 import { PDD_HOME } from '../auth-state.js';
 import { CONSUMER_LOGIN_URL } from '../consumer-qr-login.js';
@@ -103,6 +109,40 @@ export async function verifyFixtureMerchantContext(sessionOrContext, {
   return { verdict: 'verified', reason: 'shop_read', checked_at: time, http_status: 200, identity, candidate, authoritative: false };
 }
 
+async function checkFixtureShopRead(options, boundMallId, { getCurrentMall, checkedAt }) {
+  const mall = await getCurrentMall();
+  const mallId = mall?.activeId ?? mall?.id;
+  const mallName = mall?.activeName ?? mall?.name ?? '';
+  const resolvedExpectedMallId = options.expectedMallId ?? boundMallId;
+  if (resolvedExpectedMallId != null && String(resolvedExpectedMallId) !== String(mallId)) {
+    return { verdict: 'failed', reason: 'identity_mismatch', http_status: 200, checked_at: checkedAt(), authoritative: false };
+  }
+  return {
+    verdict: 'verified',
+    reason: 'shop_read',
+    http_status: 200,
+    checked_at: checkedAt(),
+    identity: { mallId: String(mallId), displayName: mallName },
+    authoritative: false,
+  };
+}
+
+async function runFixtureMerchantCheck(state, options, { isIndeterminate, isInvalid, getCurrentMall, now, checkedAt }) {
+  const scope = resolveMerchantCheckScope(options.scope);
+  const precheck = precheckMerchantCheck(state, options, scope, { now, nowIso: checkedAt, authoritative: false });
+  if (precheck.shortCircuit) return precheck.shortCircuit;
+  if (isIndeterminate()) {
+    return { verdict: 'indeterminate', reason: 'network_error', http_status: null, checked_at: checkedAt(), authoritative: false };
+  }
+  if (isInvalid() && !hasFixtureRelogin(state)) {
+    return { verdict: 'rejected', reason: 'login_false', http_status: 200, checked_at: checkedAt(), authoritative: false };
+  }
+  if (scope === 'login') {
+    return { verdict: 'verified', reason: 'login_true', http_status: 200, checked_at: checkedAt(), authoritative: false };
+  }
+  return checkFixtureShopRead(options, precheck.boundMallId, { getCurrentMall, checkedAt });
+}
+
 /** Create the minimal 3-method Fixture AuthPort returning non-authoritative verdicts. */
 export function createFixtureAuthPort({
   seal = createCandidateSeal(),
@@ -119,22 +159,7 @@ export function createFixtureAuthPort({
   const checkedAt = () => new Date(now()).toISOString();
 
   async function checkMerchant(state, options = {}) {
-    if (options.signal?.aborted) {
-      return { verdict: 'indeterminate', reason: 'cancelled', http_status: null, checked_at: checkedAt(), authoritative: false };
-    }
-    if (options.deadlineAt != null && now() >= options.deadlineAt) {
-      return { verdict: 'indeterminate', reason: 'deadline', http_status: null, checked_at: checkedAt(), authoritative: false };
-    }
-    if (!options.force && state?.merchant_auth?.last_check?.verdict === 'rejected') {
-      return { verdict: 'rejected', reason: 'known_rejected', http_status: null, checked_at: checkedAt(), authoritative: false };
-    }
-    if (isIndeterminate()) {
-      return { verdict: 'indeterminate', reason: 'network_error', http_status: null, checked_at: checkedAt(), authoritative: false };
-    }
-    if (isInvalid() && !hasFixtureRelogin(state)) {
-      return { verdict: 'rejected', reason: 'login_false', http_status: 200, checked_at: checkedAt(), authoritative: false };
-    }
-    return { verdict: 'verified', reason: 'login_true', http_status: 200, checked_at: checkedAt(), authoritative: false };
+    return runFixtureMerchantCheck(state, options, { isIndeterminate, isInvalid, getCurrentMall, now, checkedAt });
   }
 
   async function verifyAndSeal(sessionOrContext, options = {}) {
@@ -149,18 +174,10 @@ export function createFixtureAuthPort({
   }
 
   async function checkConsumerOnline() {
-    return {
-      ok: !isConsumerInvalid(),
-      authoritative: false,
-      detail: { url: null },
-    };
+    return { ok: !isConsumerInvalid(), authoritative: false, detail: { url: null } };
   }
 
-  return Object.freeze({
-    checkMerchant,
-    verifyAndSeal,
-    checkConsumerOnline,
-  });
+  return Object.freeze({ checkMerchant, verifyAndSeal, checkConsumerOnline });
 }
 
 export function createFixtureInteractiveLogin({

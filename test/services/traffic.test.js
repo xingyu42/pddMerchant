@@ -51,7 +51,8 @@ beforeEach(() => {
 it('uses platform ready date including leap day for flow window', async () => {
   const view = await getTrafficView(ctx, { days: 3 });
   assert.deepEqual(view.window, { start_date: '2024-02-28', end_date: '2024-03-01', days: 3 });
-  assert.deepEqual(transport.calls[1].params, { beginDate: '2024-02-28', endDate: '2024-03-01' });
+  const overviewCall = transport.calls.find((call) => call.name === 'traffic.overviewList');
+  assert.deepEqual(overviewCall.params, { beginDate: '2024-02-28', endDate: '2024-03-01' });
   assert.equal(view.mall_id, '123');
 });
 
@@ -219,4 +220,34 @@ it('degrades goods today business/network failures to null while propagating tim
 it.each(['abc', '0', '01', '1.5', 101])('rejects invalid goods id %s before requests', async (goodsId) => {
   await assert.rejects(getGoodsTrafficView(ctx, { goodsId }), { code: 'E_USAGE', exitCode: 2 });
   assert.equal(transport.calls.length, 0);
+});
+
+it('waits for pending today branches to settle before degrading on a fast failure', async () => {
+  let releaseTrade;
+  const tradePending = new Promise((resolve) => {
+    releaseTrade = () => resolve(ok({ todayRtList: [] }));
+  });
+  transport.setHandler((spec) => {
+    if (spec.name === 'traffic.readyTime') return ok('2024-03-01');
+    if (spec.name === 'traffic.overviewList') return ok([{ statDate: '2024-03-01', uv: 1 }]);
+    if (spec.name === 'traffic.todayFlow') return { status: 500, raw: null };
+    if (spec.name === 'traffic.todayTrade') return tradePending;
+    return ok({});
+  });
+
+  let finished = false;
+  const pending = (async () => {
+    const view = await getTrafficView(ctx, { days: 3 });
+    finished = true;
+    return view;
+  })();
+
+  await vi.waitFor(() => assert.equal(transport.calls.some((call) => call.name === 'traffic.todayTrade'), true));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(finished, false);
+
+  releaseTrade();
+  const view = await pending;
+  assert.equal(view.today, null);
+  assert.ok(view.hints.some((hint) => hint.includes('今日实时')));
 });

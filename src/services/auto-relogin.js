@@ -62,7 +62,7 @@ async function withReloginBudget(runtime, tx, clock, operation) {
   }
 }
 
-async function acquireContext({ session, browserPort, tx, ownerTag }) {
+async function acquireContext({ session, browserPort, tx, ownerTag, headed }) {
   const deviceState = extractDeviceState(tx);
   const once = (fn) => {
     let closing;
@@ -81,6 +81,7 @@ async function acquireContext({ session, browserPort, tx, ownerTag }) {
     };
   }
   const ownedSession = await browserPort.openSession({
+    ...(headed ? { headed: true } : {}),
     storageState: deviceState,
     ...(ownerTag ? { ownerTag } : {}),
   });
@@ -118,6 +119,7 @@ async function runReloginAttempt({ tx, decision, seal, commit, clock, task, atte
   if (result.outcome !== 'success') handleFailureOutcome(handle, result);
   handle.succeed(result.candidate);
   renewLease('account', tx.accountId, tx.token, { clock });
+  return result;
 }
 
 async function executeLoginAndVerify({ tx, target, task, credential, authPort, seal, passwordLogin }) {
@@ -138,50 +140,42 @@ async function executeLoginAndVerify({ tx, target, task, credential, authPort, s
     seal,
   });
   if (verified.verdict !== 'verified') return { outcome: 'verify_failed', verification: verified };
-  return { ...result, candidate: verified.candidate };
+  return { ...result, candidate: verified.candidate, identity: verified.identity };
 }
 
-async function runInReloginContext({
-  tx,
-  runtime,
-  decision,
-  session,
-  authPort,
-  browserPort,
-  seal,
-  commit,
-  clock,
-  passwordLogin,
-  retainContext,
-  task,
-}) {
+async function buildRetainedReloginContext(target, attemptResult, task) {
+  const page = await target.context.newPage();
+  assertAuthTask(task);
+  return {
+    context: target.context,
+    page,
+    identity: attemptResult?.identity ?? null,
+    createSnapshotContext: target.createSnapshotContext,
+    ...(target.ownedSession ? { session: target.ownedSession, close: () => target.ownedSession.close() } : {}),
+  };
+}
+
+async function runInReloginContext(params) {
+  const { tx, runtime, decision, session, authPort, browserPort, seal, commit, clock, passwordLogin, retainContext, task } = params;
   let target = null;
   let retained = false;
   const onAbort = () => { void target?.closeResource().catch(() => {}); };
   task.signal.addEventListener('abort', onAbort, { once: true });
   try {
-    await runReloginAttempt({
-      tx,
-      decision,
-      seal,
-      commit,
-      clock,
-      task,
+    const attemptResult = await runReloginAttempt({
+      tx, decision, seal, commit, clock, task,
       attempt: async (credential) => {
-        target = await acquireContext({ session, browserPort, tx, ownerTag: runtime?.ownerTag });
+        target = await acquireContext({
+          session, browserPort, tx, ownerTag: runtime?.ownerTag, headed: runtime?.opts?.headed,
+        });
         assertAuthTask(task);
         return executeLoginAndVerify({ tx, target, task, credential, authPort, seal, passwordLogin });
       },
     });
     if (!retainContext) return undefined;
-    const page = await target.context.newPage();
-    assertAuthTask(task);
+    const retainedCtx = await buildRetainedReloginContext(target, attemptResult, task);
     retained = true;
-    return {
-      context: target.context,
-      page,
-      ...(target.ownedSession ? { close: () => target.ownedSession.close() } : {}),
-    };
+    return retainedCtx;
   } finally {
     task.signal.removeEventListener('abort', onAbort);
     if (!retained && target) {

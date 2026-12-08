@@ -1,7 +1,5 @@
-// 🚀 Promo 分组注册（design D-3）
-// 注：search/scene 推广已合并为「商品推广」（scenesType=9），对应命令已废弃删除。
 import { Option } from 'commander';
-import * as roi from '../promo/roi.js';
+import { lazyCommand } from '../lazy-command.js';
 import { integerArg } from '../option-parsers.js';
 
 export function register(program, wireAction) {
@@ -16,6 +14,6 @@ export function register(program, wireAction) {
       .option('--size <n>', '每页数量', integerArg(1), 50)
       .option('--include-inactive', '包含已删除/暂停计划'),
     'promo.roi',
-    roi.run
+    lazyCommand(async () => (await import('../promo/roi.js')).run)
   );
 }

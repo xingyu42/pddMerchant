@@ -11,7 +11,7 @@ Make narrow, well-tested changes on integration paths. Storage, credential and r
 
 - `src/commands/_runner.js` (facade) and `src/commands/runner/` (notably `src/commands/runner/single-lifecycle.js`) for command execution, auth validation, mall context, account batch mode, timeout/abort, and fixture branches.
 - `src/adapter/browser.js` for browser launch/context behavior.
-- `src/adapter/auth-state.js`, `src/adapter/merchant-auth-storage.js`, `src/infra/leases.js`, and `src/infra/paths.js` for auth-state storage, account leases, and revision CAS.
+- `src/adapter/auth-state.js`, `src/adapter/auth-port.js`, `src/adapter/merchant-auth-probe.js`, `src/adapter/auth-cookie-diff.js`, `src/adapter/merchant-auth-storage.js`, `src/services/merchant-session.js`, `src/services/merchant-session-runtime.js`, `src/infra/leases.js`, and `src/infra/paths.js` for auth preflight, dirty-check persistence, `MerchantSession`, account leases, and revision CAS.
 - `src/infra/account-store.js`, `src/infra/account-resolver.js`, `src/infra/consumer-account-resolver.js`, and `src/infra/master-key.js` for multi-account storage and encryption keys.
 - `src/adapter/mall-reader.js`, `src/adapter/mall-writer.js`, `src/adapter/mall-id.js`, and `src/adapter/mall-xhr-probe.js` for mall context.
 - `src/adapter/run-endpoint.js`, `src/adapter/endpoint-client.js`, `src/adapter/rate-limiter.js`, and `src/adapter/xhr-collector.js` for endpoint transport.

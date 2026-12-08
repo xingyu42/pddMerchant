@@ -7,11 +7,12 @@ import {
 import { isNetworkError } from '../helpers/error-matchers.js';
 
 describe('order response contracts', () => {
-  it('initializes the merchant runtime before page-api list/stats calls (diagnose uses fresh pages)', () => {
-    for (const spec of [ORDER_LIST, ORDER_STATS]) {
+  it('initializes the merchant runtime before page-api list/detail/stats calls (diagnose and fresh pages)', () => {
+    for (const spec of [ORDER_LIST, ORDER_DETAIL, ORDER_STATS]) {
       assert.equal(spec.strategy, 'page-api');
       assert.match(spec.nav?.url ?? '', /^https:\/\/mms\.pinduoduo\.com/);
     }
+    assert.equal(ORDER_DETAIL.nav?.url, 'https://mms.pinduoduo.com');
   });
 
   it('preserves real zero counts and a genuinely empty list', () => {

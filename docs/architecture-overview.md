@@ -34,8 +34,8 @@ bin/pdd.js                 CLI 入口：全局选项、信号/fatal 处理、wir
     ↓
 src/runtime/               双顶层组合根（composeCommandRuntime / composeDaemonRuntime）、白名单 env、Live/Fixture Bundle
     ↓
-src/commands/              registry/ 注册命令树；handler 均为 withCommand() 薄封装
-  ├── runner/              withCommand 内部：envelope-kernel、账号、超时、浏览器、鉴权、店铺、fixture-runtime
+src/commands/              registry/index.js 统一注册命令树；handler 均为 withCommand() 薄封装；含 run.js / run-plan.js
+  ├── runner/              withCommand 内部：envelope-kernel、账号、超时、MerchantSession 委托、批量、fixture-runtime
   └── option-parsers.js    commander 解析期校验
 src/daemon/                常驻控制台 HTTP 服务（由 `pdd daemon run` 进入）
     ↓
@@ -62,10 +62,10 @@ src/infra/                 envelope、output-sink、错误、日志、配置、S
 
 - Node ≥ 24 守卫；SIGINT/SIGTERM → 关闭浏览器并以 130/143 退出；未捕获异常输出 envelope。
 - 全局选项：`--json`、`--no-color`、`--timeout`、`--mall`、`--headed`、`--verbose`、`--account`、`--consumer-account`、`--all-accounts`。
-- `wireAction(cmd, name, runFn, { runtimeConfigPolicy })`：合并全局选项、加载运行配置并初始化日志（`prepareCommandRuntime`），再调用 handler。
+- `wireAction(cmd, name, runFn, { runtimeConfigPolicy })`：通过 `src/commands/registry/index.js`（`registerCommands` / `mergeCommandOptions`）统一注册全部命令并合并全局选项、加载运行配置与初始化日志（`prepareCommandRuntime`），再调用 handler。
 - commander 用法错误（未知选项、`invalidArgument` 等）在 `exitOverride` 中转为 `E_USAGE` envelope，退出码 2，不进入 runner。
 
-**命令域注册器** (`src/commands/registry/`，`register(program, wireAction)`)：
+**命令域注册器** (`src/commands/registry/`，`index.js` 聚合各域 `register(program, wireAction)`)：
 
 ```
 core.js      → login / doctor
@@ -79,6 +79,7 @@ promo.js     → promo roi
 diagnose.js  → diagnose shop / experience / customer-service / reviews / traffic
 account.js   → account remove / list / default
 daemon.js    → daemon start / stop / restart / status / run / link
+run.js       → run（单次 MerchantSession 并发/串行执行多条查询计划）
 ```
 
 新增命令只需改命令文件与对应 registrar。
@@ -91,8 +92,8 @@ daemon.js    → daemon start / stop / restart / status / run / link
 | 文件 | 职责 |
 | --- | --- |
 | `envelope-kernel.js` | 生命周期预设校验、动态命令名、协作超时预算与单次发射守门 |
-| `single-lifecycle.js` | 单账号执行：`resolveAccount` → `armDeadline` → 三选一（无浏览器 / `runtime.mode === 'fixture'` / live） |
-| `batch-executor.js` | `--all-accounts`（仅 `needsAuth`）逐账号执行、抖动间隔、SIGINT 中断、限流冷却归因 |
+| `single-lifecycle.js` | 单账号执行：`resolveAccount` → `armDeadline` → 无浏览器 / `spec.runSession`（`MerchantSession` 统一 Live 与 Fixture）/ `executeFixture` / live（认证命令委托 `MerchantSession`） |
+| `batch-executor.js` | `--all-accounts`（仅 `needsAuth`）逐账号执行、前置 `prepareOpts`、抖动间隔、SIGINT 中断、限流冷却归因（含 `pdd run` 子查询） |
 | `command-ctx.js` | `buildCommandCtx` 与行动/守护进程告警附加（`appendActionWarnings`） |
 | `fixture-runtime.js` | fixture 路径：消费注入端口或 `FixtureStore` / `fixtures/` 跑完整命令生命周期 |
 | `envelope-finalizer.js` | `finalizeSuccess` / `finalizeError` / `emitOnce`，依托 `OutputSink` 产出 envelope |
@@ -101,8 +102,8 @@ daemon.js    → daemon start / stop / restart / status / run / link
   - `env.js`（`parseRuntimeEnv`）：在组合根边界唯一解析并冻结白名单 `PDD_*` / `PDD_TEST_*` 环境变量，`live` 模式忽略 `PDD_TEST_*`。
   - `command-runtime.js`（`composeCommandRuntime`）：按 `mode`（`'live'` | `'fixture'`）动态加载 `bundles/live-bundle.js` 或 `bundles/fixture-bundle.js`，装配 `ports`、`OutputSink`、`clock`、`seal`、`endpointState`、`scrapeCooldown` 与 `scopeRuntime`/`closeAll`（live 不加载 fixture 模块，fixture 不加载 `patchright`）。
   - `daemon-runtime.js`（`composeDaemonRuntime`）：为守护进程与控制台组装同构 `ports`、`consoleApp`、`consoleExtraRoutes`、`routes` 与生命周期操作。
-- **live 路径**：`withMerchantAuthUpdate`（账号租约）→ `withBrowser` → `checkMerchantSession`（被拒时尝试密码重登）→ 打开商家首页 → 解析/切换店铺 → `createPageSession` + 共享 endpoint client → `run(ctx)` → 关闭页面 → 复核并持久化登录态 → `finalizeSuccess`。
-- **解析期校验** (`option-parsers.js`)：`integerArg(min, max)`、`goodsIdArg`、`goodsIdListArg`、`starsArg`、`withReportDays`、`Option.choices`；非法值在启动浏览器前以 `E_USAGE` 拒绝。
+- **live 认证路径与 `MerchantSession`（ADR 0009）**：单命令与 `pdd run`（`src/commands/run.js` + `src/commands/run-plan.js`）均委托 `MerchantSession`（`src/services/merchant-session.js` + `src/services/merchant-session-runtime.js`）：`withMerchantAuthUpdate` 账号租约（只读上限 60 s 随 `--timeout` 裁剪，写 15 s）→ 确定性前置快失败（0 次启动 Chromium 或直接以设备态单次启动重登）→ 并行 `browser.openSession` 与无浏览器前置预检 `AuthPort.checkMerchant({ scope: 'shop_read' })` → 由权威身份直构 `defaultMallCtx` 并按需延迟 `PDD_HOME` 导航（仅 `shops.list` 与跨店 `--mall`；同店 `--mall` 短路）→ 执行单查询（`session.run`）或有界并发/串行屏障计划（`session.runPlan`）→ `session.close` 基于 `hasAuthScopedCookieChange` 脏检按需 `verifyAndSeal` + CAS 写库 → `finalizeSuccess`。
+- **解析期校验** (`option-parsers.js` & `run-plan.js`)：`integerArg(min, max)`、`goodsIdArg`、`goodsIdListArg`、`starsArg`、`withReportDays`、`Option.choices`；`pdd run` 对每条子查询创建独立 Commander 树复用全部校验规则并在账号解析与浏览器启动前拦截非法计划（`E_USAGE`，exit 2，`xhr_count: 0`）。
 
 ### 3.3 服务层 (`src/services/`)
 
@@ -116,11 +117,11 @@ daemon.js    → daemon start / stop / restart / status / run / link
 | 经营报表 | `operating-report.js`（报表声明与 days 规则）、`report-windows.js`、`traffic.js`、`goods-traffic*.js`、`customer-service.js`、`reviews.js`、`experience.js` |
 | 成本与利润 | `goods-cost*.js`（本地 SQLite 成本）、`goods-profit.js`（唯一公开视图入口 `getGoodsProfitView`，私有计算/保险/推广子模块内部化，ADR 0004） |
 | 预估实收 | `goods-receipt.js`（价格管理页的平台估算值，口径见 GLOSSARY） |
-| 鉴权与会话 | `auth.js`（登录流程）、`auth-account-storage.js`（登录态保存）、`merchant-session.js`（命令与巡检的会话核验单一入口）、`relogin-policy.js`、`auto-relogin.js` |
+| 鉴权与会话 | `auth.js`（登录流程）、`auth-account-storage.js`（登录态保存）、`merchant-session.js` + `merchant-session-runtime.js`（`MerchantSession` 深模块 `open` / `run` / `runPlan` / `close` 及 `checkMerchantSession` / `probeMerchantSession`）、`relogin-policy.js`、`auto-relogin.js` |
 | 店铺、账号、配置与诊断 | `shops.js`、`account.js`（含预演/级联移除）、`config.js`（受管配置校验与读写）、`doctor.js`（`diagnoseEnvironment`，单次按需浏览器核验） |
 | 常驻控制台 | `daemon.js`、`daemon-runtime.js`、`patrol.js`、`console-*.js` |
 
-**领域视图** (`services/views/`)：白名单投影、分转元、比率百分数、中文枚举标签与 headline；view 自有词表放在各自文件，共享词表在 `labels.js`，投影辅助在 `_shared.js`。上游对象与 PII 不进入 `data`。
+**领域视图** (`services/views/`)：白名单投影、分转元、比率百分数、中文枚举标签与 headline（含 `views/run.js` 的 `pdd run` 多结果 v2 信封投影）；view 自有词表放在各自文件，共享词表在 `labels.js`，投影辅助在 `_shared.js`。上游对象与 PII 不进入 `data`。
 
 ### 3.4 适配器层 (`src/adapter/`)
 
@@ -164,8 +165,8 @@ export const ORDER_LIST = {
 
 #### 3.4.3 鉴权与店铺上下文
 
-- 商家鉴权：`auth-port.js`（`AuthPort`）、`merchant-auth.js`、`merchant-auth-probe.js`、`merchant-auth-storage.js`（租约 + revision CAS 持久化）、`password-login.js` / `password-credential.js`、`interactive-login.js`；消费者：`consumer-qr-login.js`、`consumer-identity.js`。
-- 店铺上下文：`mall-port.js`（`MallPort`）、`mall-reader.js` 探测链 mock → state → url → cookie → storage → xhr → dom；`mall-writer.js` 切换店铺。
+- 商家鉴权：`auth-port.js`（冻结 3 方法 `AuthPort`，支持 `checkMerchant({ scope: 'login' | 'shop_read' })` 无浏览器预检与 `verifyAndSeal`）、`merchant-auth.js`、`merchant-auth-probe.js`（多目标 RFC 6265 选择与并行店铺双接口探测）、`auth-cookie-diff.js`（认证作用域 Cookie 脏检）、`merchant-auth-storage.js`（可配置等待预算租约 + revision CAS 持久化）、`password-login.js` / `password-credential.js`、`interactive-login.js`；消费者：`consumer-qr-login.js`、`consumer-identity.js`。
+- 店铺上下文：`mall-port.js`（`MallPort`）、`mall-reader.js` 探测链 mock → state → url → cookie → storage → xhr → dom（普通认证命令省略 `--mall` 时由 `MerchantSession` 直接采用 `querySimpleCredential` 权威身份，跳过盲探）；`mall-writer.js` 切换店铺。
 - fixture 提供方（`src/adapter/fixtures/`）：由 `src/runtime/bundles/fixture-bundle.js` 按实例注入；`fixtures/core.js` 拥有按实例持有的 `FixtureStore` 缓存，`fixtures/endpoint.js` 按 `endpoints/<spec.name>[.<variant>|.page<N>].json` 查找原始响应，`fixtures/{auth,browser,daemon,goods-publish,mall}.js` 提供对应仿真端口。
 
 #### 3.4.4 商品发布子模块 (`adapter/goods-publish/`)
@@ -333,8 +334,8 @@ new PddCliError({ code: 'E_BUSINESS', message, hint, detail, exitCode: ExitCodes
 }
 ```
 
-- 只有 `meta.warnings` 可以增长；`meta.v` 固定为 2。成功时 `meta` 还带 `account`、`account_display_name`、`account_source`。
-- 成功时 `data` 遵循契约 v2：恒为对象并含中文事实 `headline`；列表为 `{ headline, items, total, ... }`；键名 snake_case，金额 `_yuan`、比率 0–100 的 `_pct`、时间 `_at`（Asia/Shanghai），枚举为中文标签，缺失为 `null`。详见 `.trellis/spec/infra/envelope-errors-output.md`。
+- 只有 `meta.warnings` 可以增长；`meta.v` 固定为 2。成功时 `meta` 还带 `account`、`account_display_name`、`account_source`。多结果信封（`--all-accounts` 与 `pdd run`）在部分失败（`E_PARTIAL` / exit 7）或全部失败（`E_BATCH_ALL_FAILED` / `E_RUN_ALL_FAILED`）时保留结构化 v2 `data` 与 `error`。
+- 成功时 `data` 遵循契约 v2：恒为对象并含中文事实 `headline`；列表为 `{ headline, items, total, ... }`，`pdd run` 为 `{ headline, results, summary, mall_id }`；键名 snake_case，金额 `_yuan`、比率 0–100 的 `_pct`、时间 `_at`（Asia/Shanghai），枚举为中文标签，缺失为 `null`。详见 `.trellis/spec/infra/envelope-errors-output.md`。
 
 ---
 
@@ -371,6 +372,7 @@ new PddCliError({ code: 'E_BUSINESS', message, hint, detail, exitCode: ExitCodes
 | [0006](adr/0006-after-sales-case-and-reason-reporting.md) | 售后单与退款原因查询口径 |
 | [0007](adr/0007-dual-composition-roots-and-local-substitutable-sqlite.md) | 双组合根与 SQLite 本地可替代接缝 |
 | [0008](adr/0008-closed-command-lifecycle-presets.md) | 三态封闭命令生命周期预设与统一执行内核 |
+| [0009](adr/0009-single-command-cold-start-slimming.md) | `MerchantSession` 深模块、单命令冷启瘦身与 `pdd run` 执行计划 |
 
 领域术语见根目录 `GLOSSARY.md`；分层与运行时契约见 `.trellis/spec/architecture/`。
 
@@ -384,5 +386,5 @@ new PddCliError({ code: 'E_BUSINESS', message, hint, detail, exitCode: ExitCodes
 
 ---
 
-**更新时间**: 2026-11-25
+**更新时间**: 2026-12-08
 **适用版本**: pdd-cli 0.6.0

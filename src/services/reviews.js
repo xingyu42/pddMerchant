@@ -1,14 +1,14 @@
 import { runEndpoint } from '../adapter/run-endpoint.js';
 import { REVIEWS_KEYWORD_AGG, REVIEWS_TYPE_AGG, REVIEWS_LIST, REVIEWS_PAGE_SIZE, REVIEWS_VIEW_LIMIT,
   REVIEWS_GOODS_SCORES, GOODS_SCORES_PAGE_SIZE, GOODS_SCORES_MAX_PAGES } from '../adapter/endpoints/reviews.js';
-import { throwIfAborted } from '../infra/abort.js';
+import { settleAll, throwIfAborted } from '../infra/abort.js';
 import { mallIdOf } from './views/_shared.js';
 import { toReviewsView, toGoodsReviewsView, REVIEWS_REPORT, GOODS_REVIEWS_REPORT,
   DEFAULT_GOODS_REVIEWS_FILTER } from './views/reviews.js';
-import { runReport } from './operating-report.js';
+import { createReport, runReport } from './operating-report.js';
 import { rollingSecondsWindow } from './report-windows.js';
 
-export { REVIEWS_REPORT, GOODS_REVIEWS_REPORT };
+export { REVIEWS_REPORT };
 
 const NEGATIVE_STARS = Object.freeze(['1', '2', '3']);
 const REVIEW_PAGING = Object.freeze({ pageSize: REVIEWS_PAGE_SIZE, maxPages: REVIEWS_VIEW_LIMIT / REVIEWS_PAGE_SIZE });
@@ -38,17 +38,21 @@ function collectReviews(ctx, params) {
 export async function getReviewsView(ctx, { days = REVIEWS_REPORT.days.default } = {}) {
   return runReport(ctx, REVIEWS_REPORT, { days, window: rollingSecondsWindow }, async (report) => {
     const params = { ...report.window, rangeType: REVIEWS_REPORT.days.choices[days] };
-    let lastError = null;
-    const unavailable = (error) => { lastError = error; return null; };
-    const keywords = await report.optional('keywords_unavailable', async () =>
-      runEndpoint(ctx.page, REVIEWS_KEYWORD_AGG, params, ctx), unavailable);
-    const types = await report.optional('types_unavailable', async () =>
-      runEndpoint(ctx.page, REVIEWS_TYPE_AGG, params, ctx), unavailable);
-    const reviews = await report.optional('reviews_unavailable', async () =>
-      collectReviews(ctx, { ...params, descScore: NEGATIVE_STARS }), unavailable);
-    if (keywords === null && types === null && reviews === null) throw lastError;
+    const errors = [null, null, null];
+    const hintBuckets = [[], [], []];
+    const branch = (slot) => createReport(ctx, REVIEWS_REPORT, { window: report.window, hints: hintBuckets[slot] });
+    const captureError = (slot) => (error) => { errors[slot] = error; return null; };
+    const [keywords, types, reviews] = await settleAll([
+      branch(0).optional('keywords_unavailable', async () =>
+        runEndpoint(ctx.page, REVIEWS_KEYWORD_AGG, params, ctx), captureError(0)),
+      branch(1).optional('types_unavailable', async () =>
+        runEndpoint(ctx.page, REVIEWS_TYPE_AGG, params, ctx), captureError(1)),
+      branch(2).optional('reviews_unavailable', async () =>
+        collectReviews(ctx, { ...params, descScore: NEGATIVE_STARS }), captureError(2)),
+    ]);
+    report.hints.push(...hintBuckets[0], ...hintBuckets[1], ...hintBuckets[2]);
+    if (keywords === null && types === null && reviews === null) throw errors[2] ?? errors[1] ?? errors[0];
     if (reviews?.truncated) report.hint('list_truncated');
-    // 商品评分固定为近 30 日，与 days 无关；它的成败不影响命令整体成败。
     const goodsScores = await report.optional('goods_scores_unavailable', async () =>
       collectPages(ctx, REVIEWS_GOODS_SCORES, GOODS_SCORE_PAGING));
     if (goodsScores?.truncated) report.hint('goods_scores_truncated');
@@ -63,7 +67,6 @@ function resolveGoodsReviewsFilter({ all = false, minLength = null }) {
   return all ? { mode: 'all', min_length: null } : DEFAULT_GOODS_REVIEWS_FILTER;
 }
 
-// stars 为已校验的星级字符串数组，缺省为全部星级；goodsId 为正整数字符串，缺省为全店。
 export async function getGoodsReviewsView(ctx, { days = GOODS_REVIEWS_REPORT.days.default, goodsId = null,
   stars = null, all = false, minLength = null } = {}) {
   const filter = resolveGoodsReviewsFilter({ all, minLength });

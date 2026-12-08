@@ -2,7 +2,7 @@
 
 ## 1. Scope / Trigger
 
-适用于修改 `src/adapter/auth-state.js`、`src/adapter/merchant-auth-storage.js`、`src/adapter/consumer-qr-login.js`、`src/adapter/mall-reader.js`、`src/adapter/mall-writer.js`、`src/adapter/mall-id.js`、`src/services/auth.js`、`src/services/auth-account-storage.js`、`src/commands/login.js`、账号解析与商家即时认证检查。存储层本身（库、主密钥、加密、租约、账号表）见 [sqlite-storage.md](../infra/sqlite-storage.md)。
+适用于修改 `src/adapter/auth-state.js`、`src/adapter/auth-port.js`、`src/adapter/merchant-auth-probe.js`、`src/adapter/auth-cookie-diff.js`、`src/adapter/merchant-auth-storage.js`、`src/adapter/consumer-qr-login.js`、`src/adapter/mall-reader.js`、`src/adapter/mall-writer.js`、`src/adapter/mall-id.js`、`src/services/auth.js`、`src/services/auth-account-storage.js`、`src/services/merchant-session.js`、`src/commands/login.js`、账号解析与商家即时认证检查。存储层本身（库、主密钥、加密、租约、账号表）见 [sqlite-storage.md](../infra/sqlite-storage.md)。
 
 ## 2. Signatures
 
@@ -31,10 +31,12 @@ PDD_TEST_CONSUMER_AUTH_INVALID=1
 
 `CONSUMER_LOGIN_URL` 固定为 `https://mobile.yangkeduo.com/login.html`，不对应 JSON 字段或环境变量。
 
-Mall context resolution order:
+Mall context resolution (ADR 0009):
 
 ```text
-mock -> state -> url -> cookie -> storage -> xhr -> dom
+authenticated without --mall (except shops.list): authoritative identity from querySimpleCredential (source: 'verified_shop_endpoint')
+authenticated with --mall === activeMallId:       short-circuit after requireMallId (0 navigation, 0 switch)
+shops.list / cross-shop --mall / unauthenticated: mall-reader 6-layer probe order: mock -> state -> url -> cookie -> storage -> xhr -> dom
 ```
 
 ## 3. Contracts
@@ -51,7 +53,7 @@ mock -> state -> url -> cookie -> storage -> xhr -> dom
 - Consumer QR、headed 与 fixture login MUST 共用 `src/adapter/consumer-qr-login.js` 的 `CONSUMER_LOGIN_URL`。`consumerLoginUrl` 不属于公开运行配置，`PDD_CONSUMER_LOGIN_URL` 不得重新加入 env 映射；登录页改版应连同选择器和流程一起修改、测试。
 - `--mall <id>` MUST resolve/switch mall context before domain endpoint execution。
 - Default mall id parsing is strict `1-15` digits; `PDD_MALL_ID_STRICT_PARSE=0` MAY allow up to 64 chars。
-- Mall context readers MUST preserve the 6-layer probe order unless an ADR in `docs/adr/` changes it。
+- Mall context readers (`src/adapter/mall-reader.js`) MUST preserve the 6-layer probe order for `shops.list`, cross-shop `--mall` switching, and unauthenticated flows; per ADR 0009, ordinary authenticated commands omitting `--mall` (other than `shops.list`) construct `mallCtx` directly from authoritative `querySimpleCredential` identity (`source: 'verified_shop_endpoint'`), and explicit `--mall` matching `activeMallId` short-circuits after `requireMallId` without navigating or switching.
 
 ## 4. Validation & Error Matrix
 
@@ -141,11 +143,15 @@ data/pdd.db  auth_states (account_id, revision, state_sealed, bound_mall_id, usa
 
 ```js
 verifyMerchantContext(context, { expectedMallId, deadlineAt, signal });
+authPort.checkMerchant(state, { scope: 'login' | 'shop_read', expectedMallId, force, signal, deadlineAt }); // 3-method AuthPort surface
 collectCheckCookies(frozenContext); // -> frozen Cookies selected for the checkLogin URL
-selectCheckCookiesFromState(state, { now }); // -> frozen Cookies for the checkLogin URL from saved storageState (patrol only)
+selectCookiesForUrl(state, url, { now }); // -> frozen RFC 6265 Cookies for any fixed URL in MERCHANT_AUTH_URLS
+selectCheckCookiesFromState(state, { now }); // -> selectCookiesForUrl(state, MERCHANT_CHECK_URL, { now })
 verifyStoredMerchant(context, savedState, task);
-probeMerchantShop(frozenContext, checkCookies, { deadlineAt, signal });
-withMerchantAuthUpdate(accountId, callback, { recoveryMallId, deadlineAt, signal });
+probeMerchantShop(frozenContext, checkCookies, { deadlineAt, signal });             // parallel identity + shop_read (browser snapshot)
+probeMerchantShopFromState(state, checkCookies, { deadlineAt, signal, now });       // parallel identity + shop_read (preflight)
+hasAuthScopedCookieChange(baselineState, currentState, { now });                    // src/adapter/auth-cookie-diff.js
+withMerchantAuthUpdate(accountId, callback, { timeoutMs, recoveryMallId, deadlineAt, signal });
 // callback(tx): tx = { accountId, token, revision, state, metadata, corrupt, recoveryMallId, ...task }
 // tx.recoveryMallId is always the account identity, so every commit re-checks the shop identity;
 // passing options.recoveryMallId only adds an early mismatch check and enables allowCorrupt loading.
@@ -158,16 +164,19 @@ provisionConsumerAuth(state, { uid, nickname }) -> { account, accountId };
 ### 3. Contracts
 
 - Login, ordinary single/batch commands and doctor MUST NOT launch a background process or report background status. The explicit `pdd daemon` group (ADR 0003) is started only by the user/agent; ordinary commands at most append `daemon_not_running` when the account has open pending actions.
-- Writers MUST acquire the account lease (`scope='account'`, `key=accountId`) before loading browser state or saving credentials. `withMerchantAuthUpdate` acquires it, checks the account is a merchant whose identity equals `recoveryMallId` (if given), loads the state once, runs `await callback(tx)` outside any SQLite transaction, and releases the lease in `finally`.
-- Merchant auth MUST independently GET `/janus/api/checkLogin` with one browser-selected frozen Cookie header, TLS enabled, no redirects/CookieJar, 15s per request and 1 MiB response cap; only temporary transport failures MAY retry once after 500ms within the total deadline.
-- checkLogin Cookies MUST come from the browser-selected frozen snapshot for the checkLogin URL and pass buildCheckHeader rules. Missing/empty exact-name PASS_ID is rejected/auth_missing with 0 requests.
-- Patrol-only exception: the daemon patrol liveness probe MAY select checkLogin Cookies without a browser via `selectCheckCookiesFromState`, which replays RFC 6265 matching for the fixed `MERCHANT_CHECK_URL` (leading-dot/suffix domain match, missing domain never matches, path-match with `/` boundary, drop `expires > 0` past now, keep session cookies, same name keeps the longer path) and returns a frozen detached list. It throws no business error; `buildCheckHeader` still rejects missing PASS_ID or invalid values with E_AUTH_CANDIDATE_INVALID. A request-library `verified` is a heartbeat only and never authorizes a commit; login, ordinary commands and doctor keep browser selection.
-- Before any shop request, identity and shop-read targets MUST select their own Cookies from the SAME frozen snapshot, pass buildCheckHeader rules and carry the same raw PASS_ID value as the checkLogin Cookies; a mismatch returns E_AUTH_CANDIDATE_INVALID / cross_target_pass_id_mismatch without sending any shop request. Each endpoint receives only its own selected materials.
-- Login, authenticated commands and doctor verify on demand, at most once per invocation. Only explicit login/init may open authorization; normal operations prompt pdd login.
+- Writers MUST acquire the account lease (`scope='account'`, `key=accountId`) before loading browser state or saving credentials. `withMerchantAuthUpdate` acquires it (honoring explicit positive finite `options.timeoutMs` clamped by `budgetMs`, keeping `timeoutMs === 0` try-once for patrol and default `15000 ms` for direct callers and write sessions, while `MerchantSession` passes `READONLY_LEASE_TIMEOUT_MS = 60000` for read-only sessions and `WRITE_LEASE_TIMEOUT_MS = 15000` for write sessions), checks the account is a merchant whose identity equals `recoveryMallId` (if given), loads the state once, runs `await callback(tx)` outside any SQLite transaction, and releases the lease in `finally`.
+- `AuthPort` keeps its frozen 3-method surface (`['checkConsumerOnline', 'checkMerchant', 'verifyAndSeal']`) across Live, Fixture, and In-Memory implementations. Merchant auth MUST independently GET `/janus/api/checkLogin` with a scoped Cookie header, TLS enabled, no redirects/CookieJar, 15s per request and 1 MiB response cap; only temporary transport failures MAY retry once after 500ms within the total deadline.
+- Persistence-authorizing verification (`verifyAndSeal` — used by `login`, `doctor`, auto-relogin commit, and post-session dirty-check persistence) MUST select checkLogin and shop Cookies from a browser-selected frozen snapshot (`createSnapshotContext`) and pass `buildCheckHeader` rules. Missing/empty exact-name `PASS_ID` is `rejected / auth_missing` with 0 requests.
+- Browser-free RFC 6265 cookie selection via `selectCookiesForUrl(state, url, { now })` / `selectCheckCookiesFromState(state, { now })` (suffix domain match, missing domain never matches, path-match with `/` boundary, drop expired persistent cookies where `expires >= 0 && expires * 1000 <= now`, keep session cookies where `expires < 0` or omitted, same name keeps the longer path) powers two non-committing `AuthPort.checkMerchant(state, options)` scopes:
+  - `scope: 'login'` (default, daemon patrol liveness): probes `MERCHANT_CHECK_URL` only; `buildCheckHeader` rejects missing `PASS_ID` or invalid values with `E_AUTH_CANDIDATE_INVALID`; never seals or authorizes a commit.
+  - `scope: 'shop_read'` (**Preflight Merchant Auth Check**, ADR 0009, used by `MerchantSession.open()` overlapped with Chromium launch): short-circuits `known_rejected` (unless `force`) and `bound_mall_id` vs `expectedMallId` mismatch; Live selects per-URL cookies across all three fixed `MERCHANT_AUTH_URLS`, returns `{ verdict: 'rejected', reason: 'auth_missing', authoritative: true }` with 0 network requests when `PASS_ID` is missing, checks cross-target `PASS_ID` equality before sending shop requests, runs `checkLogin` then **parallel** `querySimpleCredential` + `queryMallAuditInfo` (`shop_identity` failure takes precedence over `shop_read`), returns authoritative `identity: { mallId, displayName }`, and **never** seals a `candidate`. Fixture and In-Memory `AuthPort` implement the same `scope: 'shop_read'` contract (returning `identity`, checking `expectedMallId`, never sealing a `candidate`).
+- Before any shop request, identity and shop-read targets MUST select their own Cookies from the SAME snapshot/state, pass `buildCheckHeader` rules and carry the same raw `PASS_ID` value as the checkLogin Cookies; a mismatch throws `E_AUTH_CANDIDATE_INVALID / cross_target_pass_id_mismatch` with 0 shop requests. Each endpoint receives only its own selected materials, and `probeMerchantShop` / `probeMerchantShopFromState` dispatch `querySimpleCredential` and `queryMallAuditInfo` in parallel via shared `probeMerchantShopCookies`.
+- Login, authenticated commands and doctor verify on demand. Ordinary authenticated commands run a single browser-free preflight overlapped with Chromium launch and re-verify via `verifyAndSeal` on close only when **Auth-Scoped Cookie Change** is detected; `doctor` keeps its single real-browser `verifyAndSeal` boundary (zero lease, zero writeback, zero relogin). Only explicit `login` may open interactive authorization; normal operations prompt `pdd login`.
 - Only HTTP 200 + JSON object + boolean success=true + boolean result.login is conclusive: true is verified, false is rejected. All other login responses are indeterminate, including success=false. Page navigation and legacy POST observers MUST NOT prove login or authorize persistence.
-- Before persistence, the same frozen snapshot MUST prove stable merchant identity and read-only GET `/earth/api/mallInfo/queryMallAuditInfo` success=true + result.auditInfoVOList array. First bind is automatic; the existing account identity and `bound_mall_id` MUST match. Store reads do not prove orders/goods/promo permissions. Known rejected materials MUST NOT be repeatedly sent as valid business credentials.
+- Before persistence, the same browser-selected frozen snapshot MUST prove stable merchant identity and read-only GET `/earth/api/mallInfo/queryMallAuditInfo` success=true + result.auditInfoVOList array. First bind is automatic; the existing account identity and `bound_mall_id` MUST match. Store reads do not prove orders/goods/promo permissions. Known rejected materials MUST NOT be repeatedly sent as valid business credentials.
 - Observer response/navigation/abort listeners and timers MUST be cleaned on success、expiry、timeout、abort、navigation failure and disposal.
-- All merchant writers MUST use branded verified frozen candidates through the shared account transaction; never re-read an active context after validating and save unchecked state. Commit runs in one short `BEGIN IMMEDIATE` transaction that checks task cancellation/deadline, `assertLeaseOwner` and `revision = tx.revision`; cookies/origins and merchant metadata columns commit together. On success `tx.revision`/`tx.state` advance, so one callback MAY commit more than once. Live owners MUST NOT lose leases merely because a task is old; the slug remains stable. Existing successful commands re-verify their final snapshot; cross-shop results MUST NOT overwrite the bound account.
+- All merchant writers MUST use branded verified frozen candidates (`verifyAndSeal`) through the shared account transaction; never re-read an active context after validating and save unchecked state. Commit runs in one short `BEGIN IMMEDIATE` transaction that checks task cancellation/deadline, `assertLeaseOwner` and `revision = tx.revision`; cookies/origins and merchant metadata columns commit together. On success `tx.revision`/`tx.state` advance (including after password relogin), so one callback MAY commit more than once. Live owners MUST NOT lose leases merely because a task is old; the slug remains stable.
+- Post-session dirty-check persistence (`hasAuthScopedCookieChange(baselineState, currentState, { now })` in `src/adapter/auth-cookie-diff.js`, ADR 0009): on `MerchantSession.close({ persist: true })`, cross-shop sessions (`crossShopSwitched` or `activeMallId !== verifiedMallId`) skip writeback and append `auth_state_identity_mismatch`. Otherwise compare valid cookies matching any of the 3 `MERCHANT_AUTH_URLS` at the same `now` between committed baseline `tx.state` and `context.storageState()`, keyed by `(domain.toLowerCase(), path ?? '/', name)` preserving leading dots. Mark dirty on: unbound baseline (`!boundMerchantMallId(baselineState)`, preserving legacy automatic first-bind), duplicate key on either side, cookie add/remove, `value` or `(partitionKey ?? null)` change, session↔persistent toggle, or both persistent with `Math.abs(a.expires - b.expires) >= 3600` (1 hour debounce). When clean, skip `createSnapshotContext`, 3 HTTPS probes, and SQLite writes; when dirty, run fail-closed browser-selected frozen snapshot `verifyAndSeal` + CAS commit.
 - Revision conflicts/persistence failures MUST preserve successful business envelopes with stable warnings (`auth_state_persist_conflict` / `auth_state_persist_failed`); failed business operations and fixture commands MUST NOT persist credentials. needsAuth:false commands, including doctor, MUST NOT persist.
 - needsAuth:false runner bootstrap MUST start without loading merchant credentials.
 - `verifyStoredMerchant` returns `failed / identity_mismatch` without any request when `expectedMallId` differs from the stored `bound_mall_id`.
@@ -189,7 +198,11 @@ provisionConsumerAuth(state, { uid, nickname }) -> { account, accountId };
 | page enters/leaves login or PASS_ID merely appears | acquisition signal only; independent verification still required |
 | checkLogin target has no non-empty exact-name PASS_ID | rejected / auth_missing; 0 requests |
 | checkLogin has non-empty PASS_ID but any target fails Cookie format/uniqueness/partition rules | E_AUTH_CANDIDATE_INVALID with fixed reason only; 0 requests |
-| identity/shop-read target PASS_ID differs from checkLogin | E_AUTH_CANDIDATE_INVALID / cross_target_pass_id_mismatch; no shop request |
+| identity/shop-read target PASS_ID differs from checkLogin | E_AUTH_CANDIDATE_INVALID / cross_target_pass_id_mismatch; 0 shop requests |
+| preflight `checkMerchant({ scope: 'shop_read' })` verified | returns authoritative `{ mallId, displayName }`, never seals a `candidate`; overlapped with Chromium launch |
+| post-session `hasAuthScopedCookieChange` is false (and bound) | skip `createSnapshotContext`, 3 HTTPS probes, and SQLite writeback; revision unchanged |
+| post-session `hasAuthScopedCookieChange` is true (or unbound baseline) | fail-closed browser-selected frozen snapshot `verifyAndSeal` + CAS commit |
+| cross-shop `--mall` switch during session | skip post-session writeback and append `auth_state_identity_mismatch` warning |
 | account removed while its login is in flight | final commit `E_AUTH_STATE_CONFLICT`; account is not recreated |
 | registered account state decrypts but lacks storage arrays | empty-context reauthorization; verified matching candidate may replace original revision |
 | registered account state cannot be decrypted | `E_SECRET_DECRYPT_FAILED`; login cannot replace it in place |
@@ -206,8 +219,8 @@ provisionConsumerAuth(state, { uid, nickname }) -> { account, accountId };
 ### 6. Tests Required
 
 - Assert one-line JSON stdout, no background launch from ordinary commands/doctor, and unchanged credentials on failed validation.
-- Auth-check tests MUST mock HTTPS transport and assert exact fixed GET targets, explicit scoped Cookie/TLS, strict success/login booleans, identity/read-only verification, size/deadline/cancel/redirect handling and fail-closed candidate commits. See `test/adapter/auth-probe.test.js`, `auth-snapshot-context.test.js`, `merchant-auth-storage.test.js` and merchant auth e2e.
-- auth-probe tests cover scoped selection (including `selectCheckCookiesFromState` domain/path/expiry/dedupe/non-array cases), invalid/mismatched materials and secret-free errors. merchant-auth-storage tests assert zero shop transport on mismatched candidates and branded-only atomic commits.
+- Auth-check tests MUST mock HTTPS transport and assert exact fixed GET targets, explicit scoped Cookie/TLS, strict success/login booleans, parallel identity/read-only verification, size/deadline/cancel/redirect handling and fail-closed candidate commits. See `test/adapter/auth-probe.test.js`, `test/adapter/auth-cookie-diff.test.js`, `test/adapter/auth-port.contract.test.js`, `test/adapter/auth-snapshot-context.test.js`, `test/adapter/merchant-auth-storage.test.js`, `test/services/merchant-session-lifecycle.test.js`, and merchant auth e2e.
+- `auth-probe` and `auth-cookie-diff` tests cover multi-URL RFC 6265 selection (`selectCookiesForUrl` / `selectCheckCookiesFromState`, including `expires === 0` expiry and empty-path guard), parallel `probeMerchantShop` / `probeMerchantShopFromState`, invalid/mismatched materials, secret-free errors, and dirty-check boundaries (unbound baseline, duplicate key, `value`/`partitionKey`, session↔persistent toggle, `< 3600s` vs `>= 3600s` expiry debounce). `merchant-auth-storage` tests assert explicit non-zero `timeoutMs` clamped by `budgetMs`, zero shop transport on mismatched candidates, and branded-only atomic commits.
 - Lease/CAS changes: run `test/infra/leases.test.js`, merchant-auth-storage and merchant-account-storage tests, plus the two-process conflict case in `test/e2e/sqlite-auth-storage.e2e.test.js`.
 - Keep login recovery coverage in `test/services/merchant-account-storage.test.js` and `test/adapter/merchant-auth-storage.test.js`: assert empty-context authorization before shape recovery, no resurrection of a concurrently removed account, preserved bindings/revisions on failure, strict ordinary reads, and multiple commits in one callback. Extend these existing contracts instead of adding a new regression file for each fix.
 
@@ -294,13 +307,14 @@ getReloginSummary(accountId) -> { has_password, status, reason, last_attempt_at 
 getAccountActionWarnings(accountId, slug) -> [{ code: 'account_action_required', account, reason }];
 
 // services/auto-relogin.js
-recover({ tx, runtime, authResult, session, authPort, browserPort, seal, commit, clock, passwordLogin, retainContext = true }) -> { context, page } | undefined;
+recover({ tx, runtime, authResult, session, authPort, browserPort, seal, commit, clock, passwordLogin, retainContext = true })
+  -> { context, page, identity, createSnapshotContext, session?, close? } | undefined;
 ```
 
 ### 3. Contracts
 
 - ③ has no CLI entry that accepts a password. Credentials reach the DB only through `setAccountPassword` (④ console) or test helpers.
-- Implicit relogin runs only for `needsAuth` commands after the shared session check returns `rejected` (including `known_rejected`); opt-in patrol reuses that recovery flow. `indeterminate` never triggers relogin. doctor, `account list` and other `needsAuth:false` commands never relogin and never append action warnings.
+- Implicit relogin runs only for `needsAuth` commands after the shared session check or preflight returns `rejected` (including `known_rejected` and Live scoped `auth_missing`); opt-in patrol reuses that recovery flow. In `MerchantSession.open()`, when `tx.state` is already `known_rejected` or Live scoped `auth_missing`, `decideRelogin(..., { decrypt: false })` runs before Chromium launch: `fail` exits immediately with 0 browser launches and exact error/detail, while `attempt` calls `recover({ session: null, retainContext: true })` to launch Chromium once directly with device state and return `{ context, page, identity, createSnapshotContext, session }`. `indeterminate` never triggers relogin. `doctor`, `account list` and other `needsAuth:false` commands never relogin and never append action warnings.
 - Decision order is fixed:
   1. no credential → the original `E_AUTH_EXPIRED` (prompt `pdd login`);
   2. `blocked` → `E_AUTH_RELOGIN_BLOCKED`;
@@ -330,7 +344,7 @@ recover({ tx, runtime, authResult, session, authPort, browserPort, seal, commit,
 - The live relogin context is device-continuous: `tx.state` cookies/origins with every `PASS_ID` cookie removed. Only a corrupt or shape-invalid state falls back to an empty context.
 - On `success` the login page closes and `verifyMerchantContext(newContext, { expectedMallId: tx.recoveryMallId })` must return `verified`; then the attempt handle atomically commits `commitMerchantCandidate` + outcome `success`, followed by `renewLease`. Non-verified → `verify_failed` / `E_AUTH_RELOGIN_FAILED`; identity mismatch surfaces as `E_ACCOUNT_IDENTITY_MISMATCH`. The runner swaps to the returned `{ context, page }` and closes the old context; failure paths close the new context.
 - Budget: relogin has its own `TIMEOUTS.LOGIN_PASSWORD` (90s) budget. The adapter uses a deadline shortened by `TIMEOUTS.LOGIN_PASSWORD_RESERVE` (20s), giving it `LOGIN_PASSWORD - LOGIN_PASSWORD_RESERVE` (70s); the reserve covers outcome recording and `verifyMerchantContext`, which keep the full task deadline. Both tasks share the same signal. The command deadline is paused with `armDeadline().pause()` and resumed in `finally`; SIGINT still aborts through the combined signal.
-- Lease wait: a waiter extends past its normal 15s wait only while the holder's `last_attempt_at` is within `LOGIN_PASSWORD`, up to `last_attempt_at + LOGIN_PASSWORD + 15s`, still bounded by its own `deadlineAt` and signal. After acquiring, it reads the new revision, verifies it and does not log in again.
+- Lease wait: `withMerchantAuthUpdate` honors explicit positive finite `options.timeoutMs` clamped by `budgetMs` (`timeoutMs === 0` try-once for patrol; default `15000 ms` for direct callers and write commands; `MerchantSession` passes `READONLY_LEASE_TIMEOUT_MS = 60000` for read-only sessions and `WRITE_LEASE_TIMEOUT_MS = 15000` for write sessions, always bounded by caller `deadlineAt` and `signal`). When the lease holder's `last_attempt_at` is within `LOGIN_PASSWORD`, a waiter additionally extends up to `last_attempt_at + LOGIN_PASSWORD + 15s`, still bounded by its own `deadlineAt` and `signal`. After acquiring, it reads the new revision, verifies it and does not log in again.
 - Adapter: outcomes come only from the `/janus/api/auth` response `error_code` (`AUTH_RESPONSE_OUTCOMES`) and the scoped `PASS_ID` cookie; no DOM selector or page-text detection. Live login therefore yields only `sms` / `unknown` challenges; `slider` / `click` / `risk_confirm` stay valid for fixtures and stored state. No click, drag or "send code" after the single submit click. An unmapped code keeps polling; a state still unclassified at the deadline is `challenge: 'unknown'` (go to a human, never retry blindly). Raw Playwright errors map to fixed reasons; `err.message` never reaches logs or envelopes.
 - Action warnings: for needsAuth commands, on both success and error paths (live and fixture), every open action of the account actually used becomes `{ code: 'account_action_required', account: slug, reason }`, including actions written by the same run. Batch mode aggregates per-account warnings and relogs accounts one by one.
 - Error detail passes through the `reloginDetail()` whitelist: `account`, `reason`, `challenge`, `relogin`, `next_attempt_at`. Login name, password, URL and page text never appear.
@@ -360,7 +374,7 @@ recover({ tx, runtime, authResult, session, authPort, browserPort, seal, commit,
 - Good: write `last_attempt_at` before launching the browser.
 - Base: no stored credential → behavior identical to before ③.
 - Bad: retry after a challenge, click "send code", or drag a slider.
-- Bad: widen every lease wait to 120s; other commands must still fail fast behind a long-running lease holder.
+- Bad: unconditionally widen every lease wait (including writes) to 120s ignoring `--timeout` / `deadlineAt`; write commands stay at 15s and read-only waits stay capped at 60s and bounded by remaining command budget.
 - Bad: copy a Playwright `err.message` into detail or logs (it may echo filled values).
 
 ### 6. Tests Required

@@ -153,6 +153,9 @@ export function normalizeCommandSpec(rawSpec) {
     lifecycle,
     ...presetFields,
     defaultTimeoutMs: rawSpec.defaultTimeoutMs,
+    ...(typeof rawSpec.prepareOpts === 'function' ? { prepareOpts: rawSpec.prepareOpts } : {}),
+    ...(typeof rawSpec.isReadOnly === 'function' ? { isReadOnly: rawSpec.isReadOnly } : {}),
+    ...(typeof rawSpec.runSession === 'function' ? { runSession: rawSpec.runSession } : {}),
     run: rawSpec.run,
     render: rawSpec.render,
   });

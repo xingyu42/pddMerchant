@@ -5,10 +5,8 @@ function present(...values) {
   return values.find((value) => value != null && !(typeof value === 'string' && value.trim() === ''));
 }
 
-// 金额对象 unit → 换算为元的除数，与 promo.js MoneyVO 一致；PERCENT 另按 unitCode 换算
 const MONEY_UNIT_DIVISOR = { '': 1, YUAN: 1, FEN: 100 };
 
-// 未知单位返回 undefined，由 normalize 记录后按 null 传播
 function yuanDivisor(value) {
   if (value == null || typeof value !== 'object') return 1000;
   const unit = typeof value.unit === 'string' ? value.unit.trim().toUpperCase() : '';
@@ -41,7 +39,6 @@ export const GOODS_PROMOTION_LIST = {
   nav: { url: 'https://yingxiao.pinduoduo.com/goods/promotion/list', readyEl: '[class*="promotion"], [class*="Promotion"]' },
   apiUrl: '/mms-gateway/venus/api/goods/promotion/v3/list',
   urlPattern: /mms-gateway\/venus\/api\/goods\/promotion\/v3\/list/,
-  trigger: async () => {},
   buildPayload: ({ beginDate, endDate, page = 1, goodsIds, scenesMode }) => ({
     beginDate, endDate, blockType: 3, clientType: 1, pageNumber: page, pageSize: 50,
     filter: { searchKeyV2: goodsIds.join(',') }, sortBy: 9999, orderBy: 9999, scenesMode, withTagsInfo: true,

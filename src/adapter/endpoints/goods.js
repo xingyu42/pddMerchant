@@ -1,4 +1,5 @@
 import { evaluateInMainWorld } from '../browser.js';
+import { PDD_HOME } from '../auth-state.js';
 import { responseShapeError } from '../../infra/errors.js';
 import { isSuccessfulResponse, mapWriteBusinessError, WRITE_SUCCESS_RULE } from '../response-interpreter.js';
 
@@ -7,7 +8,6 @@ function isCount(value) {
     && Number.isFinite(Number(value)) && Number(value) >= 0;
 }
 
-// 规格白名单投影：只保留五个字段；sku_list 缺失或非数组 → null（规格数据不可用，区别于零个规格）
 function normalizeSkuList(list) {
   if (!Array.isArray(list)) return null;
   return list.map((sku) => ({
@@ -22,15 +22,9 @@ function normalizeSkuList(list) {
 export const GOODS_LIST = {
   name: 'goods.list',
   fixtureListKey: 'result.goods_list',
-  urlPattern: /vodka\/v2\/mms\/query\/display\/mall\/goodsList/,
+  strategy: 'page-api',
+  nav: { url: PDD_HOME },
   apiUrl: '/vodka/v2/mms/query/display/mall/goodsList',
-  nav: {
-    url: 'https://mms.pinduoduo.com/goods/goods_list/v2',
-    readyEl: 'table, [class*="goods"], [class*="list"]',
-  },
-  trigger: async () => {
-    // 页面自动加载，collector 在导航前已挂载
-  },
   buildPayload: (params = {}) => ({
     pre_sale_type: 4,
     page: params.page ?? 1,
@@ -74,8 +68,6 @@ export const GOODS_LIST = {
   },
   successRule: { mode: 'flag' },
 };
-
-// --- Write endpoints (recon 2026-05-07, goods_id=673182058048) ---
 
 export const GOODS_UPDATE_STATUS = {
   name: 'goods.update.status',
@@ -215,15 +207,9 @@ export const GOODS_UPDATE_TITLE = {
 
 export const GOODS_AD_STRATEGY = {
   name: 'goods.adStrategy',
-  urlPattern: /mms-gateway\/mms\/home\/goods\/queryMmsGoodsListAdStrategy/,
+  strategy: 'page-api',
+  nav: { url: PDD_HOME },
   apiUrl: '/mms-gateway/mms/home/goods/queryMmsGoodsListAdStrategy',
-  nav: {
-    url: 'https://mms.pinduoduo.com/goods/goods_list/v2',
-    readyEl: 'table, [class*="goods"], [class*="list"]',
-  },
-  trigger: async () => {
-    // 与 GOODS_LIST 并行自动加载
-  },
   buildPayload: (params = {}) => ({
     clientType: 1,
     goodsIds: params.goodsIds ?? [],

@@ -24,6 +24,37 @@ export function boundMerchantMallId(state) {
   return metadata.mall_id == null ? null : String(metadata.mall_id);
 }
 
+/** Validate merchant authentication check scope ('login' | 'shop_read'). */
+export function resolveMerchantCheckScope(scope = 'login') {
+  if (scope !== 'login' && scope !== 'shop_read') {
+    throw new PddCliError({
+      code: 'E_CONFIG_INVALID',
+      message: `不支持的商家认证检查范围：${scope}`,
+      exitCode: ExitCodes.GENERAL,
+    });
+  }
+  return scope;
+}
+
+/** Run shared local prechecks (abort, deadline, known_rejected, bound_mall_id) for AuthPort.checkMerchant. */
+export function precheckMerchantCheck(state, options, scope, { now, nowIso, authoritative }) {
+  if (options.signal?.aborted) {
+    return { shortCircuit: { verdict: 'indeterminate', reason: 'cancelled', http_status: null, checked_at: nowIso(), authoritative }, boundMallId: null };
+  }
+  if (options.deadlineAt != null && now() >= options.deadlineAt) {
+    return { shortCircuit: { verdict: 'indeterminate', reason: 'deadline', http_status: null, checked_at: nowIso(), authoritative }, boundMallId: null };
+  }
+  if (!options.force && state?.merchant_auth?.last_check?.verdict === 'rejected') {
+    return { shortCircuit: { verdict: 'rejected', reason: 'known_rejected', http_status: null, checked_at: nowIso(), authoritative }, boundMallId: null };
+  }
+  if (scope !== 'shop_read') return { shortCircuit: null, boundMallId: null };
+  const boundMallId = boundMerchantMallId(state);
+  if (boundMallId && options.expectedMallId != null && String(options.expectedMallId) !== boundMallId) {
+    return { shortCircuit: { verdict: 'failed', reason: 'identity_mismatch', http_status: null, checked_at: nowIso(), authoritative }, boundMallId };
+  }
+  return { shortCircuit: null, boundMallId };
+}
+
 /** Throw the canonical merchant authentication error when a verification result is not verified. */
 export function assertMerchantVerified(result, { detail } = {}) {
   if (result?.verdict === 'verified') return;

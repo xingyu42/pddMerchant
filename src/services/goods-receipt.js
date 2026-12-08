@@ -1,24 +1,10 @@
-// 预估实收服务：调用价格管理列表、按口径选取单件 / 多件场景并收集警告；投影与换算在视图层。
 import { runEndpoint } from '../adapter/run-endpoint.js';
 import { GOODS_PRICE_EXPAND, GOODS_PRICE_LIST, GOODS_PRICE_MAX_PAGE_SIZE } from '../adapter/endpoints/goods-price.js';
 import { usageError } from './goods.js';
-import { toGoodsReceiptView } from './views/goods-receipt.js';
+import {
+  DEFAULT_RECEIPT_CALIBER, RECEIPT_CALIBERS, describeReceiptCalibers, toGoodsReceiptView,
+} from './views/goods-receipt.js';
 
-export { GOODS_PRICE_MAX_PAGE_SIZE };
-
-// 口径 → 场景值：每种口径只采用自己的单件 / 多件场景，其余场景忽略并告警。
-export const RECEIPT_CALIBERS = Object.freeze({
-  regular: Object.freeze({ label: '商家出资常规优惠', single: 7, multi: 8 }),
-  all: Object.freeze({ label: '商家出资所有优惠', single: 10, multi: 11 }),
-});
-export const DEFAULT_RECEIPT_CALIBER = 'regular';
-
-// 口径可选值说明：注册器帮助文案与未知口径提示共用。
-export function describeReceiptCalibers() {
-  return Object.entries(RECEIPT_CALIBERS).map(([name, { label }]) => `${name}（${label}）`).join(' | ');
-}
-
-// 选项取值由 commander 在解析阶段校验；此处只把口径名解析为场景表，防御直接调用 service 的未知口径。
 function resolveCaliber(name) {
   if (!Object.hasOwn(RECEIPT_CALIBERS, name)) throw usageError(`未知口径：${name}`, `可选：${describeReceiptCalibers()}`);
   return RECEIPT_CALIBERS[name];
@@ -48,7 +34,6 @@ function warnIncomplete(item, skus, warnings) {
     message: `补全后 SKU 数 ${skus.length} 少于平台报告的 ${expected} 个` });
 }
 
-// 列表每个商品只带回前几个 SKU；remain_sku_num > 0 的商品按顺序补全，补全结果按 sku_id 去重后追加，数量不足时告警。
 async function expandSkus(ctx, item, caliber, warnings) {
   if (item.remain_sku_num === 0) return item.sku_promo_list;
   const exposedSkuIds = item.sku_promo_list.map((sku) => sku.sku_id);

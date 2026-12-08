@@ -5,7 +5,6 @@ import {
   DELIVERY_CALIBER, DELIVERY_SOURCE_LABEL, diffDays, isAfterSalesCaseShipped, parseShanghaiDateTimeToSeconds, traceStatusLabel,
 } from './logistics.js';
 
-// 售后工作台的售后单状态独立于订单状态；重叠码取细分状态。
 const AFTER_SALES_TYPE_LABEL = Object.freeze({
   1: '退款', 2: '退款退货', 3: '换货', 4: '补寄', 5: '维修',
 });
@@ -25,6 +24,13 @@ const AFTER_SALES_FILTER_STATUS_LABEL = Object.freeze({
 const AFTER_SALES_FILTER_TYPE_LABEL = Object.freeze({
   all: '全部', refund: '退款', return_refund: '退款退货', exchange: '换货', resend: '补寄', repair: '维修',
 });
+
+export const AFTER_SALES_CLI_STATUSES = Object.freeze(Object.keys(AFTER_SALES_FILTER_STATUS_LABEL));
+export const AFTER_SALES_DEFAULT_STATUS = 'all';
+export const AFTER_SALES_CLI_TYPES = Object.freeze(Object.keys(AFTER_SALES_FILTER_TYPE_LABEL));
+export const AFTER_SALES_DEFAULT_TYPE = 'all';
+export const AFTER_SALES_DEFAULT_MAX_TRACK_FETCHES = 50;
+export const AFTER_SALES_MAX_TRACK_FETCHES_LIMIT = 500;
 
 export const AFTER_SALES_CASE_FIELDS = Object.freeze([
   'after_sales_id', 'order_sn', 'goods_name', 'spec', 'quantity', 'type', 'status',

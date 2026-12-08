@@ -1,5 +1,16 @@
-// 预估实收视图：白名单投影、分转元、来源标签与 headline；数值均为平台报告值，不重算。
 import { yuanFromFen } from '../../infra/units.js';
+
+export const GOODS_PRICE_MAX_PAGE_SIZE = 10;
+
+export const RECEIPT_CALIBERS = Object.freeze({
+  regular: Object.freeze({ label: '商家出资常规优惠', single: 7, multi: 8 }),
+  all: Object.freeze({ label: '商家出资所有优惠', single: 10, multi: 11 }),
+});
+export const DEFAULT_RECEIPT_CALIBER = 'regular';
+
+export function describeReceiptCalibers() {
+  return Object.entries(RECEIPT_CALIBERS).map(([name, { label }]) => `${name}（${label}）`).join(' | ');
+}
 
 export const GOODS_RECEIPT_ITEM_FIELDS = Object.freeze(['goods_id', 'goods_name', 'sku_count', 'skus']);
 export const GOODS_RECEIPT_SKU_FIELDS = Object.freeze(['sku_id', 'spec', 'group_price_yuan', 'pre_coupon_price_yuan',
@@ -16,7 +27,6 @@ function toDiscounts(scene) {
     discount_yuan: yuanFromFen(item.discount_amount) }));
 }
 
-// 单件与多件场景同构：多件额外带件数，商家出资优惠为平均每件。
 function toScene(scene, { multi = false } = {}) {
   if (!scene) return null;
   const discount = yuanFromFen(scene.avg_discount_amount);
@@ -25,7 +35,6 @@ function toScene(scene, { multi = false } = {}) {
   return { ...head, receipt_yuan: yuanFromFen(scene.promo_price), discounts: toDiscounts(scene) };
 }
 
-// sku 已由 service 按口径选出 single / multi 场景（缺失为 null）。
 function toGoodsReceiptSku(sku) {
   const activity = sku.activity_price_info;
   return {

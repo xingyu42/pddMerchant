@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import https from 'node:https';
 import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 import { createLiveAuthPort } from '../../src/adapter/auth-port.js';
 import { createFixtureAuthPort } from '../../src/adapter/fixtures/auth.js';
@@ -45,10 +47,11 @@ function createMockChromiumForAuth(state = validState) {
 
 const sandboxes = [];
 let probeState;
+let httpsSpy;
 
 beforeEach(() => {
   probeState = { mallId: 900001, mallName: 'Shop A', login: true, malformed: false };
-  mockMerchantProbeTransport(() => probeState);
+  httpsSpy = mockMerchantProbeTransport(() => probeState);
 });
 
 afterEach(() => {
@@ -193,6 +196,77 @@ describe.each(ADAPTER_FACTORIES)('AuthPort 3-method shared contract ($name)', ({
     assert.equal(cancelled.authoritative, expectedAuthoritative);
   });
 
+  it('checkMerchant with scope: shop_read returns authoritative identity, checks expectedMallId, and never seals a candidate', async () => {
+    const verified = create({ login: true, mallId: 900001, mallName: 'Shop A' });
+    const okRes = await verified.authPort.checkMerchant(validState, { scope: 'shop_read', expectedMallId: '900001' });
+    assert.equal(okRes.verdict, 'verified');
+    assert.equal(okRes.reason, 'shop_read');
+    assert.equal(okRes.http_status, 200);
+    assert.equal(okRes.authoritative, expectedAuthoritative);
+    assert.deepEqual(okRes.identity, { mallId: '900001', displayName: 'Shop A' });
+    assert.equal(Object.hasOwn(okRes, 'candidate'), false);
+    assert.ok(Number.isFinite(Date.parse(okRes.checked_at)));
+
+    const remoteMismatch = await verified.authPort.checkMerchant(validState, { scope: 'shop_read', expectedMallId: '900002' });
+    assert.equal(remoteMismatch.verdict, 'failed');
+    assert.equal(remoteMismatch.reason, 'identity_mismatch');
+    assert.equal(remoteMismatch.authoritative, expectedAuthoritative);
+    assert.equal(Object.hasOwn(remoteMismatch, 'candidate'), false);
+
+    const boundState = { ...validState, merchant_auth: { version: 1, mall_id: '900001' } };
+    const boundMismatch = await verified.authPort.checkMerchant(boundState, { scope: 'shop_read', expectedMallId: '900002' });
+    assert.equal(boundMismatch.verdict, 'failed');
+    assert.equal(boundMismatch.reason, 'identity_mismatch');
+    assert.equal(boundMismatch.http_status, null);
+    assert.equal(boundMismatch.authoritative, expectedAuthoritative);
+    assert.equal(Object.hasOwn(boundMismatch, 'candidate'), false);
+
+    const knownState = {
+      ...validState,
+      merchant_auth: { version: 1, mall_id: '900001', last_check: { verdict: 'rejected', reason: 'login_false', checked_at: new Date().toISOString() } },
+    };
+    const known = await verified.authPort.checkMerchant(knownState, { scope: 'shop_read' });
+    assert.equal(known.verdict, 'rejected');
+    assert.equal(known.reason, 'known_rejected');
+    assert.equal(known.http_status, null);
+    assert.equal(known.authoritative, expectedAuthoritative);
+
+    const forced = await verified.authPort.checkMerchant(knownState, { scope: 'shop_read', force: true });
+    assert.equal(forced.verdict, 'verified');
+    assert.equal(forced.reason, 'shop_read');
+    assert.deepEqual(forced.identity, { mallId: '900001', displayName: 'Shop A' });
+    assert.equal(Object.hasOwn(forced, 'candidate'), false);
+
+    const otherShop = create({ login: true, mallId: 900002, mallName: 'Shop B' });
+    const implicitBoundMismatch = await otherShop.authPort.checkMerchant(boundState, { scope: 'shop_read' });
+    assert.equal(implicitBoundMismatch.verdict, 'failed');
+    assert.equal(implicitBoundMismatch.reason, 'identity_mismatch');
+    assert.equal(Object.hasOwn(implicitBoundMismatch, 'candidate'), false);
+
+    await assert.rejects(
+      otherShop.authPort.checkMerchant({ ...validState, merchant_auth: { version: 2, mall_id: '900001' } }, { scope: 'shop_read' }),
+      { code: 'E_AUTH_STATE_CORRUPT' },
+    );
+
+    const rejected = create({ login: false });
+    const rRes = await rejected.authPort.checkMerchant(validState, { scope: 'shop_read' });
+    assert.equal(rRes.verdict, 'rejected');
+    assert.equal(rRes.reason, 'login_false');
+    assert.equal(rRes.authoritative, expectedAuthoritative);
+    assert.equal(Object.hasOwn(rRes, 'candidate'), false);
+
+    const indeterminate = create({ malformed: true });
+    const iRes = await indeterminate.authPort.checkMerchant(validState, { scope: 'shop_read' });
+    assert.equal(iRes.verdict, 'indeterminate');
+    assert.equal(iRes.authoritative, expectedAuthoritative);
+    assert.equal(Object.hasOwn(iRes, 'candidate'), false);
+
+    await assert.rejects(
+      verified.authPort.checkMerchant(validState, { scope: 'unknown_scope' }),
+      { code: 'E_CONFIG_INVALID' },
+    );
+  });
+
   it('verifyAndSeal seals candidates with the instance CandidateSeal and isolates foreign seals', async () => {
     const sealA = createCandidateSeal();
     const sealB = createCandidateSeal();
@@ -269,6 +343,122 @@ describe('AuthPort mode-specific safeguards', () => {
       authPort.checkMerchant({ cookies: [], origins: [] }),
       { code: 'E_AUTH_CANDIDATE_INVALID' },
     );
+  });
+
+  it('Live checkMerchant with scope: shop_read returns auth_missing with 0 requests when PASS_ID is missing or expired', async () => {
+    const authPort = createLiveAuthPort();
+    httpsSpy.mockClear();
+
+    const emptyRes = await authPort.checkMerchant({ cookies: [], origins: [] }, { scope: 'shop_read' });
+    assert.equal(emptyRes.verdict, 'rejected');
+    assert.equal(emptyRes.reason, 'auth_missing');
+    assert.equal(emptyRes.http_status, null);
+    assert.equal(emptyRes.authoritative, true);
+    assert.equal(Object.hasOwn(emptyRes, 'candidate'), false);
+
+    const expiredZeroRes = await authPort.checkMerchant({
+      cookies: [{ name: 'PASS_ID', value: 'expired', domain: '.pinduoduo.com', path: '/', expires: 0 }],
+      origins: [],
+    }, { scope: 'shop_read' });
+    assert.equal(expiredZeroRes.verdict, 'rejected');
+    assert.equal(expiredZeroRes.reason, 'auth_missing');
+
+    const janusOnlyRes = await authPort.checkMerchant({
+      cookies: [{ name: 'PASS_ID', value: 'janus-only', domain: 'mms.pinduoduo.com', path: '/janus' }],
+      origins: [],
+    }, { scope: 'shop_read' });
+    assert.equal(janusOnlyRes.verdict, 'rejected');
+    assert.equal(janusOnlyRes.reason, 'auth_missing');
+    assert.equal(janusOnlyRes.http_status, null);
+    assert.equal(janusOnlyRes.authoritative, true);
+    assert.equal(Object.hasOwn(janusOnlyRes, 'candidate'), false);
+
+    const missingAuditRes = await authPort.checkMerchant({
+      cookies: [
+        { name: 'PASS_ID', value: 'scoped-pass', domain: 'mms.pinduoduo.com', path: '/janus' },
+        { name: 'PASS_ID', value: 'scoped-pass', domain: 'mms.pinduoduo.com', path: '/earth/api/mallInfo/querySimpleCredential' },
+      ],
+      origins: [],
+    }, { scope: 'shop_read' });
+    assert.equal(missingAuditRes.verdict, 'rejected');
+    assert.equal(missingAuditRes.reason, 'auth_missing');
+    assert.equal(missingAuditRes.http_status, null);
+    assert.equal(missingAuditRes.authoritative, true);
+    assert.equal(httpsSpy.mock.calls.length, 0);
+  });
+
+  it('Live checkMerchant with scope: shop_read rejects cross-target PASS_ID mismatch with 0 shop requests and short-circuits bound_mall_id mismatch with 0 requests', async () => {
+    const authPort = createLiveAuthPort();
+    httpsSpy.mockClear();
+
+    const boundMismatch = await authPort.checkMerchant(
+      { ...validState, merchant_auth: { version: 1, mall_id: '900001' } },
+      { scope: 'shop_read', expectedMallId: '900002' },
+    );
+    assert.equal(boundMismatch.verdict, 'failed');
+    assert.equal(boundMismatch.reason, 'identity_mismatch');
+    assert.equal(httpsSpy.mock.calls.length, 0);
+
+    const mixedState = {
+      cookies: [
+        { name: 'PASS_ID', value: 'check-pass', domain: '.pinduoduo.com', path: '/' },
+        { name: 'PASS_ID', value: 'earth-pass', domain: 'mms.pinduoduo.com', path: '/earth' },
+      ],
+      origins: [],
+    };
+    await assert.rejects(
+      authPort.checkMerchant(mixedState, { scope: 'shop_read' }),
+      (error) => error.code === 'E_AUTH_CANDIDATE_INVALID' && error.detail?.reason === 'cross_target_pass_id_mismatch',
+    );
+    const shopCalls = httpsSpy.mock.calls.filter(([url]) => String(url).includes('/earth/api/mallInfo/'));
+    assert.equal(shopCalls.length, 0);
+  });
+
+  it('Live checkMerchant with scope: shop_read runs identity and shop-read in parallel and prioritizes shop_identity failure', async () => {
+    vi.restoreAllMocks();
+    const dispatched = [];
+    vi.spyOn(https, 'request').mockImplementation((url, _options, onResponse) => {
+      const request = new EventEmitter();
+      request.destroy = vi.fn();
+      request.end = () => queueMicrotask(() => {
+        dispatched.push(url);
+        const response = new EventEmitter();
+        response.statusCode = 200;
+        response.destroy = vi.fn();
+        onResponse(response);
+        const body = url.includes('checkLogin')
+          ? { success: true, result: { login: true } }
+          : url.includes('querySimpleCredential')
+            ? { success: false, result: {} }
+            : { success: true, result: { auditInfoVOList: [] } };
+        response.emit('data', Buffer.from(JSON.stringify(body)));
+        response.emit('end');
+      });
+      return request;
+    });
+    const authPort = createLiveAuthPort();
+    const res = await authPort.checkMerchant(validState, { scope: 'shop_read' });
+    assert.equal(res.verdict, 'failed');
+    assert.equal(res.scope, 'shop_identity');
+    assert.equal(res.reason, 'shop_identity_rejected');
+    assert.equal(res.authoritative, true);
+    assert.equal(Object.hasOwn(res, 'candidate'), false);
+    assert.equal(dispatched.length, 3);
+  });
+
+  it('InMemory checkMerchant preserves requirePassId=false default and returns auth_missing under scope: shop_read when requirePassId=true', async () => {
+    const defaultPort = createInMemoryAuthPort({ merchantIdentity: { mallId: '900001', displayName: 'Synthetic' } });
+    const syntheticRes = await defaultPort.checkMerchant({ cookies: [], origins: [] }, { scope: 'shop_read' });
+    assert.equal(syntheticRes.verdict, 'verified');
+    assert.deepEqual(syntheticRes.identity, { mallId: '900001', displayName: 'Synthetic' });
+
+    const strictPort = createInMemoryAuthPort({ requirePassId: true });
+    await assert.rejects(strictPort.checkMerchant({ cookies: [], origins: [] }), { code: 'E_AUTH_CANDIDATE_INVALID' });
+    const missingRes = await strictPort.checkMerchant({ cookies: [], origins: [] }, { scope: 'shop_read' });
+    assert.equal(missingRes.verdict, 'rejected');
+    assert.equal(missingRes.reason, 'auth_missing');
+    assert.equal(missingRes.http_status, null);
+    assert.equal(missingRes.authoritative, true);
   });
 
   it('InMemory authoritative=false skips SQLite check recording just like Fixture', async () => {

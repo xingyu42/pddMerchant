@@ -1,12 +1,12 @@
-import { start, stop, restart, status, run, link } from '../daemon.js';
+import { lazyCommand } from '../lazy-command.js';
 
 const SUBCOMMANDS = [
-  ['start', '后台启动', start],
-  ['stop', '停止进程', stop],
-  ['restart', '重启进程（更新代码后使用）', restart],
-  ['status', '运行状态', status],
-  ['run', '前台运行', run],
-  ['link', '生成一次性控制台访问链接', link],
+  ['start', '后台启动', lazyCommand(async () => (await import('../daemon.js')).start)],
+  ['stop', '停止进程', lazyCommand(async () => (await import('../daemon.js')).stop)],
+  ['restart', '重启进程（更新代码后使用）', lazyCommand(async () => (await import('../daemon.js')).restart)],
+  ['status', '运行状态', lazyCommand(async () => (await import('../daemon.js')).status)],
+  ['run', '前台运行', lazyCommand(async () => (await import('../daemon.js')).run)],
+  ['link', '生成一次性控制台访问链接', lazyCommand(async () => (await import('../daemon.js')).link)],
 ];
 
 export function register(program, wireAction) {

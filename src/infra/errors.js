@@ -262,12 +262,14 @@ const SEVERITY = { 3: 6, 4: 5, 5: 4, 6: 3, 1: 2, 2: 1, 0: 0, 7: 7 };
 export function batchExitCode(accountResults) {
   const entries = Object.values(accountResults);
   const failCodes = entries
-    .filter((r) => !r.ok)
-    .map((r) => r.exit_code ?? ExitCodes.GENERAL);
+    .filter((entry) => !entry.ok || (typeof entry.exit_code === 'number' && entry.exit_code !== ExitCodes.OK))
+    .map((entry) => entry.exit_code ?? ExitCodes.GENERAL);
 
   if (failCodes.length === 0) return ExitCodes.OK;
 
-  const anySucceeded = entries.some((r) => r.ok);
+  const anySucceeded = entries.some((entry) => (
+    entry.ok && (entry.exit_code == null || entry.exit_code === ExitCodes.OK)
+  ));
   if (anySucceeded) return ExitCodes.PARTIAL;
 
   failCodes.sort((a, b) => (SEVERITY[b] ?? 0) - (SEVERITY[a] ?? 0));

@@ -14,34 +14,18 @@ const [
   { emit },
   { PddCliError, ExitCodes, mapErrorToExit, errorToEnvelope },
   { createLogger },
-  { prepareCommandRuntime },
   { runCloseAllHooks },
-  { register: registerCore },
-  { register: registerConfig },
-  { register: registerShops },
-  { register: registerOrders },
-  { register: registerGoods },
-  { register: registerPromo },
-  { register: registerDiagnose },
-  { register: registerAccount },
-  { register: registerDaemon },
+  { resolveCommandHandler },
+  { registerCommands, mergeCommandOptions },
 ] = await Promise.all([
   import('commander'),
   import('../package.json', { with: { type: 'json' } }),
   import('../src/infra/output.js'),
   import('../src/infra/errors.js'),
   import('../src/infra/logger.js'),
-  import('../src/commands/runtime-options.js'),
   import('../src/infra/runtime-cleanup.js'),
-  import('../src/commands/registry/core.js'),
-  import('../src/commands/registry/config.js'),
-  import('../src/commands/registry/shops.js'),
-  import('../src/commands/registry/orders.js'),
-  import('../src/commands/registry/goods.js'),
-  import('../src/commands/registry/promo.js'),
-  import('../src/commands/registry/diagnose.js'),
-  import('../src/commands/registry/account.js'),
-  import('../src/commands/registry/daemon.js'),
+  import('../src/commands/lazy-command.js'),
+  import('../src/commands/registry/index.js'),
 ]);
 
 let shuttingDown = false;
@@ -118,47 +102,20 @@ program.exitOverride((err) => {
   throw err;
 });
 
-function mergeOptions(commanderCmd) {
-  const merged = commanderCmd.optsWithGlobals();
-  const {
-    json = false,
-    color = true,
-    timeout,
-    mall,
-    headed = false,
-    verbose = false,
-    qr = false,
-    account,
-    allAccounts = false,
-    consumer = false,
-    ...rest
-  } = merged;
-  return {
-    ...rest,
-    json: Boolean(json),
-    noColor: color === false,
-    timeout: typeof timeout === 'number' && Number.isFinite(timeout) ? timeout : undefined,
-    timeoutMs: typeof timeout === 'number' && Number.isFinite(timeout) ? timeout : undefined,
-    mall,
-    headed: Boolean(headed),
-    verbose: Boolean(verbose),
-    qr: Boolean(qr),
-    account: account || undefined,
-    allAccounts: Boolean(allAccounts),
-    consumer: Boolean(consumer),
-  };
-}
-
-function wireAction(cmd, commandName, runFn, { runtimeConfigPolicy } = {}) {
+function wireAction(cmd, commandName, runOrLoader, { runtimeConfigPolicy } = {}) {
   cmd.action(async function action(...actionArgs) {
     const commanderCmd = actionArgs.at(-1) ?? this;
-    const opts = mergeOptions(commanderCmd);
+    const opts = mergeCommandOptions(commanderCmd);
     const positionalArgs = actionArgs.slice(0, -2);
     daemonForeground = commandName === 'daemon.run';
     if (positionalArgs.length > 0) opts.args = positionalArgs;
-    const resolvedPolicy = runFn?.runtimeConfigPolicy ?? runtimeConfigPolicy ?? 'required';
     let runtime = null;
     try {
+      const [runFn, { prepareCommandRuntime }] = await Promise.all([
+        resolveCommandHandler(runOrLoader),
+        import('../src/commands/runtime-options.js'),
+      ]);
+      const resolvedPolicy = runFn?.runtimeConfigPolicy ?? runtimeConfigPolicy ?? 'required';
       runtime = await prepareCommandRuntime(opts, { runtimeConfigPolicy: resolvedPolicy });
       const runtimeConfig = runtime.runtimeConfig;
       if (runtimeConfig) createLogger({ level: runtimeConfig.logLevel, config: runtimeConfig });
@@ -183,15 +140,7 @@ function wireAction(cmd, commandName, runFn, { runtimeConfigPolicy } = {}) {
   });
 }
 
-registerCore(program, wireAction);
-registerConfig(program, wireAction);
-registerShops(program, wireAction);
-registerOrders(program, wireAction);
-registerGoods(program, wireAction);
-registerPromo(program, wireAction);
-registerDiagnose(program, wireAction);
-registerAccount(program, wireAction);
-registerDaemon(program, wireAction);
+registerCommands(program, wireAction);
 async function main() {
   try {
     await program.parseAsync(process.argv);

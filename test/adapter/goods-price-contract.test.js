@@ -1,7 +1,7 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
 import { GOODS_PRICE_EXPAND, GOODS_PRICE_LIST } from '../../src/adapter/endpoints/goods-price.js';
-import { RECEIPT_CALIBERS } from '../../src/services/goods-receipt.js';
+import { RECEIPT_CALIBERS } from '../../src/services/views/goods-receipt.js';
 import { receiptExpandSuccess, receiptGoods, receiptScene, receiptSku, receiptSuccess } from '../fixtures/test-data.js';
 
 const REGULAR = { scenes: { single: 7, multi: 8 } };

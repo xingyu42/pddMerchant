@@ -1,11 +1,9 @@
-import { PDD_HOME } from '../../adapter/auth-state.js';
-import { withMerchantAuthUpdate, commitMerchantCandidate } from '../../adapter/merchant-auth-storage.js';
 import { createPageSession } from '../../adapter/page-session.js';
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
 import { resolveAccountContext } from '../../infra/account-resolver.js';
-import { budgetMs, remainingMs, throwIfAborted, timeoutError } from '../../infra/abort.js';
+import { throwIfAborted } from '../../infra/abort.js';
 import { composeCommandRuntime } from '../../runtime/command-runtime.js';
-import { checkMerchantSession } from '../../services/merchant-session.js';
+import { MerchantSession } from '../../services/merchant-session.js';
 import { buildCommandCtx, appendActionWarnings } from './command-ctx.js';
 import { finalizeSuccess, finalizeError } from './envelope-finalizer.js';
 import {
@@ -34,32 +32,7 @@ async function resolveAccount(opts, needsAuth, warnings, needsAccount = 'none') 
   return resolved;
 }
 
-async function assertAuthValid(context, runtime, transaction, session) {
-  const { signal, deadlineAt, clock } = runtime;
-  throwIfAborted(signal);
-  if (deadlineAt && remainingMs({ deadlineAt, clock }) === 0) {
-    throw timeoutError();
-  }
-  const verifyContext = runtime.ports?.auth?.verifyAndSeal;
-  const sessionResult = await checkMerchantSession(context, {
-    tx: transaction,
-    runtime,
-    session,
-    task: {
-      signal,
-      deadlineAt: deadlineAt ?? undefined,
-      clock,
-      expectedMallId: runtime.accountCtx?.account?.identity,
-      createSnapshotContext: (_browser, state) => session.createSnapshotContext(state),
-      seal: runtime.seal,
-      ...(typeof verifyContext === 'function' ? { verifyContext } : {}),
-    },
-  });
-  runtime.verifiedMallId = sessionResult.mallId;
-  return sessionResult;
-}
-
-async function resolveLiveMall(mallPort, needsMall, page, opts, runtimeConfig) {
+async function resolveUnauthenticatedMall(mallPort, needsMall, page, opts, runtimeConfig) {
   if (needsMall !== 'current' && needsMall !== 'switch') return null;
   if (needsMall === 'switch' && opts.mall) {
     await mallPort.switchMall(page, opts.mall, { strict: runtimeConfig?.mallIdStrictParse });
@@ -67,52 +40,11 @@ async function resolveLiveMall(mallPort, needsMall, page, opts, runtimeConfig) {
   return mallPort.detectCurrentMall(page);
 }
 
-async function persistAuthStateAfterSuccess(spec, runtime, context, transaction, page, session) {
-  if (!spec.needsAuth) return;
-  if (runtime.selectedMallId != null && String(runtime.selectedMallId) !== runtime.verifiedMallId) {
-    runtime.warnings.push('auth_state_identity_mismatch');
-    return;
-  }
-
-  try {
-    await page.close();
-    const verifyContext = runtime.ports?.auth?.verifyAndSeal;
-    const result = await verifyContext(context, {
-      signal: runtime.signal,
-      deadlineAt: runtime.deadlineAt ?? undefined,
-      clock: runtime.clock,
-      expectedMallId: runtime.verifiedMallId,
-      createSnapshotContext: (_browser, state) => session.createSnapshotContext(state),
-      seal: runtime.seal,
-    });
-    if (result.verdict !== 'verified') {
-      runtime.warnings.push(result.reason === 'identity_mismatch' ? 'auth_state_identity_mismatch' : 'auth_state_persist_unverified');
-      return;
-    }
-    commitMerchantCandidate(result.candidate, transaction, { seal: runtime.seal });
-  } catch (err) {
-    runtime.log.warn({ code: err?.code ?? null }, 'auth-state: persist after command failed');
-    runtime.warnings.push(err?.code === 'E_AUTH_STATE_CONFLICT' ? 'auth_state_persist_conflict' : 'auth_state_persist_failed');
-  }
-}
-
-async function executeLiveOperation(spec, runtime) {
+async function executeUnauthenticatedLive(spec, runtime) {
   const { opts, ports } = runtime;
-  const operation = async (transaction) => ports.browser.withSession({
-    headed: opts.headed,
-    storageState: transaction?.state,
-  }, async (session) => {
-    let { context, page } = session;
-    if (spec.needsAuth) {
-      const { replacement } = await assertAuthValid(context, runtime, transaction, session);
-      if (replacement) {
-        await context.close();
-        ({ context, page } = replacement);
-      }
-      await page.goto(PDD_HOME, { waitUntil: 'domcontentloaded', timeout: budgetMs(runtime, 60000) });
-    }
-
-    const mallCtx = await resolveLiveMall(ports.mall, spec.needsMall, page, opts, runtime.runtimeConfig);
+  return ports.browser.withSession({ headed: opts.headed }, async (session) => {
+    const { context, page } = session;
+    const mallCtx = await resolveUnauthenticatedMall(ports.mall, spec.needsMall, page, opts, runtime.runtimeConfig);
     runtime.selectedMallId = mallCtx?.activeId ?? null;
     const pageSession = createPageSession(context, { now: runtime.clock?.now });
     const ctx = buildCommandCtx(runtime, {
@@ -123,32 +55,59 @@ async function executeLiveOperation(spec, runtime) {
       browserSession: session,
       pageSession,
     });
-
     const result = await spec.run(ctx);
-
     await pageSession.closeAll();
-    await persistAuthStateAfterSuccess(spec, runtime, context, transaction, page, session);
-
     appendActionWarnings(spec, runtime);
     return finalizeSuccess(spec, runtime, result);
   });
-  return spec.needsAuth
-    ? withMerchantAuthUpdate(runtime.accountCtx.accountId, operation, {
-      signal: runtime.signal,
-      deadlineAt: runtime.deadlineAt,
-      seal: runtime.seal,
-      clock: runtime.clock,
-    })
-    : operation(null);
 }
 
-async function executeLive(spec, runtime) {
+async function executeWithMerchantSession(spec, runtime, { runInSession, resolvePersist = () => true }) {
+  const readOnly = typeof spec.isReadOnly === 'function'
+    ? spec.isReadOnly(runtime.opts)
+    : spec.allowAllAccounts !== false;
+  const session = await MerchantSession.open(runtime, {
+    readOnly,
+    headed: Boolean(runtime.opts?.headed),
+  });
+  let closed = false;
   try {
-    return await executeLiveOperation(spec, runtime);
+    const result = await runInSession(session);
+    runtime.verifiedMallId = session.verifiedMallId;
+    runtime.selectedMallId = session.activeMallId;
+    await session.close({ persist: resolvePersist(result) });
+    closed = true;
+    appendActionWarnings(spec, runtime);
+    return finalizeSuccess(spec, runtime, result);
+  } finally {
+    if (!closed) {
+      try { await session.close({ persist: false }); } catch { /* Preserve primary command error. */ }
+    }
+  }
+}
+
+async function runWithErrorEnvelope(spec, runtime, operation) {
+  try {
+    return await operation();
   } catch (err) {
     appendActionWarnings(spec, runtime);
     return finalizeError(spec, runtime, err);
   }
+}
+
+async function executeSessionCommand(spec, runtime) {
+  return runWithErrorEnvelope(spec, runtime, () => executeWithMerchantSession(spec, runtime, {
+    runInSession: (session) => spec.runSession(session, runtime),
+    resolvePersist: (result) => (result?.persist !== undefined ? Boolean(result.persist) : true),
+  }));
+}
+
+async function executeLive(spec, runtime) {
+  return runWithErrorEnvelope(spec, runtime, () => (spec.needsAuth
+    ? executeWithMerchantSession(spec, runtime, {
+        runInSession: (session) => session.run(spec, runtime.opts),
+      })
+    : executeUnauthenticatedLive(spec, runtime)));
 }
 
 async function executeWithoutBrowser(spec, runtime) {
@@ -240,6 +199,39 @@ function prepareSingleState({ normSpec, opts, composedRuntime, parentSignal, par
   return { ownsDeadline, runtime };
 }
 
+async function resolveSingleRuntime(spec, { providedRuntime, runtimeConfig, endpointState }) {
+  if (providedRuntime) return providedRuntime;
+  return composeCommandRuntime({
+    env: process.env,
+    runtimeConfigPolicy: spec.runtimeConfigPolicy ?? 'maintenance',
+    overrides: {
+      ...(runtimeConfig !== undefined ? { runtimeConfig } : {}),
+      ...(endpointState ? { endpointState } : {}),
+    },
+  });
+}
+
+async function resolveSingleAccount(normSpec, runtime) {
+  const skipAccount = normSpec.lifecycle === 'maintenance'
+    || (normSpec.needsBrowser === false && !normSpec.needsAuth && normSpec.needsAccount === 'none');
+  if (skipAccount) return null;
+  return resolveAccount(runtime.opts, normSpec.needsAuth, runtime.warnings, normSpec.needsAccount);
+}
+
+async function dispatchSingleCommand(normSpec, runtime) {
+  if (normSpec.needsMall === 'none' && runtime.opts.mall) {
+    runtime.log.warn({ mall: runtime.opts.mall }, 'command does not use --mall flag');
+    runtime.warnings.push('unused_flag_mall');
+  }
+  if (normSpec.needsBrowser === false && !normSpec.needsAuth) return executeWithoutBrowser(normSpec, runtime);
+  if (typeof normSpec.runSession === 'function') return executeSessionCommand(normSpec, runtime);
+  if (runtime.mode === 'fixture') {
+    const { executeFixture } = await import('./fixture-runtime.js');
+    return executeFixture(normSpec, runtime);
+  }
+  return executeLive(normSpec, runtime);
+}
+
 export async function executeSingle(spec, opts = {}, {
   emitResult = true,
   parentSignal,
@@ -249,42 +241,20 @@ export async function executeSingle(spec, opts = {}, {
   runtime: providedRuntime = null,
 } = {}) {
   const selfComposed = !providedRuntime;
-  const composedRuntime = providedRuntime ?? await composeCommandRuntime({
-    env: process.env,
-    runtimeConfigPolicy: spec.runtimeConfigPolicy ?? 'maintenance',
-    overrides: {
-      ...(runtimeConfig !== undefined ? { runtimeConfig } : {}),
-      ...(endpointState ? { endpointState } : {}),
-    },
-  });
+  const composedRuntime = await resolveSingleRuntime(spec, { providedRuntime, runtimeConfig, endpointState });
   const normSpec = normalizeSingleSpec(spec, opts);
   const { ownsDeadline, runtime } = prepareSingleState({
     normSpec, opts, composedRuntime, parentSignal, parentDeadline, runtimeConfig, endpointState, emitResult,
   });
 
   try {
-    const skipAccount = normSpec.lifecycle === 'maintenance'
-      || (normSpec.needsBrowser === false && !normSpec.needsAuth && normSpec.needsAccount === 'none');
     try {
-      runtime.accountCtx = skipAccount
-        ? null
-        : await resolveAccount(runtime.opts, normSpec.needsAuth, runtime.warnings, normSpec.needsAccount);
+      runtime.accountCtx = await resolveSingleAccount(normSpec, runtime);
     } catch (err) {
       if (emitResult) return finalizeError(normSpec, runtime, err);
       throw err;
     }
-
-    if (normSpec.needsMall === 'none' && runtime.opts.mall) {
-      runtime.log.warn({ mall: runtime.opts.mall }, 'command does not use --mall flag');
-      runtime.warnings.push('unused_flag_mall');
-    }
-
-    if (normSpec.needsBrowser === false && !normSpec.needsAuth) return await executeWithoutBrowser(normSpec, runtime);
-    if (runtime.mode === 'fixture') {
-      const { executeFixture } = await import('./fixture-runtime.js');
-      return await executeFixture(normSpec, runtime);
-    }
-    return await executeLive(normSpec, runtime);
+    return await dispatchSingleCommand(normSpec, runtime);
   } finally {
     if (ownsDeadline) runtime.deadline?.dispose();
     if (selfComposed) await composedRuntime.closeAll();

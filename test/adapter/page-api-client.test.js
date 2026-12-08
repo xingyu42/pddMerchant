@@ -2,7 +2,6 @@ import { afterEach, describe, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { ExitCodes } from '../../src/infra/errors.js';
 import { executePageApiRequest } from '../../src/adapter/page-api-client.js';
-import { normalizePageApiMethod } from '../../src/adapter/endpoint-strategy-resolver.js';
 
 const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
 
@@ -39,16 +38,6 @@ afterEach(() => {
   }
 });
 
-describe('normalizePageApiMethod', () => {
-  it('accepts GET and POST case-insensitively and defaults omitted method to POST', () => {
-    assert.equal(normalizePageApiMethod(), 'POST');
-    assert.equal(normalizePageApiMethod('get'), 'GET');
-    assert.equal(normalizePageApiMethod('Post'), 'POST');
-    assert.equal(normalizePageApiMethod('DELETE'), null);
-    assert.equal(normalizePageApiMethod(123), null);
-  });
-});
-
 describe('executePageApiRequest', () => {
   it('dispatches GET requests via client.get and POST requests via client.post', async () => {
     const get = vi.fn(async () => ({ unreply_num: 2 }));
@@ -75,6 +64,7 @@ describe('executePageApiRequest', () => {
 
     const postRes = await executePageApiRequest(fakePage(), {
       apiUrl: '/desert/stat/getMallHourConsultData',
+      method: 'Post',
       payload: { startDate: '2026-11-22', endDate: '2026-11-22' },
     });
     assert.equal(postRes.status, 200);
@@ -128,10 +118,12 @@ describe('executePageApiRequest', () => {
   it('rejects unsupported methods and non-empty or non-plain GET payloads with E_USAGE before page evaluation', async () => {
     const evaluate = vi.fn();
     const page = { evaluate };
-    await assert.rejects(
-      executePageApiRequest(page, { apiUrl: '/desert/stat/mallServiceRealTimeData', method: 'DELETE', payload: {} }),
-      { code: 'E_USAGE', exitCode: ExitCodes.USAGE },
-    );
+    for (const badMethod of ['DELETE', 123]) {
+      await assert.rejects(
+        executePageApiRequest(page, { apiUrl: '/desert/stat/mallServiceRealTimeData', method: badMethod, payload: {} }),
+        { code: 'E_USAGE', exitCode: ExitCodes.USAGE },
+      );
+    }
     const invalidGetPayloads = [
       { foo: 1 },
       Object.defineProperty({}, 'page', { value: 2, enumerable: false }),
@@ -159,5 +151,43 @@ describe('executePageApiRequest', () => {
     assert.deepEqual(get.mock.calls, [
       ['/desert/test'], ['/desert/test'], ['/desert/test'], ['/desert/test'],
     ]);
+  });
+
+  it('caches the discovered client non-enumerably on window and invalidates on transport error', async () => {
+    let pushCount = 0;
+    const post = vi.fn(async () => ({ ok: true }));
+    const firstClient = {
+      fetch: vi.fn(), get: vi.fn(), post, put: vi.fn(), del: vi.fn(), redirectToLogin: vi.fn(),
+    };
+    const secondClient = {
+      fetch: vi.fn(), get: vi.fn(), post: vi.fn(async () => ({ ok: 'recovered' })),
+      put: vi.fn(), del: vi.fn(), redirectToLogin: vi.fn(),
+    };
+    let activeClient = firstClient;
+    const runtime = [];
+    runtime.push = (entry) => {
+      pushCount += 1;
+      const callback = entry[2];
+      if (typeof callback === 'function') callback({ c: { reqMod: { exports: activeClient } }, m: {} });
+    };
+    Object.defineProperty(globalThis, 'window', {
+      value: { webpackChunk_cache: runtime },
+      configurable: true,
+      writable: true,
+    });
+
+    await executePageApiRequest(fakePage(), { apiUrl: '/api/one', payload: {} });
+    await executePageApiRequest(fakePage(), { apiUrl: '/api/two', payload: {} });
+    assert.equal(pushCount, 1);
+    assert.deepEqual(Object.keys(globalThis.window), ['webpackChunk_cache']);
+
+    post.mockRejectedValueOnce(new Error('socket closed'));
+    const failed = await executePageApiRequest(fakePage(), { apiUrl: '/api/three', payload: {} });
+    assert.equal(failed.transportError, true);
+
+    activeClient = secondClient;
+    const recovered = await executePageApiRequest(fakePage(), { apiUrl: '/api/four', payload: {} });
+    assert.equal(pushCount, 2);
+    assert.deepEqual(recovered.raw, { success: true, errorCode: 0, result: { ok: 'recovered' } });
   });
 });

@@ -12,23 +12,46 @@ const BATCH_JITTER_MAX = 5000;
 const COOLDOWN_INHERITED_PREFIX = 'cooldown_inherited_from:';
 const COOLDOWN_GLOBAL_KEY = '*';
 
-function applyCooldownAttribution(result, slug, sourcesByEndpoint) {
-  if (result?.ok !== false || result.error?.code !== 'E_RATE_LIMIT') return sourcesByEndpoint;
-  const endpoint = result.error.detail?.endpoint ?? COOLDOWN_GLOBAL_KEY;
-  if (result.error.detail?.cooldown_triggered !== true) {
-    return { ...sourcesByEndpoint, [endpoint]: slug };
+function collectRateLimitErrors(result) {
+  const errors = [];
+  if (result?.ok === false && result.error?.code === 'E_RATE_LIMIT') {
+    errors.push(result.error);
   }
-
-  const source = sourcesByEndpoint[endpoint] ?? sourcesByEndpoint[COOLDOWN_GLOBAL_KEY];
-  if (source && source !== slug) {
-    const warning = `${COOLDOWN_INHERITED_PREFIX}${source}`;
-    if (Array.isArray(result.meta?.warnings)) {
-      result.meta.warnings.push(warning);
-    } else {
-      result.meta = { ...result.meta, warnings: [warning] };
+  if (Array.isArray(result?.data?.results)) {
+    for (const item of result.data.results) {
+      if (item?.ok === false && item.error?.code === 'E_RATE_LIMIT') {
+        errors.push(item.error);
+      }
     }
   }
-  return sourcesByEndpoint;
+  return errors;
+}
+
+function appendResultWarning(result, warning) {
+  if (Array.isArray(result.meta?.warnings)) {
+    if (!result.meta.warnings.includes(warning)) result.meta.warnings.push(warning);
+    return;
+  }
+  result.meta = { ...result.meta, warnings: [warning] };
+}
+
+function applyCooldownAttribution(result, slug, sourcesByEndpoint) {
+  const rateErrors = collectRateLimitErrors(result);
+  if (rateErrors.length === 0) return sourcesByEndpoint;
+
+  let nextSources = sourcesByEndpoint;
+  for (const error of rateErrors) {
+    const endpoint = error.detail?.endpoint ?? COOLDOWN_GLOBAL_KEY;
+    if (error.detail?.cooldown_triggered !== true) {
+      nextSources = { ...nextSources, [endpoint]: slug };
+      continue;
+    }
+    const source = nextSources[endpoint] ?? nextSources[COOLDOWN_GLOBAL_KEY];
+    if (source && source !== slug) {
+      appendResultWarning(result, `${COOLDOWN_INHERITED_PREFIX}${source}`);
+    }
+  }
+  return nextSources;
 }
 
 function listMerchantAccounts() {
@@ -211,10 +234,14 @@ export function withCommand(rawSpec) {
   const spec = normalizeCommandSpec(rawSpec);
   async function executeCommand(opts = {}, extra = {}) {
     return runWithEnvelopeKernel(spec, opts, extra, async ({ spec: resolvedSpec, opts: resolvedOpts, runtime }) => {
-      if (resolvedOpts.allAccounts && resolvedSpec.needsAuth) {
-        return executeBatch(resolvedSpec, resolvedOpts, runtime);
+      const preparedOpts = resolvedSpec.prepareOpts
+        ? await resolvedSpec.prepareOpts(resolvedOpts, runtime)
+        : resolvedOpts;
+      if (preparedOpts !== resolvedOpts) runtime.opts = preparedOpts;
+      if (preparedOpts.allAccounts && resolvedSpec.needsAuth) {
+        return executeBatch(resolvedSpec, preparedOpts, runtime);
       }
-      return executeSingle(resolvedSpec, resolvedOpts, {
+      return executeSingle(resolvedSpec, preparedOpts, {
         emitResult: true,
         parentSignal: runtime.signal,
         runtimeConfig: runtime.runtimeConfig,
@@ -224,5 +251,11 @@ export function withCommand(rawSpec) {
   }
   executeCommand.runtimeConfigPolicy = spec.runtimeConfigPolicy;
   executeCommand.lifecycle = spec.lifecycle;
+  Object.defineProperty(executeCommand, 'spec', {
+    value: spec,
+    enumerable: true,
+    writable: false,
+    configurable: false,
+  });
   return executeCommand;
 }

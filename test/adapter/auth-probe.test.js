@@ -2,7 +2,18 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import https from 'node:https';
 import { describe, it, vi } from 'vitest';
-import { collectCheckCookies, selectCheckCookiesFromState, buildCheckHeader, classifyCheckLogin, classifyMerchantIdentity, probeCheckLogin, probeMerchantShop } from '../../src/adapter/merchant-auth-probe.js';
+import {
+  MERCHANT_AUTH_URLS,
+  collectCheckCookies,
+  selectCookiesForUrl,
+  selectCheckCookiesFromState,
+  buildCheckHeader,
+  classifyCheckLogin,
+  classifyMerchantIdentity,
+  probeCheckLogin,
+  probeMerchantShop,
+  probeMerchantShopFromState,
+} from '../../src/adapter/merchant-auth-probe.js';
 
 // Independent protocol expectations from docs/merchant-auth-protocol-verification.md.
 const CHECK_URL = 'https://mms.pinduoduo.com/janus/api/checkLogin';
@@ -47,17 +58,41 @@ describe('checkLogin cookies from saved state', () => {
   it.each([
     ['/', true], ['/janus', true], ['/janus/', true], ['/janus/api', true],
     ['/janus/api/checkLogin', true], ['/janus/ap', false], ['/janus/api/checkLogin/extra', false],
-    ['/earth', false], [undefined, true],
+    ['/earth', false], ['', false], [undefined, true],
   ])('applies RFC 6265 path matching to %j (%j)', (path, matches) => {
     const selected = selectCheckCookiesFromState({ cookies: [{ ...cookie, path }] });
     assert.equal(selected.length, Number(matches));
   });
 
   it.each([
-    [now / 1000 - 1, false], [now / 1000, false], [now / 1000 + 1, true], [-1, true], [undefined, true],
+    [0, false], [now / 1000 - 1, false], [now / 1000, false], [now / 1000 + 1, true], [-1, true], [undefined, true], [null, true], [NaN, true],
   ])('filters expiry %j at the supplied time (%j)', (expires, matches) => {
     const selected = selectCheckCookiesFromState({ cookies: [{ ...cookie, expires }] }, { now });
     assert.equal(selected.length, Number(matches));
+  });
+
+  it('selects cookies per fixed merchant auth URL with independent path scoping', () => {
+    assert.deepEqual([...MERCHANT_AUTH_URLS], [CHECK_URL, IDENTITY_URL, SHOP_READ_URL]);
+    const state = {
+      cookies: [
+        { name: 'PASS_ID', value: 'root-pass', domain: '.pinduoduo.com', path: '/', expires: now / 1000 + 60 },
+        { name: 'EARTH_ONLY', value: 'earth-val', domain: 'mms.pinduoduo.com', path: '/earth/api/mallInfo' },
+        { name: 'JANUS_ONLY', value: 'janus-val', domain: 'mms.pinduoduo.com', path: '/janus' },
+        { name: 'EXPIRED_ZERO', value: 'gone', domain: '.pinduoduo.com', path: '/', expires: 0 },
+      ],
+    };
+    assert.deepEqual(
+      selectCookiesForUrl(state, CHECK_URL, { now }).map((item) => item.name),
+      ['PASS_ID', 'JANUS_ONLY'],
+    );
+    assert.deepEqual(
+      selectCookiesForUrl(state, IDENTITY_URL, { now }).map((item) => item.name),
+      ['PASS_ID', 'EARTH_ONLY'],
+    );
+    assert.deepEqual(
+      selectCookiesForUrl(state, SHOP_READ_URL, { now }).map((item) => item.name),
+      ['PASS_ID', 'EARTH_ONLY'],
+    );
   });
 
   it.each([true, false])('allows secure=%j on the HTTPS target and freezes detached cookies', (secure) => {
@@ -174,16 +209,79 @@ describe('observed fixed shop protocol', () => {
     assert.equal(requests.length, 0);
   });
 
+  it('dispatches identity and shop-read probes concurrently in probeMerchantShop', async () => {
+    const context = { cookies: vi.fn(async () => structuredClone(cookies)) };
+    const pending = [];
+    vi.spyOn(https, 'request').mockImplementation((url, _options, onResponse) => {
+      const request = new EventEmitter();
+      request.destroy = vi.fn();
+      request.end = () => {
+        pending.push({ url, onResponse });
+        if (pending.length === 2) {
+          for (const entry of pending) {
+            const response = new EventEmitter();
+            response.statusCode = 200;
+            response.destroy = vi.fn();
+            entry.onResponse(response);
+            const payload = entry.url === IDENTITY_URL
+              ? { success: true, result: { merchantMainSimpleVO: { mallId: 900001, mallName: 'Shop' } } }
+              : { success: true, result: { auditInfoVOList: [] } };
+            response.emit('data', Buffer.from(JSON.stringify(payload)));
+            response.emit('end');
+          }
+        }
+      };
+      return request;
+    });
+    const result = await probeMerchantShop(context, cookies, { timeoutMs: 200, deadlineAt: Date.now() + 200 });
+    assert.equal(result.verdict, 'verified');
+    assert.deepEqual(pending.map((entry) => entry.url), [IDENTITY_URL, SHOP_READ_URL]);
+  });
+
   it('does not report a readable shop when identity or read permission is unconfirmed', async () => {
     const context = { cookies: vi.fn(async () => structuredClone(cookies)) };
     const requests = mockTransport({ body: { success: false, result: { mall_id: 900001 } } });
-    assert.equal((await probeMerchantShop(context, cookies)).scope, 'shop_identity');
-    assert.equal(requests.length, 1);
+    const identityFail = await probeMerchantShop(context, cookies);
+    assert.equal(identityFail.scope, 'shop_identity');
+    assert.equal(identityFail.verdict, 'failed');
+    assert.equal(requests.length, 2);
     vi.restoreAllMocks();
     mockTransport({ body: (url) => url === IDENTITY_URL
       ? { success: true, result: { merchantMainSimpleVO: { mallId: '900001', mallName: 'Shop' } } }
       : { success: false, result: { auditInfoVOList: [] } } });
     assert.equal((await probeMerchantShop(context, cookies)).verdict, 'failed');
+  });
+
+  it('probes shop identity and read in parallel from saved state and rejects cross-target PASS_ID mismatch before transport', async () => {
+    const validState = {
+      cookies: [
+        { name: 'PASS_ID', value: 'state-pass', domain: '.pinduoduo.com', path: '/' },
+        { name: 'aux', value: '1', domain: 'mms.pinduoduo.com', path: '/earth' },
+      ],
+    };
+    const checkCookies = selectCheckCookiesFromState(validState);
+    const requests = mockTransport({ body: (url) => url === IDENTITY_URL
+      ? { success: true, result: { merchantMainSimpleVO: { mallId: 900001, mallName: 'Shop State' } } }
+      : { success: true, result: { auditInfoVOList: [] } } });
+    const verified = await probeMerchantShopFromState(validState, checkCookies);
+    assert.equal(verified.verdict, 'verified');
+    assert.equal(verified.scope, 'shop_read');
+    assert.deepEqual(verified.identity, { mallId: '900001', displayName: 'Shop State' });
+    assert.deepEqual(requests.map((entry) => entry.url), [IDENTITY_URL, SHOP_READ_URL]);
+
+    vi.restoreAllMocks();
+    const mismatchState = {
+      cookies: [
+        { name: 'PASS_ID', value: 'check-pass', domain: '.pinduoduo.com', path: '/' },
+        { name: 'PASS_ID', value: 'earth-pass', domain: 'mms.pinduoduo.com', path: '/earth' },
+      ],
+    };
+    const mismatchRequests = mockTransport();
+    await assert.rejects(
+      probeMerchantShopFromState(mismatchState, selectCheckCookiesFromState(mismatchState)),
+      (error) => error.code === 'E_AUTH_CANDIDATE_INVALID' && error.detail?.reason === 'cross_target_pass_id_mismatch',
+    );
+    assert.equal(mismatchRequests.length, 0);
   });
 });
 

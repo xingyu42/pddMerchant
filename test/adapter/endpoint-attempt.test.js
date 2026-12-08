@@ -189,6 +189,94 @@ describe('navigatePageWithBudget', () => {
     assert.equal(navigated, true);
     assert.equal(page.gotoCalls.length, 1);
   });
+
+  it('coalesces concurrent same-origin navigations into one page.goto while honoring caller abort', async () => {
+    let releaseGoto;
+    const page = createFakePage({
+      currentUrl: 'about:blank',
+      gotoImpl: (navUrl, _options, setUrl) => new Promise((resolve) => {
+        releaseGoto = () => {
+          setUrl(navUrl);
+          resolve();
+        };
+      }),
+    });
+
+    const abortedFollower = new AbortController();
+    const first = navigatePageWithBudget(
+      page,
+      'https://mms.pinduoduo.com/home/',
+      { name: 'test.first' },
+      {},
+      { skipIfSameOrigin: true },
+    );
+    const second = navigatePageWithBudget(
+      page,
+      'https://mms.pinduoduo.com/orders',
+      { name: 'test.second' },
+      {},
+      { skipIfSameOrigin: true },
+    );
+    const third = navigatePageWithBudget(
+      page,
+      'https://mms.pinduoduo.com/goods',
+      { name: 'test.third' },
+      { signal: abortedFollower.signal },
+      { skipIfSameOrigin: true },
+    );
+
+    assert.equal(page.gotoCalls.length, 1);
+    abortedFollower.abort();
+    await assert.rejects(third, { code: 'E_TIMEOUT', exitCode: ExitCodes.NETWORK });
+
+    releaseGoto();
+    assert.deepEqual(await Promise.all([first, second]), [true, false]);
+    assert.equal(page.gotoCalls.length, 1);
+  });
+
+  it('waits for an in-flight same-origin navigation even after page.url updates before DOMContentLoaded', async () => {
+    let releaseGoto;
+    const page = createFakePage({
+      currentUrl: 'about:blank',
+      gotoImpl: (navUrl, _options, setUrl) => {
+        setUrl(navUrl);
+        return new Promise((resolve) => {
+          releaseGoto = resolve;
+        });
+      },
+    });
+
+    const first = navigatePageWithBudget(
+      page,
+      'https://mms.pinduoduo.com/home/',
+      { name: 'test.leader' },
+      {},
+      { skipIfSameOrigin: true },
+    );
+    assert.equal(page.url(), 'https://mms.pinduoduo.com/home/');
+
+    let followerSettled = false;
+    const second = (async () => {
+      const result = await navigatePageWithBudget(
+        page,
+        'https://mms.pinduoduo.com/orders',
+        { name: 'test.follower' },
+        {},
+        { skipIfSameOrigin: true },
+      );
+      followerSettled = true;
+      return result;
+    })();
+
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(followerSettled, false);
+    assert.equal(page.gotoCalls.length, 1);
+
+    releaseGoto();
+    assert.deepEqual(await Promise.all([first, second]), [true, false]);
+    assert.equal(followerSettled, true);
+  });
 });
 
 describe('executeAttempt', () => {
@@ -277,5 +365,33 @@ describe('executeAttempt', () => {
       { code: 'E_GENERAL', exitCode: ExitCodes.GENERAL },
     );
     assert.equal(cleanup.mock.calls.length, 2);
+  });
+
+  it('skips readyEl wait on auto-load endpoints without a trigger', async () => {
+    const matchedUrl = 'https://yingxiao.pinduoduo.com/api/report';
+    const response = createFakeResponse(matchedUrl);
+    const page = createFakePage({
+      gotoImpl: async (navUrl, _options, setUrl) => {
+        setUrl(navUrl);
+        page.emit('request', response.request());
+        page.emit('response', response);
+      },
+    });
+
+    const result = await executeAttempt({
+      meta: {
+        name: 'test.autoLoad',
+        urlPattern: /\/api\/report/,
+        nav: { readyEl: '.slow-selector' },
+      },
+      ctx: {
+        page,
+        navUrl: 'https://yingxiao.pinduoduo.com/report',
+        log: { debug() {} },
+      },
+    });
+
+    assert.equal(result, response);
+    assert.equal(page.waitCalls.length, 0);
   });
 });

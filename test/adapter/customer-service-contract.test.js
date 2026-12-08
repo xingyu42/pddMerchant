@@ -5,13 +5,15 @@ import { CS_OVERVIEW, CS_MONTH_TREND, CS_SALES_OVERVIEW,
   CS_TODAY_HOUR_CONSULT } from '../../src/adapter/endpoints/customer-service.js';
 import { resolveEndpointStrategy } from '../../src/adapter/endpoint-strategy-resolver.js';
 
-it('uses page-api for the interval and passive legacy capture for the month', () => {
+it('uses page-api for both service overview and monthly service trend', () => {
   assert.equal(CS_OVERVIEW.strategy, 'page-api');
   assert.equal(CS_OVERVIEW.apiUrl, '/desert/stat/mallServiceOverviewData');
   assert.deepEqual(CS_OVERVIEW.buildPayload({ startDate: '2026-10-01', endDate: '2026-10-30', noise: 1 }),
     { startDate: '2026-10-01', endDate: '2026-10-30' });
-  assert.equal(resolveEndpointStrategy(CS_MONTH_TREND).strategy, 'legacy');
-  assert.ok(CS_MONTH_TREND.urlPattern.test('/desert/stat/mallMonthServiceData'));
+  assert.equal(resolveEndpointStrategy(CS_MONTH_TREND).strategy, 'page-api');
+  assert.equal(CS_MONTH_TREND.method, 'GET');
+  assert.equal(CS_MONTH_TREND.apiUrl, '/desert/stat/mallMonthServiceData');
+  assert.deepEqual(CS_MONTH_TREND.buildPayload({}), {});
   for (const spec of [CS_OVERVIEW, CS_MONTH_TREND]) {
     assert.equal(spec.nav.url, 'https://mms.pinduoduo.com/mms-chat/overview/service');
   }
@@ -29,27 +31,19 @@ it('projects confirmed metrics and nulls without account names or comparison fie
   assert.throws(() => CS_MONTH_TREND.normalize({ result: [null] }), { code: 'E_NETWORK' });
 });
 
-it('uses page-api for the sales interval and a tab click before capturing the month sales', async () => {
+it('uses page-api for both sales overview and monthly sales trend', () => {
   assert.equal(CS_SALES_OVERVIEW.strategy, 'page-api');
   assert.equal(CS_SALES_OVERVIEW.apiUrl, '/desert/stat/mallSalesOverviewData');
   assert.deepEqual(CS_SALES_OVERVIEW.buildPayload({ startDate: '2026-11-10', endDate: '2026-11-16', noise: 1 }),
     { startDate: '2026-11-10', endDate: '2026-11-16' });
-  assert.equal(resolveEndpointStrategy(CS_MONTH_SALES_TREND).strategy, 'legacy');
-  assert.ok(CS_MONTH_SALES_TREND.urlPattern.test('/desert/stat/mallMonthSalesData'));
-  assert.equal(CS_MONTH_SALES_TREND.urlPattern.test('/desert/stat/mallMonthServiceData'), false);
-  assert.equal(CS_MONTH_TREND.urlPattern.test('/desert/stat/mallMonthSalesData'), false);
-  assert.equal(CS_MONTH_SALES_TREND.requiredTrigger, true);
+  assert.equal(resolveEndpointStrategy(CS_MONTH_SALES_TREND).strategy, 'page-api');
+  assert.equal(CS_MONTH_SALES_TREND.method, 'GET');
+  assert.equal(CS_MONTH_SALES_TREND.apiUrl, '/desert/stat/mallMonthSalesData');
+  assert.deepEqual(CS_MONTH_SALES_TREND.buildPayload({}), {});
   for (const spec of [CS_SALES_OVERVIEW, CS_MONTH_SALES_TREND]) {
     assert.equal(spec.nav.url, 'https://mms.pinduoduo.com/mms-chat/overview/service');
     assert.equal(spec.errorMap, 'upstream');
   }
-  const clicks = [];
-  const page = { getByText: (text, options) => ({ first: () => ({
-    click: async (clickOptions) => { clicks.push({ text, options, clickOptions }); } }) }) };
-  await CS_MONTH_SALES_TREND.trigger(page);
-  assert.equal(clicks.length, 1);
-  assert.equal(clicks[0].text, '销售数据');
-  assert.deepEqual(clicks[0].options, { exact: true });
 });
 
 it('projects confirmed sales metrics and drops the improvable amount and comparison fields', () => {
