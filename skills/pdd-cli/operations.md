@@ -34,17 +34,20 @@
 
 ## 同账号并发与 `pdd run`
 
-- **租约互斥与等待预算**：每个商家账号使用 SQLite 独占租约保护登录态读写与限流状态。只读命令的租约等待上限跟随 `--timeout` 剩余预算（最高 60 秒），写命令默认 15 秒；当持锁方正在执行密码自动重登时，等待窗口会自动延展至重登预算结束（仍受自身 `--timeout` 约束）。
-- **优先使用 `pdd run`**：禁止在 Agent 单轮中对同一商家账号并发拉起多条独立 `pdd` 进程（不仅易触发 `E_LOCK_TIMEOUT`，还会启动多个 Chromium 实例并绕过共享限流器）。使用 `pdd run orders.list goods.list --json` 或 `pdd run --plan <file|-> --json` 在单次会话内执行多条查询，只冷启 1 次 Chromium、只做 1 次前置预检并共享限流桶。
+- **优先合并为 `pdd run`**：同一商家账号一次需拉取多项数据时，用 `pdd run orders.list goods.list --json` 或 `pdd run --plan <file|-> --json` 在单次会话内执行（仅冷启 1 次 Chromium、做 1 次前置预检并共享限流桶），避免并行拉起多个 `pdd` 进程争抢租约并绕过限流。
+- **租约互斥与等待预算**：每个商家账号使用 SQLite 独占租约保护登录态读写与限流状态。只读命令的租约等待上限跟随 `--timeout` 剩余预算（最高 60 秒），写命令默认 15 秒；当持锁方正在执行密码自动重登时，等待窗口自动延展至重登预算结束（仍受自身 `--timeout` 约束）。
 - **部分失败排查**：`pdd run` 返回退出码 `7`（`E_PARTIAL`）时，`data.results[]` 按输入顺序保留全部子查询结果，直接按 `results[].ok` 与 `results[].error` 逐项处理失败子查询，无需重跑已成功的子项。
 
 ## 环境、数据与代理
 
 - 首次使用：`npx patchright install chromium` → `pdd login` → `pdd doctor`（Node.js >= 24）。统一使用 Patchright 内置 Chromium；自动化始终使用 `headless:true`。
 - 路径基准：`data/`、`config/`、`log/` 等内置目录固定按 `pdd-cli` 仓库根目录解析，跨目录通过 `npm link` 调用 `pdd` 仍读写同一份配置与数据库；用户显式传入的文件参数（如 `run --plan <file>`、`goods cost import <file>`、`goods publish --source-file <file>`、`goods source fetch --out <file>`）按当前工作目录解析。
-- 账号与加密登录态、商品成本及源商品临时缓存均存在 SQLite（默认 `data/pdd.db`，`PDD_DB_PATH` 覆盖；源商品缓存表 `goods_publish_source_cache` 默认有效期 3 天，可通过 `sourceCacheTtlMs` / `PDD_SOURCE_CACHE_TTL_MS` 调整，上货成功后保留至过期自动失效），主密钥 `master.key` 在同目录。两者是敏感文件，保持在仓库之外，备份时一起保存。
+- 数据库与主密钥：账号、加密登录态、商品成本与源商品缓存均存在 SQLite（默认 `data/pdd.db`，`PDD_DB_PATH` 覆盖），主密钥 `master.key` 位于同目录。两者为敏感文件，保持在仓库之外，备份时成对保存。
+- 源商品临时缓存：存于 SQLite 表 `goods_publish_source_cache`，默认有效期 3 天（可通过 `sourceCacheTtlMs` / `PDD_SOURCE_CACHE_TTL_MS` 调整）；命中时跳过消费端抓取与代理消耗，上货成功后保留至过期自动失效。
 - Mock 模式：`PDD_TEST_ADAPTER=fixture` + `PDD_TEST_FIXTURE_DIR=<dir>`，再用临时 `PDD_DB_PATH` 隔离数据库，可在无浏览器、无真实账号时跑通命令。
 - 日志：CLI 日志写入 `log/cli/YYYY-MM-DD.log`，daemon 日志写入 `log/daemon/YYYY-MM-DD.log`。
 - 上货代理：`goods publish --url` 与 `goods source fetch --url` 的消费端源商品抓取可选青果代理（`PDD_SOURCE_PROXY_PROVIDER=qingguo`、`PDD_QINGGUO_AUTH_KEY`、`PDD_QINGGUO_AREA`）；启用后失败不回退直连。真实 AuthKey 只放在本地环境变量中，远离仓库、日志与命令行参数。
-- 源抓取浏览器隔离：`goods publish --url` 默认复用商家浏览器会话（`PDD_SOURCE_BROWSER_MODE=inherit`）；传 `--source-headed` 或设置 `PDD_SOURCE_BROWSER_MODE=headed` 时，商家后台维持默认模式，仅消费端源商品抓取使用独立有头浏览器实例并在完成后关闭（`--source-file` 忽略该环境变量）。`goods source fetch` 脱离商家会话独立执行，默认使用独立无头浏览器（`isolated-headless`），传入全局 `--headed` 时使用独立有头 `Desktop Natural Profile`（`isolated-headed`）。
+- 源抓取浏览器隔离：
+  - `goods publish --url` 默认复用商家浏览器会话（`PDD_SOURCE_BROWSER_MODE=inherit`）；传 `--source-headed` 或设 `PDD_SOURCE_BROWSER_MODE=headed` 时，商家后台保持默认模式，仅消费端抓取使用独立有头浏览器并在完成后关闭（`--source-file` 忽略该环境变量）。
+  - `goods source fetch` 脱离商家会话独立执行，默认独立无头浏览器，传全局 `--headed` 时启用独立有头浏览器。
 - 其他环境变量见 `.env.example`。

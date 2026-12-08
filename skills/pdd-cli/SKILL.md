@@ -1,6 +1,6 @@
 ---
 name: pdd-cli
-description: 操作拼多多商家后台（pdd CLI）：查订单与售后单/退款原因、商品与库存、推广 ROI、经营报表（体验星级、客服、评价、流量、省级地域分布），录入成本并核算净利润，改价/库存/上下架/上货等写操作，运行配置，多账号切换与登录失效处理。
+description: 操作拼多多商家后台（pdd CLI）：批量组合查询（pdd run），查订单、售后与退款原因、商品与库存、推广 ROI、经营报表（体验星级、客服、评价、流量、省级地域分布），录入成本并核算净利润，改价、库存、上下架与上货写操作，多账号切换、运行配置与登录失效处理。
 user-invocable: true
 metadata:
   openclaw:
@@ -10,19 +10,18 @@ metadata:
 
 # pdd-cli
 
-`pdd` 驱动 Chromium 打开拼多多商家后台，通过页面签名客户端或 XHR 拦截获取数据并输出单行 JSON envelope。纯 Node.js ESM，无构建步骤。
+`pdd` 驱动 Chromium 打开拼多多商家后台，通过页面签名客户端或 XHR 拦截获取数据并输出单行 JSON envelope。
 
 ## 调用
 
 已执行 `npm link` 时在任意目录运行 `pdd`；否则在仓库根目录改用 `node bin/pdd.js`。始终加 `--json`：
 
 ```bash
-pdd <command> [options] --json
+pdd [全局选项] <command> [options] --json
 ```
 
-全局选项写在子命令前：`--json` / `--timeout <ms>` / `--mall <id>` / `--account <slug>` / `--consumer-account <昵称|手机号|slug>` / `--all-accounts` / `--headed` / `--verbose` / `--no-color`。各命令参数以 `pdd <command> --help` 为准；数据、配置与文件参数的路径基准见 [operations.md](operations.md)。
-
-- **同账号并发约束**：禁止对同一商家账号并行启动多个独立 `pdd` 进程（会争抢 SQLite 账号独占租约触发 `E_LOCK_TIMEOUT`，并重复冷启多个 Chromium 绕过共享限流器）；需一次拉取多项商家数据时，必须合并为单条 `pdd run` 计划，在单个商家会话内共享 1 次冷启、1 次预检与 1 个限流器。偶发同账号并发只读命令的租约等待上限跟随 `--timeout` 剩余预算（最高 60 秒；写命令默认 15 秒）。
+- **全局选项位置**：`--json` 置于命令前或末尾均可；其余全局选项写在子命令前：`--timeout <ms>` / `--mall <id>` / `--account <slug>` / `--consumer-account <昵称|手机号|slug>` / `--all-accounts` / `--headed` / `--verbose` / `--no-color`。各命令参数以 `pdd <command> --help` 为准；路径基准见 [operations.md](operations.md)「环境、数据与代理」。
+- **同账号多项查询**：同一商家账号一次需拉取多项数据时，合并为单条 `pdd run` 计划执行（共享 1 次冷启、1 次预检与 1 个限流器），避免并行启动多个 `pdd` 进程争抢账号租约触发 `E_LOCK_TIMEOUT`。租约等待上限与排障见 [operations.md](operations.md)「同账号并发与 `pdd run`」。
 
 ## 读取结果
 
@@ -61,9 +60,21 @@ pdd run orders.list goods.list --json                                  # 简写�
 pdd run --plan <plan.json|-> [--concurrency 3] --json                  # 从文件或 stdin 读取结构化查询计划
 ```
 
-- 在单个商家会话内共享 1 次浏览器启动、1 次前置预检与 1 个限流器；普通只读查询按 `--concurrency 1..4`（默认 `3`，CLI 参数优先于计划内 `concurrency`）有界并发，纯 `mms` `page-api` 读命令共享主标签页并发，跨源推广读命令（`promo.roi`、`goods.profit`、`goods.traffic`）使用独立标签页；复合多标签报表（`diagnose.shop`、`goods.segment`）、`shops.list`、轻量写命令（`goods.update.*`）与跨店 `--mall` 切换（以及后续恢复回默认店）经独占串行屏障执行。
-- 简写模式用点号命令名（如 `orders.list`）；`--plan <file|->` 与位置命令互斥（文件路径按当前工作目录解析，`-` 从 stdin 读取），支持 JSON 数组或 `{ concurrency?, queries: [{ id?, command, args?, mall? } | { id?, argv, mall? }] }`（1–50 条，UTF-8 ≤ 1 MiB；缺省 `id` 唯一时取命令名、重复时取 `<command>#<序号>`；`mall` 与 `args` 内 `--mall` 互斥）。每条子查询复用独立 Commander 校验树，在账号解析与浏览器启动前全量校验，非法计划或参数直接返回 `E_USAGE`（退出码 `2`，`xhr_count: 0`）。
-- 排除 `goods.publish`、全部 `local`/`maintenance` 命令（`login`、`doctor`、`account.*`、`config.*`、`daemon.*`、`goods.cost.*`、`goods.source.fetch`）、嵌套 `run`、顶层 `--headed` 与子查询内全局标志（`--account`/`--all-accounts`/`--headed`/`--json`/`--timeout`）；可配合 `--all-accounts` 按账号执行只读计划（混入 `goods.update.*` 等写命令将前置拒绝）。
+`--plan` JSON 示例（也可直接传 `queries` 数组；1–50 条，UTF-8 ≤ 1 MiB）：
+
+```json
+{
+  "concurrency": 3,
+  "queries": [
+    { "command": "orders.list", "args": ["--size", "20"] },
+    { "id": "shop-b-goods", "command": "goods.list", "args": ["--with-skus"], "mall": "900002" }
+  ]
+}
+```
+
+- **调度方式**：普通只读查询按 `--concurrency 1..4`（默认 `3`，CLI 参数优先于计划内 `concurrency`）有界并发；复合报表（`diagnose.shop`、`goods.segment`）、`shops.list`、写命令（`goods.update.*`）与跨店 `--mall` 切换经独占串行屏障执行。
+- **计划写法与前置校验**：`--plan <file|->` 与位置命令互斥（文件按当前工作目录解析，`-` 从 stdin 读取）；每条子查询支持 `command + args?` 或 `argv`，可选 `id`（省略时唯一取命令名、重复取 `<command>#<序号>`）与 `mall`（与 `args` 内 `--mall` 互斥）。全部子查询在启动浏览器前完成参数校验，非法计划直接返回 `E_USAGE`（退出码 `2`、`xhr_count: 0`）。
+- **适用范围**：支持常规商家命令；排除 `goods.publish`、嵌套 `run`、顶层 `--headed`、子查询内全局标志（`--account`/`--all-accounts`/`--headed`/`--json`/`--timeout`）以及本地/维护命令（`login`、`doctor`、`account.*`、`config.*`、`daemon.*`、`goods.cost.*`、`goods.source.fetch`）。配合 `--all-accounts` 时仅允许只读计划。
 
 ### 鉴权与环境
 
@@ -115,15 +126,15 @@ pdd goods source fetch  --url <链接或goods_id> [--out <file.json>]
 pdd goods publish <--url <链接或goods_id> [--source-headed]|--source-file <file.json>> [--cost-template <id>] [--confirm]
 ```
 
-- `goods list` 默认省略 `skus` 键（适合 `--size 50` 扫目录），加 `--with-skus` 单次请求展开 5 字段 `skus[]`（含 `sku_id`、`spec`、`out_sku_sn`、`quantity`、`on_sale`）；`origin_price_*` 为日常拼单价、`sold_quantity` / `sold_quantity_30d` 为商品列表口径销量，口径见 [reports.md](reports.md#goods-list)。
+- `goods list` 默认省略 `skus`（适合 `--size 50` 扫目录），加 `--with-skus` 单次请求展开 `skus[]`，加 `--low-stock` 筛低库存；商品字段与库存口径见 [reports.md](reports.md#goods-list)。
 - 商品缺少 `goods_id` 时，库存与销量匹配按商品名回退（`matched_by` 显示「按商品名匹配（一侧缺少商品 ID）」）。
 - **线上写操作确认顺序**（每一步完成才进入下一步）：
   1. 与用户核对商品 ID、元单位价格（最多两位小数）与目标值。
   2. 不带 `--confirm` 预演，确认返回 `dry_run:true`，把预演 `headline` 发给用户。
   3. 用户明确同意后再带 `--confirm` 执行。
   4. 完成标准：`ok:true` 且 `dry_run:false`；`batch` 逐项检查 `results[].ok`。
-- `goods source fetch` 为本地 `local` 命令，无需商家登录、切店或运费模板查询（拒绝 `--all-accounts`）；复用全局 `--headed`（启动独立 `Desktop Natural Profile` 消费端浏览器）与 `--consumer-account <ref>`，命中 v4 临时源缓存时跳过浏览器与代理消耗，并可选通过 `--out <file>` 按当前工作目录原子写出标准 v4 JSON（可直接传给 `goods publish --source-file`）；stdout 仅返回脱敏计数、元单位价格、类目 ID 与导出路径，不含原始图片 URL、SKU/属性详情或链接查询参数。
-- `goods publish` 不带 `--confirm` 创建草稿，带 `--confirm` 提交发布；先用 `pdd goods templates` 查运费模板。`--url` 与 `--source-file` 二选一互斥：`--source-file` 按当前工作目录读取 UTF-8 `.json`（≤1 MiB，兼容直接货源对象与 v4 信封），跳过消费端抓包与临时缓存；`--source-headed` 仅与 `--url` 配合使用（与 `--source-file` 互斥），让商家后台保持默认运行模式而仅消费端源抓取使用独立有头浏览器实例（也可通过 `PDD_SOURCE_BROWSER_MODE=headed` 默认启用，`--source-file` 忽略该环境变量）。
+- `goods source fetch` 为本地抓取命令，无需商家登录或切店（拒绝 `--all-accounts`）；可用 `--consumer-account` 指定消费端账号，用 `--out <file>` 按当前工作目录导出货源 JSON（可直接传给 `goods publish --source-file`）；stdout 仅返回脱敏计数、元单位价格、类目 ID 与导出路径。
+- `goods publish` 不带 `--confirm` 创建草稿、带 `--confirm` 提交发布，先用 `pdd goods templates` 查运费模板。`--url` 与 `--source-file` 二选一互斥（`--source-file` 按当前工作目录读 ≤1 MiB JSON，跳过抓取与缓存）；`--source-headed` 仅配 `--url` 单独用有头浏览器抓取消费端源商品。源缓存 TTL、代理与浏览器隔离配置见 [operations.md](operations.md)「环境、数据与代理」。
 
 ### 商品成本
 
