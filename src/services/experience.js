@@ -10,7 +10,6 @@ export { EXPERIENCE_REPORT };
 async function collectTrend(ctx, readyDate, days, report) {
   if (readyDate === null) return null;
   const window = windowEndingAt(days, readyDate);
-  report.window = window;
   const items = await report.optional('trend_unavailable', async () => runEndpoint(ctx.page, NAVIGATOR_LIST,
     { beginDate: window.start_date, endDate: window.end_date }, ctx));
   if (items === null) return null;

@@ -8,13 +8,7 @@ import { Command } from 'commander';
 import { withCommand } from '../../src/commands/_runner.js';
 import { resolveCommandHandler } from '../../src/commands/lazy-command.js';
 import { registerCommands, mergeCommandOptions } from '../../src/commands/registry/index.js';
-import {
-  DEFAULT_RUN_CONCURRENCY,
-  MAX_PLAN_QUERIES,
-  MAX_RUN_CONCURRENCY,
-  RUN_SCHEDULE_CATEGORIES,
-  loadExecutionPlan,
-} from '../../src/commands/run-plan.js';
+import { RUN_SCHEDULE_CATEGORIES, loadExecutionPlan } from '../../src/commands/run-plan.js';
 import { ExitCodes } from '../../src/infra/errors.js';
 import { discoverRegisteredCommands } from '../helpers/registered-commands.js';
 
@@ -135,7 +129,7 @@ describe('execution plan loading and Commander-isolated parsing', () => {
       commands: ['orders.list', 'diagnose.traffic', 'orders.list'],
     });
 
-    assert.equal(plan.concurrency, DEFAULT_RUN_CONCURRENCY);
+    assert.equal(plan.concurrency, 3);
     assert.equal(plan.hasWrites, false);
     assert.deepEqual(
       plan.queries.map(({ index, id, command }) => ({ index, id, command })),
@@ -174,15 +168,14 @@ describe('execution plan loading and Commander-isolated parsing', () => {
     assert.equal(fromFile.queries[2].opts.by, 'sku');
     assert.equal(fromFile.queries[2].opts.includeInactive, true);
 
-    const cliOverride = await loadExecutionPlan({ plan: planFile, concurrency: MAX_RUN_CONCURRENCY });
+    const cliOverride = await loadExecutionPlan({ plan: planFile, concurrency: 4 });
     assert.equal(cliOverride.concurrency, 4);
 
     const stdinPlan = await loadExecutionPlan(
       { plan: '-' },
       { stdin: Readable.from(['\uFEFF', JSON.stringify([{ command: 'orders.detail', args: ['--sn', 'ORD-100', '--with-track'] }])]) },
     );
-    assert.equal(DEFAULT_RUN_CONCURRENCY, 3);
-    assert.equal(stdinPlan.concurrency, DEFAULT_RUN_CONCURRENCY);
+    assert.equal(stdinPlan.concurrency, 3);
     assert.equal(stdinPlan.queries.length, 1);
     assert.equal(stdinPlan.queries[0].id, 'orders.detail');
     assert.equal(stdinPlan.queries[0].opts.sn, 'ORD-100');
@@ -231,11 +224,11 @@ describe('execution plan loading and Commander-isolated parsing', () => {
   });
 
   it('enforces plan bounds, id uniqueness, mall conflict, concurrency bounds, and valid JSON/file inputs', async () => {
-    const fifty = Array.from({ length: MAX_PLAN_QUERIES }, (_, idx) => ({ id: `q${idx}`, command: 'orders.list' }));
+    const fifty = Array.from({ length: 50 }, (_, idx) => ({ id: `q${idx}`, command: 'orders.list' }));
     const okFifty = await loadExecutionPlan({ plan: '-' }, { stdin: Readable.from([JSON.stringify(fifty)]) });
     assert.equal(okFifty.queries.length, 50);
 
-    const fiftyOne = Array.from({ length: MAX_PLAN_QUERIES + 1 }, () => ({ command: 'orders.list' }));
+    const fiftyOne = Array.from({ length: 51 }, () => ({ command: 'orders.list' }));
     const planFile = writeTempPlan(JSON.stringify([{ command: 'orders.list' }]));
 
     const invalidInputs = [

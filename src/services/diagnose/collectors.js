@@ -13,7 +13,6 @@ export async function collectOrdersInput(page, ctx, { since, until, windowDays =
   const log = collectorLog(ctx);
   const [statsResult, listResult] = await Promise.allSettled([
     getOrderStats(page, ctx),
-    // 退款统计需要包含售后订单 → 全部范围
     listOrders(page, { page: 1, size: 50, since: sinceSec, until: nowSec, scope: 'all' }, ctx),
   ]);
   if (statsResult.status === 'rejected') {
@@ -53,7 +52,6 @@ export async function collectGoodsInput(page, ctx) {
     truncated = stale.truncated;
     ratelimited = stale.ratelimited;
   } catch (err) {
-    // Missing order enrichment remains unknown, not zero sales.
     log.debug({ err: err?.message }, 'diagnose: stale-order enrichment failed');
   }
   return { goods, goodsTotal, goodsScanTruncated, goodsScanRateLimited, orders30d, truncated, ratelimited };

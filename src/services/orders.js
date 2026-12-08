@@ -22,7 +22,6 @@ import {
 import { mallIdOf, yuanText } from './views/_shared.js';
 import { ORDER_SCOPE_LABEL } from './views/labels.js';
 
-// 命令层经 service 取得 --status 可选值（commands 不直接 import adapter）
 export { ORDER_LIST_CLI_SCOPES, ORDER_LIST_DEFAULT_SCOPE };
 
 export async function listOrders(page, params = {}, ctx = {}) {
@@ -44,7 +43,6 @@ async function getOrderDetail(page, sn, ctx = {}) {
   return runEndpoint(page, ORDER_DETAIL, { order_sn: String(sn), source: 'MMS' }, ctx);
 }
 
-// 状态分布以中文标签为键；上游既无标签也无状态码时归入此键
 const UNKNOWN_STATUS = '未知';
 
 // 售后口径只依据上游 after_sales_status（research order-list-filters-2026-10-08 §3）：
@@ -52,7 +50,6 @@ const UNKNOWN_STATUS = '未知';
 // refund_status / refundStatus / after_sale_type / afterSaleType 在真实数据中不存在，不读取。
 const AFTER_SALES_REFUNDED = 5;
 
-// 样本中没有任何订单带 after_sales_status 键 → 售后数据不可用（null），不得伪造为 0
 function countAfterSales(list) {
   const hasField = list.some((order) => order && Object.hasOwn(order, 'after_sales_status'));
   let refunded = 0;
@@ -102,8 +99,6 @@ export function computeOrderStats(orders) {
   };
 }
 
-// ── 输出契约 v2：命令级结果（headline + 领域视图），命令层只透传 ──
-
 function countByStatus(items) {
   const counts = new Map();
   for (const item of items) {
@@ -120,7 +115,6 @@ function windowLabel({ since, until }) {
   return start && end ? `${start} 至 ${end}` : '指定时间范围内';
 }
 
-// 范围标签：all →「全部订单」，其余如「待发货订单」
 function scopeText(scope) {
   return `${ORDER_SCOPE_LABEL[scope] ?? ORDER_SCOPE_LABEL[ORDER_LIST_DEFAULT_SCOPE]}订单`;
 }
@@ -138,7 +132,6 @@ function listHeadline(params, total, items) {
   return [`${summary}，${pageLabel} ${items.length} 单`, `${pageLabel}状态：${countByStatus(items)}`];
 }
 
-// params.scope：ORDER_LIST_CLI_SCOPES 之一，缺省为全部订单（含售后 / 退款 / 已取消）
 export async function getOrderListView(page, params = {}, ctx = {}) {
   const query = { ...params, scope: params.scope ?? ORDER_LIST_DEFAULT_SCOPE };
   const result = await listOrders(page, query, ctx);
@@ -244,13 +237,19 @@ async function collectOrderRegions(page, ctx = {}) {
 }
 
 export async function getOrderStatsView(page, { size = 50, withRegions = false } = {}, ctx = {}) {
-  const remote = toRemoteOrderStatsView(await getOrderStats(page, ctx));
-  // 本地样本须包含售后订单（scope all），否则退款统计在请求层即被排除
-  const listResult = await listOrders(page, { page: 1, size, scope: 'all' }, ctx);
-  const local = toLocalOrderStatsView(computeOrderStats(listResult.orders));
+  const [statsOutcome, listOutcome, regionsOutcome] = await Promise.allSettled([
+    getOrderStats(page, ctx),
+    listOrders(page, { page: 1, size, scope: 'all' }, ctx),
+    withRegions ? collectOrderRegions(page, ctx) : Promise.resolve(null),
+  ]);
+  if (statsOutcome.status === 'rejected') throw statsOutcome.reason;
+  if (listOutcome.status === 'rejected') throw listOutcome.reason;
+  if (regionsOutcome.status === 'rejected') throw regionsOutcome.reason;
+  const remote = toRemoteOrderStatsView(statsOutcome.value);
+  const local = toLocalOrderStatsView(computeOrderStats(listOutcome.value.orders));
   const headline = statsHeadline(remote, local);
   if (!withRegions) return { headline, remote, local, mall_id: mallIdOf(ctx) };
-  const { regions, regionReason } = await collectOrderRegions(page, ctx);
+  const { regions, regionReason } = regionsOutcome.value;
   const regionsView = toOrderRegionsView(regions, { window: resolveRegionsWindow(regions) });
   const hints = [
     ...regionUnavailableHint(regionReason),
@@ -270,7 +269,6 @@ const ORDER_WINDOW_DEFAULT_DAYS = 30;
 const ORDER_WINDOW_PAGE_SIZE = DEFAULT_PAGE_SIZE;
 const DAY_SECONDS = 86400;
 
-// 按时间窗有界分页采集订单：options.scope 默认 'valid'（全部发货状态、仅无售后 = 销量口径）；需要退款数据的调用方传 'all'
 export async function collectOrdersWindow(page, ctx = {}, options = {}) {
   const scope = options.scope ?? 'valid';
   const pageSize = options.pageSize ?? ORDER_WINDOW_PAGE_SIZE;

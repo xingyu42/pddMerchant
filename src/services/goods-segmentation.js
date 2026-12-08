@@ -11,7 +11,6 @@ const EPSILON = 0.001;
 
 export { GOODS_SEGMENT_ITEM_FIELDS } from './views/goods-segmentation.js';
 
-// 事实性 headline：数量与数据完整性，不做好坏判断
 function segmentHeadline(windowDays, items, summary) {
   const { data_quality: quality } = summary;
   if (items.length === 0) return [`近 ${windowDays} 天无可统计商品`];
@@ -71,7 +70,6 @@ function segmentStockSummary(goods, items, ordersComplete) {
 
 export function segmentGoods(input, { windowDays = 30 } = {}) {
   const { goods = [], orders30d = [], promoRoi = null } = input;
-  // 分群把缺失的商品列表视为空列表。
   const dataQuality = scanQuality({ ...input, goods: input.goods ?? [] });
   const warnings = [];
   if (!dataQuality.goods_complete || !dataQuality.orders_complete) warnings.push('采集不完整，统计仅反映已采集数据');
@@ -97,7 +95,6 @@ export function segmentGoods(input, { windowDays = 30 } = {}) {
   };
 }
 
-// 推广 ROI 为可选补充：失败时不影响商品统计；金额单位警告随结果返回
 async function collectPromoRoi(page, ctx) {
   try {
     const report = await getPromoReport(page, {}, ctx);
@@ -111,7 +108,6 @@ async function collectPromoRoi(page, ctx) {
   }
 }
 
-// goods.segment 命令级结果：{ data: v2 视图, warnings }
 export async function getGoodsSegmentView(ctx, { days = 30, size = 50, maxPages = 10, usePromo = true } = {}) {
   const page = ctx.page;
   const runCollect = async (promoPage) => {

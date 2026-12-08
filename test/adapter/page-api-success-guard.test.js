@@ -3,8 +3,6 @@ import { readdirSync } from 'node:fs';
 import { describe, it } from 'vitest';
 import { isSuccessfulResponse } from '../../src/adapter/response-interpreter.js';
 
-// page-api 只拿到页面客户端拆壳后的 result，page-api-client 再合成 { success: true, errorCode: 0, result }。
-// fixture 用的是抓包外壳（errorCode 1000 / 1000000），覆盖不到这个合成形态，因此在这里统一守卫。
 const PAGE_API_SHAPE_SAMPLES = Object.freeze({
   'goods.publish.cost_template_list': { cost_template_list: [] },
 });

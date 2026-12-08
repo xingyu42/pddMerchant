@@ -1,5 +1,3 @@
-// 🚀 Promo 分组注册（design D-3）
-// 注：search/scene 推广已合并为「商品推广」（scenesType=9），对应命令已废弃删除。
 import { Option } from 'commander';
 import { lazyCommand } from '../lazy-command.js';
 import { integerArg } from '../option-parsers.js';

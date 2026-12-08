@@ -7,8 +7,7 @@ import { resolveCommandHandler } from './lazy-command.js';
 import { nonEmptyStringArg } from './option-parsers.js';
 import { mergeCommandOptions, registerCommands } from './registry/index.js';
 
-export { DEFAULT_RUN_CONCURRENCY, MAX_RUN_CONCURRENCY };
-export const MAX_PLAN_QUERIES = 50;
+const MAX_PLAN_QUERIES = 50;
 
 export const RUN_SCHEDULE_CATEGORIES = Object.freeze({
   CONCURRENT_READ: 'concurrent_read',
@@ -21,7 +20,6 @@ const MAX_PLAN_BYTES = 1024 * 1024;
 const EXCLUDED_MERCHANT_COMMANDS = new Set(['goods.publish']);
 const COMPOSITE_READ_COMMANDS = new Set(['diagnose.shop', 'goods.segment']);
 const SHOPS_LIST_COMMANDS = new Set(['shops.list']);
-// 访问 yingxiao 跨域页面或走整页 fetch 拦截的读命令保留独立标签页；其余纯 mms page-api 读命令共享会话锚点页。
 const ISOLATED_PAGE_READ_COMMANDS = new Set(['promo.roi', 'goods.profit', 'goods.traffic']);
 
 let cachedCommandCatalog = null;
@@ -390,10 +388,12 @@ export async function loadExecutionPlan(input = {}, io = {}) {
   }
 
   const commandCatalog = getCommandCatalog();
-  const parsedQueries = [];
-  for (let index = 0; index < rawEntries.length; index += 1) {
-    parsedQueries.push(await parseQueryEntry(rawEntries[index], index, commandCatalog, allAccounts));
-  }
+  const settled = await Promise.allSettled(
+    rawEntries.map((entry, index) => parseQueryEntry(entry, index, commandCatalog, allAccounts)),
+  );
+  const firstFailed = settled.find((item) => item.status === 'rejected');
+  if (firstFailed) throw firstFailed.reason;
+  const parsedQueries = settled.map((item) => item.value);
 
   const queries = assignQueryIds(parsedQueries);
   return {

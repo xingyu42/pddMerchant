@@ -53,7 +53,6 @@ export async function getReviewsView(ctx, { days = REVIEWS_REPORT.days.default }
     report.hints.push(...hintBuckets[0], ...hintBuckets[1], ...hintBuckets[2]);
     if (keywords === null && types === null && reviews === null) throw errors[2] ?? errors[1] ?? errors[0];
     if (reviews?.truncated) report.hint('list_truncated');
-    // 商品评分固定为近 30 日，与 days 无关；它的成败不影响命令整体成败。
     const goodsScores = await report.optional('goods_scores_unavailable', async () =>
       collectPages(ctx, REVIEWS_GOODS_SCORES, GOODS_SCORE_PAGING));
     if (goodsScores?.truncated) report.hint('goods_scores_truncated');
@@ -68,7 +67,6 @@ function resolveGoodsReviewsFilter({ all = false, minLength = null }) {
   return all ? { mode: 'all', min_length: null } : DEFAULT_GOODS_REVIEWS_FILTER;
 }
 
-// stars 为已校验的星级字符串数组，缺省为全部星级；goodsId 为正整数字符串，缺省为全店。
 export async function getGoodsReviewsView(ctx, { days = GOODS_REVIEWS_REPORT.days.default, goodsId = null,
   stars = null, all = false, minLength = null } = {}) {
   const filter = resolveGoodsReviewsFilter({ all, minLength });

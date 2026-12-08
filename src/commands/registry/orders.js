@@ -1,4 +1,3 @@
-// 📦 Orders 分组注册（design D-3）
 import { InvalidArgumentError, Option } from 'commander';
 import { lazyCommand } from '../lazy-command.js';
 import {

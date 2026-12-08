@@ -1,4 +1,3 @@
-// 🛠️ 项目内运行配置维护（无需鉴权、浏览器或有效运行配置）
 import { lazyCommand } from '../lazy-command.js';
 
 export function register(program, wireAction) {

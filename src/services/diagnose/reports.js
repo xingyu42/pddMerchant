@@ -1,4 +1,3 @@
-// diagnose.shop 命令级结果（输出契约 v2）：采集 → summarize（内部代码）→ 视图（标签 + headline）。
 import { getLogger } from '../../infra/logger.js';
 import { mallIdOf } from '../views/_shared.js';
 import { toShopView } from '../views/diagnose.js';
@@ -16,7 +15,6 @@ async function settleDimension(label, promise, log) {
   }
 }
 
-// 单个时间窗的全维度诊断；同时返回推广金额单位警告
 async function collectDiagnosis(ctx, { since, until, windowDays } = {}) {
   const page = ctx.page;
   const log = ctx.log ?? getLogger();

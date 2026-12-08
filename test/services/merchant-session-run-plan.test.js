@@ -212,7 +212,6 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       assert.notEqual(seen[0].pageId, seen[1].pageId);
       assert.notEqual(seen[0].pageSession, seen[1].pageSession);
 
-      // Release q0 while q1 is still in flight; q0 closing its pageSession must NOT close q1's sibling tab
       gates[0].resolve();
       await vi.waitFor(() => assert.equal(seen.length, 3));
       assert.equal(peakActive, 2);
@@ -238,11 +237,9 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       assert.deepEqual(seen.map((entry) => entry.correlationId).sort(), [
         'run-corr:q0', 'run-corr:q1', 'run-corr:q2', 'run-corr:q3',
       ]);
-      // Every isolated tab (non-primary) and sibling tab must be closed
       for (const pageRec of browser.createdPages.filter((p) => !p.isPrimary)) {
         assert.equal(pageRec.closed, true, `tab ${pageRec.id} leaked`);
       }
-      // Clean auth cookies -> zero post-session snapshot writeback
       assert.equal(browser.snapshotCalls.length, 0);
       assert.equal(loadAuthState(account.id).revision, 1);
     } finally {
@@ -296,7 +293,6 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       assert.equal(outcome.items.length, 7);
       assert.equal(outcome.items.every((item) => item.ok), true);
 
-      // Exclusive queries must start only after prior in-flight queries finish and run solo
       assert.equal(concurrentAtStart.comp, 1);
       assert.equal(concurrentAtStart.shops, 1);
       assert.equal(concurrentAtStart.write, 1);
@@ -306,7 +302,6 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       assert.ok(events.indexOf('end:shops') < events.indexOf('start:write'));
       assert.ok(events.indexOf('end:write') < events.indexOf('start:r2'));
       assert.ok(events.indexOf('end:write') < events.indexOf('start:r3'));
-      // Trailing concurrent reads should overlap again
       assert.ok(events.indexOf('start:r3') < events.indexOf('end:r2'));
     } finally {
       await runtime.closeAll();
@@ -389,15 +384,11 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
         { id: 'cross_1', mallId: '900002' },
         { id: 'restored', mallId: '900001' },
       ]);
-      // Cross-shop switch & subsequent restore both ran exclusively (active === 1)
       assert.equal(activeAt.cross_1, 1);
       assert.equal(activeAt.restored, 1);
-      // Same-mall short-circuited; only switch to 900002 and restore to 900001 occurred
       assert.deepEqual(switchSpy.mock.calls.map((c) => c[1]), ['900002', '900001']);
       assert.equal(browser.pageGotos.filter((g) => g.url === PDD_HOME).length, 2);
-      // Top-level mallId stays verifiedMallId ('900001')
       assert.equal(outcome.mallId, '900001');
-      // Cross-shop flag preserved -> skipped auth persistence with warning even after restore!
       assert.equal(session.crossShopSwitched, true);
       assert.equal(runtime.warnings.includes('auth_state_identity_mismatch'), true);
       assert.equal(browser.snapshotCalls.length, 0);
@@ -573,7 +564,6 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       assert.equal(outcome.items[3].error.code, 'E_BUSINESS');
       assert.equal(outcome.items[3].xhr_count, 2);
 
-      // Isolated tab of failing_query must still be closed!
       for (const pageRec of browser.createdPages.filter((p) => !p.isPrimary)) {
         assert.equal(pageRec.closed, true, `tab ${pageRec.id} leaked on error`);
       }
@@ -710,7 +700,6 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
 
     try {
       const session = await MerchantSession.open(runtime);
-      // cooldownThreshold is 2 in createLiveRuntime: first 2 calls trip cooldown, 3rd short-circuits before transport
       const outcome = await session.runPlan({ concurrency: 1, hasWrites: false, queries });
       await session.close({ persist: false });
 
@@ -718,7 +707,6 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       assert.equal(outcome.items[1].error.code, 'E_RATE_LIMIT');
       assert.equal(outcome.items[2].error.code, 'E_RATE_LIMIT');
       assert.equal(outcome.items[2].error.detail.cooldown_triggered, true);
-      // 4 attempts per 429 call x 2 calls = 8 transport calls; 3rd query short-circuited with 0 transport calls
       assert.equal(transport.calls.length, 8);
     } finally {
       await runtime.closeAll();
@@ -789,7 +777,6 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       await session.close({ persist: false });
 
       assert.equal(outcome.items.every((item) => item.ok), true);
-      // Only 1 primary page + 1 isolated tab for promo.roi
       assert.equal(browser.createdPages.length, 2);
       assert.equal(browser.createdPages.find((p) => p.id === promoPageId).closed, true);
     } finally {

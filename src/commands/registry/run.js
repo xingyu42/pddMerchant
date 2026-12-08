@@ -1,4 +1,3 @@
-// ⚡ 批量组合查询命令注册：pdd run
 import { lazyCommand } from '../lazy-command.js';
 import { integerArg, nonEmptyStringArg, preserveParseErrorCommand } from '../option-parsers.js';
 import { DEFAULT_RUN_CONCURRENCY, MAX_RUN_CONCURRENCY } from '../../services/views/run.js';

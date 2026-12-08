@@ -5,7 +5,6 @@ import {
   DELIVERY_CALIBER, DELIVERY_SOURCE_LABEL, diffDays, isAfterSalesCaseShipped, parseShanghaiDateTimeToSeconds, traceStatusLabel,
 } from './logistics.js';
 
-// 售后工作台的售后单状态独立于订单状态；重叠码取细分状态。
 const AFTER_SALES_TYPE_LABEL = Object.freeze({
   1: '退款', 2: '退款退货', 3: '换货', 4: '补寄', 5: '维修',
 });

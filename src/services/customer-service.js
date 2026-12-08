@@ -15,7 +15,6 @@ const SALES_LAG_DAYS = 3;
 const SALES_MAX_DAYS = 62;
 const withinWindow = (window) => (item) => item.statDate >= window.start_date && item.statDate <= window.end_date;
 
-// 区间汇总取平台的区间接口；逐日接口固定返回约 31 天，单独失败时保留汇总。
 async function collectSales(ctx, report, days) {
   const window = windowEndingDaysAgo(Math.min(days, SALES_MAX_DAYS), SALES_LAG_DAYS);
   const summary = await runEndpoint(ctx.page, CS_SALES_OVERVIEW,

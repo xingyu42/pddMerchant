@@ -24,7 +24,7 @@ function isSameOrigin(page, navUrl) {
   }
 }
 
-async function awaitWithSignal(promise, signal, timeoutMs = Infinity) {
+export async function raceWithAbort(promise, { signal, timeoutMs = Infinity } = {}) {
   throwIfAborted(signal);
   const hasTimeout = Number.isFinite(timeoutMs);
   if (hasTimeout && timeoutMs <= 0) throw timeoutError();
@@ -83,18 +83,6 @@ function rethrowOrWrapNavigationError(err, endpoint, navUrl, ctx) {
   });
 }
 
-/**
- * Navigate a page to `navUrl` with remaining-budget clamping, AbortSignal
- * propagation, and unified `E_NETWORK` wrapping.
- *
- * @param {object} page - Playwright page
- * @param {string|undefined} navUrl - Target navigation URL
- * @param {object} meta - Endpoint spec (name, nav, navTimeout)
- * @param {object} ctx - Execution context (signal, deadlineAt, clock)
- * @param {object} [options]
- * @param {boolean} [options.skipIfSameOrigin=false] - Skip goto when page origin matches navUrl
- * @returns {Promise<boolean>} Whether navigation was executed
- */
 export async function navigatePageWithBudget(page, navUrl, meta, ctx = {}, { skipIfSameOrigin = false } = {}) {
   if (!navUrl) return false;
   throwIfAborted(ctx?.signal);
@@ -110,7 +98,7 @@ export async function navigatePageWithBudget(page, navUrl, meta, ctx = {}, { ski
       : null;
     if (inFlight && inFlight.origin === targetOrigin) {
       try {
-        await awaitWithSignal(inFlight.promise, ctx?.signal, remaining);
+        await raceWithAbort(inFlight.promise, { signal: ctx?.signal, timeoutMs: remaining });
         return false;
       } catch (err) {
         rethrowOrWrapNavigationError(err, endpoint, navUrl, ctx);
@@ -122,7 +110,7 @@ export async function navigatePageWithBudget(page, navUrl, meta, ctx = {}, { ski
   const gotoOptions = { waitUntil: meta?.nav?.waitUntil ?? 'domcontentloaded', timeout };
   try {
     const navigation = startOriginNavigation(page, navUrl, gotoOptions, targetOrigin);
-    await awaitWithSignal(navigation, ctx?.signal);
+    await raceWithAbort(navigation, { signal: ctx?.signal });
     return true;
   } catch (err) {
     rethrowOrWrapNavigationError(err, endpoint, navUrl, ctx);
@@ -160,16 +148,6 @@ async function waitForReadyElement(page, meta, ctx, log) {
   }
 }
 
-/**
- * Shared lifecycle for a single fetch/legacy endpoint attempt.
- *
- * @param {object} options
- * @param {object} options.meta - Endpoint spec
- * @param {object} [options.params={}] - Request params
- * @param {object} [options.ctx={}] - Execution context (page, log, navUrl, pageSession, signal, deadlineAt)
- * @param {object} [options.transport={}] - Grouped transport hooks ({ prepare, cleanup, trigger })
- * @returns {Promise<Response>} First XHR response matching urlPattern
- */
 export async function executeAttempt({
   meta,
   params = {},

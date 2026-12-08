@@ -9,7 +9,7 @@ import { assertMerchantVerified, boundMerchantMallId } from '../infra/auth-task.
 import { PddCliError, ExitCodes } from '../infra/errors.js';
 import { recover } from './auto-relogin.js';
 import { decideRelogin } from './relogin-policy.js';
-import { toRunResultItem } from './views/run.js';
+import { DEFAULT_RUN_CONCURRENCY, MAX_RUN_CONCURRENCY, toRunResultItem } from './views/run.js';
 
 export const READONLY_LEASE_TIMEOUT_MS = 60_000;
 export const WRITE_LEASE_TIMEOUT_MS = 15_000;
@@ -623,7 +623,10 @@ export async function executeSessionPlan(state, plan, options = {}) {
       exitCode: ExitCodes.GENERAL,
     });
   }
-  const concurrency = Math.min(4, Math.max(1, Number.isInteger(plan?.concurrency) ? plan.concurrency : 3));
+  const concurrency = Math.min(
+    MAX_RUN_CONCURRENCY,
+    Math.max(1, Number.isInteger(plan?.concurrency) ? plan.concurrency : DEFAULT_RUN_CONCURRENCY),
+  );
   const queries = Array.isArray(plan?.queries) ? plan.queries : [];
   const effectiveSignal = options.signal ?? state.runtime.signal;
   const resultsByIndex = new Array(queries.length);

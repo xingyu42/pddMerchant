@@ -44,7 +44,6 @@ async function collectOrderAfterSalesRawCases(ctx, orderSn) {
   const report = createReport(ctx, AFTER_SALES_REPORT);
   const searchText = String(orderSn);
   let requestCount = 0;
-  // 分页失败并降级时，仍保留已经尝试的请求次数。
   const result = await report.optional('cases_unavailable', () =>
     collectAfterSalesPages(ctx, { searchText }, (count) => { requestCount = count; }));
   if (result === null) {

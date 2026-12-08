@@ -20,7 +20,6 @@ export async function getTrafficView(ctx, { days = TRAFFIC_REPORT.days.default }
   return runReport(ctx, TRAFFIC_REPORT, { days }, async (report) => {
     const historyPromise = (async () => {
       const window = await readTrafficWindow(ctx, days);
-      report.window = window;
       const { start_date: start, end_date: end } = window;
       const rows = await runEndpoint(ctx.page, TRAFFIC_OVERVIEW, { beginDate: start, endDate: end }, ctx);
       return { window, start, end, rows };

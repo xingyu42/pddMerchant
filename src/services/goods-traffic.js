@@ -39,7 +39,6 @@ export async function getGoodsTrafficView(ctx, { days = GOODS_TRAFFIC_REPORT.day
     validateGoodsId(goodsId);
     const queryType = GOODS_TRAFFIC_REPORT.days.choices[days];
     const window = await readTrafficWindow(ctx, days);
-    report.window = window;
     const { rows, total, truncated } = await collectGoods(ctx, window, queryType, goodsId);
     report.hint('promo_caliber');
     report.hint('non_promo_caliber');

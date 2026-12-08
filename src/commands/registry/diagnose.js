@@ -1,4 +1,3 @@
-// 🩺 Diagnose 分组注册（design D-3）
 import { lazyCommand } from '../lazy-command.js';
 import { withReportDays } from '../option-parsers.js';
 import { TRAFFIC_REPORT } from '../../services/views/traffic.js';

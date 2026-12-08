@@ -57,7 +57,7 @@ function mergePayload(origPostData, payload) {
       return mergePlainObjects(origPayload, payload);
     }
   } catch {
-    // 非 JSON body，维持整替模式
+    return payload;
   }
   return payload;
 }
@@ -388,7 +388,6 @@ export class EndpointClient {
     this._cooldownState.map.delete(name);
   }
 
-  // 传输只提供 HTTP 状态和上游响应体，fixture、内存与浏览器共用后续判定、归一化和冷却记账。
   async send(spec, params = {}, ctx = {}) {
     let pageApiRequest = null;
     if (resolveEndpointStrategy(spec).strategy === 'page-api') {

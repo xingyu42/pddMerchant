@@ -1,4 +1,3 @@
-// 👤 Account 分组注册（design D-3）
 import { lazyCommand } from '../lazy-command.js';
 
 export function register(program, wireAction) {
