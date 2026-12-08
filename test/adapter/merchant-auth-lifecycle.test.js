@@ -12,7 +12,7 @@ import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { executeSingle } from '../../src/commands/runner/single-lifecycle.js';
 
 const control = vi.hoisted(() => ({ state: null, mallId: 900001, selectedMallId: 900001, login: true, malformed: false,
-  page: null, browserCalls: 0, outcome: null, snapshots: [], originalContext: null, failPage: false, candidateState: null,
+  page: null, browserCalls: 0, outcome: null, snapshots: [], sessions: [], originalContext: null, failPage: false, candidateState: null,
   spawnDetached: null }));
 
 vi.mock('../../src/adapter/password-login.js', () => ({
@@ -20,7 +20,7 @@ vi.mock('../../src/adapter/password-login.js', () => ({
     assert.ok(task.deadlineAt - Date.now() > 60000);
     assert.ok(task.deadlineAt - Date.now() <= TIMEOUTS.LOGIN_PASSWORD - TIMEOUTS.LOGIN_PASSWORD_RESERVE);
     if (control.outcome?.outcome === 'success') {
-      page.context().session.cookies.push({ name: 'PASS_ID', value: 'synthetic-new-session' });
+      page.context().session.cookies.push({ name: 'PASS_ID', value: 'synthetic-new-session', domain: '.pinduoduo.com', path: '/' });
       control.candidateState = structuredClone(page.context().session);
       control.login = true;
     }
@@ -43,18 +43,37 @@ function createBrowserOverride() {
     control.snapshots.push({ input: structuredClone(state), context });
     return context;
   };
-  const openSession = async () => {
+  const openSession = async (options = {}) => {
     control.browserCalls++;
-    control.page = { goto: vi.fn(async () => {}), close: vi.fn(async () => {}) };
     const browser = {};
-    const context = { storageState: async () => structuredClone(control.state), browser: () => browser, close: vi.fn(async () => {}) };
+    const useDynamicState = options.storageState == null || options.storageState === control.state;
+    const sessionState = structuredClone(options.storageState ?? control.state);
+    const context = {
+      session: sessionState,
+      cookies: async () => structuredClone((useDynamicState ? control.state : sessionState).cookies),
+      storageState: async () => structuredClone(useDynamicState ? control.state : sessionState),
+      browser: () => browser,
+      close: vi.fn(async () => {}),
+      newPage: vi.fn(async () => {
+        if (control.failPage) throw new Error('synthetic private browser error');
+        return { context: () => context, close: vi.fn(async () => {}), goto: vi.fn(async () => {}) };
+      }),
+    };
+    control.page = { context: () => context, goto: vi.fn(async () => {}), close: vi.fn(async () => {}) };
     control.originalContext = context;
-    return {
+    let closed = false;
+    const session = {
       page: control.page,
       context,
-      close: async () => {},
+      close: vi.fn(async () => {
+        if (closed) return;
+        closed = true;
+        await context.close();
+      }),
       createSnapshotContext: (state) => createSnapshotContext(browser, state),
     };
+    control.sessions.push({ input: structuredClone(options.storageState ?? null), session });
+    return session;
   };
   return {
     openSession,
@@ -84,9 +103,9 @@ function createDaemonProcessOverride() {
 let accountId;
 beforeEach(async () => {
   accountId = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true }).id;
-  control.state = { cookies: [{ name: 'PASS_ID', value: 'synthetic' }], origins: [] };
+  control.state = { cookies: [{ name: 'PASS_ID', value: 'synthetic', domain: '.pinduoduo.com', path: '/' }], origins: [] };
   control.mallId = 900001; control.selectedMallId = 900001; control.login = true; control.malformed = false; control.browserCalls = 0;
-  control.outcome = null; control.snapshots = []; control.failPage = false; control.candidateState = null; control.spawnDetached = null;
+  control.outcome = null; control.snapshots = []; control.sessions = []; control.failPage = false; control.candidateState = null; control.spawnDetached = null;
   attemptPasswordLogin.mockClear();
   saveAuthStateSnapshot(control.state, accountId);
   mockMerchantProbeTransport(() => ({ mallId: control.mallId, mallName: 'Shop', login: control.login, malformed: control.malformed }));
@@ -97,7 +116,7 @@ async function runOperation(run, opts = {}, {
   needsMall = 'none',
   runtimeConfig = {
     rateLimitQps: 3, rateLimitBurst: 3, cooldownThreshold: 3, cooldownMs: 1000,
-    passwordReloginMinIntervalMs: 1800000,
+    passwordReloginMinIntervalMs: 1800000, mallIdStrictParse: true,
   },
 } = {}) {
   const runtime = await composeCommandRuntime({
@@ -153,6 +172,31 @@ describe('live merchant command authentication lifecycle', () => {
     assert.equal(loadAuthState(accountId).state.merchant_auth.mall_id, '900001');
   });
 
+  it('skips post-command snapshot and persistence when bound auth-scoped cookies are unchanged', async () => {
+    const bound = {
+      ...control.state,
+      merchant_auth: {
+        version: 1,
+        mall_id: '900001',
+        usable: true,
+        check_verdict: 'verified',
+        scope: 'shop_read',
+        checked_at: '2026-12-08T00:00:00.000Z',
+        last_check: { verdict: 'verified', reason: 'shop_read', checked_at: '2026-12-08T00:00:00.000Z' },
+      },
+    };
+    saveAuthStateSnapshot(bound, accountId);
+    const beforeRevision = loadAuthState(accountId).revision;
+    const beforeRequests = https.request.mock.calls.length;
+
+    const envelope = await runOperation(async () => ({ receipt: 'clean' }));
+    assert.equal(envelope.ok, true);
+    assert.deepEqual(envelope.meta.warnings, []);
+    assert.equal(control.snapshots.length, 0);
+    assert.equal(https.request.mock.calls.length - beforeRequests, 3);
+    assert.equal(loadAuthState(accountId).revision, beforeRevision);
+  });
+
   it('does not run business when login is unconfirmed, and preserves old cookies', async () => {
     control.malformed = true;
     const run = vi.fn(async () => ({}));
@@ -175,10 +219,12 @@ describe('live merchant command authentication lifecycle', () => {
     assert.deepEqual(saved.cookies, control.state.cookies);
     assert.equal(saved.merchant_auth.last_check.verdict, 'rejected');
     const requests = https.request.mock.calls.length;
+    const browserCalls = control.browserCalls;
     control.login = true;
     const second = await runOperation(run);
     assert.equal(second.error.code, 'E_AUTH_EXPIRED');
     assert.equal(https.request.mock.calls.length, requests);
+    assert.equal(control.browserCalls, browserCalls);
     assert.equal(run.mock.calls.length, 0);
   });
 
@@ -236,8 +282,8 @@ describe('live merchant command authentication lifecycle', () => {
     control.selectedMallId = 900002;
     const envelope = await runOperation(
       async () => ({ receipt: 'complete' }),
-      {},
-      { name: 'test.switched', needsMall: 'current', runtimeConfig: { rateLimitQps: 3, rateLimitBurst: 3, cooldownThreshold: 3, cooldownMs: 1000 } },
+      { mall: '900002' },
+      { name: 'test.switched', needsMall: 'switch', runtimeConfig: { rateLimitQps: 3, rateLimitBurst: 3, cooldownThreshold: 3, cooldownMs: 1000, mallIdStrictParse: true } },
     );
     assert.equal(envelope.ok, true);
     assert.ok(envelope.meta.warnings.includes('auth_state_identity_mismatch'));
@@ -350,8 +396,8 @@ describe('live merchant command authentication lifecycle', () => {
     assert.equal(getReloginState(accountId).reason, 'verify_failed');
     assert.equal(getReloginState(accountId).status, 'available');
     assert.equal(run.mock.calls.length, 0);
-    const loginContext = control.snapshots.find((entry) => entry.context.newPage.mock.calls.length > 0);
-    assert.equal(loginContext.context.close.mock.calls.length, 1);
+    assert.equal(control.browserCalls, 1);
+    assert.equal(control.sessions.at(-1).session.context.close.mock.calls.length, 1);
     assert.deepEqual(loadAuthState(accountId).state.cookies, control.state.cookies);
   });
 

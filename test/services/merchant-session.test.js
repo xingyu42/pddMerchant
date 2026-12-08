@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { it, vi } from 'vitest';
+import { describe, it, vi } from 'vitest';
 import * as autoRelogin from '../../src/services/auto-relogin.js';
-import { withMerchantAuthUpdate } from '../../src/adapter/merchant-auth-storage.js';
+import { withMerchantAuthUpdate, commitMerchantCandidate } from '../../src/adapter/merchant-auth-storage.js';
 import { insertAccount } from '../../src/infra/account-store.js';
 import { createCandidateSeal } from '../../src/infra/candidate-seal.js';
 import { loadAuthState, saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { checkMerchantSession } from '../../src/services/merchant-session.js';
+import { setAccountPassword } from '../../src/services/relogin-policy.js';
 import { createInMemoryAuthPort, createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
 
 const checkedAt = '2026-11-07T00:00:00.000Z';
@@ -148,4 +149,41 @@ it('patrol mode passes retainContext: false to auto-relogin', async () => {
   } finally {
     await sessionHandle.close();
   }
+});
+
+describe('auto-relogin recover fast-path retention metadata', () => {
+  it('returns owned session, createSnapshotContext, and authoritative identity when session is null and retainContext is true', async () => {
+    const { account, seal, authPort, clock } = setup('verified', { authoritative: true });
+    setAccountPassword(account.id, { loginName: 'synthetic-user', password: 'synthetic-password' });
+    const browserRuntime = createInMemoryBrowserRuntime();
+
+    await withMerchantAuthUpdate(account.id, async (tx) => {
+      const replacement = await autoRelogin.recover({
+        tx,
+        runtime: { clock, runtimeConfig: { passwordReloginMinIntervalMs: 1_800_000 } },
+        session: null,
+        authPort,
+        browserPort: browserRuntime,
+        seal,
+        commit: commitMerchantCandidate,
+        clock,
+        retainContext: true,
+        passwordLogin: async (page) => {
+          await page.context().addCookies([{ name: 'PASS_ID', value: 'fresh-pass', domain: '.pinduoduo.com', path: '/' }]);
+          return { outcome: 'success' };
+        },
+      });
+      try {
+        assert.ok(replacement.context);
+        assert.ok(replacement.page);
+        assert.ok(replacement.session);
+        assert.equal(typeof replacement.session.createSnapshotContext, 'function');
+        assert.equal(typeof replacement.createSnapshotContext, 'function');
+        assert.deepEqual(replacement.identity, { mallId: '900001', displayName: 'Shop' });
+        assert.equal(browserRuntime.launches.length, 1);
+      } finally {
+        await replacement.close();
+      }
+    }, { clock, seal });
+  });
 });
