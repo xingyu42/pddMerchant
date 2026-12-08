@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed — 2026-12-08 (design agreed via `/grill-with-docs` and Agent compatibility synthesis; implementation in progress on `feat/merchant-session-run`)
+Accepted — 2026-12-08 (implemented across Tickets 01–05 on `feat/merchant-session-run`: browser-free preflight `AuthPort.checkMerchant({ scope: 'shop_read' })`, `Auth-Scoped Cookie Change` dirty-check, readonly lease wait budget, `MerchantSession` deep module, `pdd run` execution plan with bounded concurrency & serial barriers, specs/agent docs sync, and full `npm run check` (`knip` + Vitest) verification)
 
 ## Context
 
@@ -55,6 +55,6 @@ Additionally:
 
 ## Consequences
 
-- Single-command overhead drops from 5–22 s to ~2.5–4.5 s; 10 known queries via `pdd run` drop from ~80–120 s to ~5–8 s while preserving single-process isolation and ADR 0003 boundaries.
-- Existing tests asserting post-command writeback without cookie mutation, `detectCurrentMall` without `--mall`, or serial 1-request `probeMerchantShop` failure must be updated to reflect the new contracts alongside new coverage for fast-fail, parallel preflight cleanup, dirty-check skip/commit, readonly lease budgets, and `pdd run`.
-- Spec documents (`.trellis/spec/adapter/auth-mall-context.md`, `runtime-lifecycle.md`, `command-contracts.md`, `runner-lifecycle.md`, `envelope-errors-output.md`) and `skills/pdd-cli/` must be updated in lockstep with implementation.
+- Single-command cold-start overhead is reduced from 5–22 s to ~2.5–4.5 s (removing upfront `createSnapshotContext`, blind `mall-reader` XHR/DOM probing when `--mall` is omitted, upfront `PDD_HOME` navigation for non-home endpoints, and clean-session post-command persistence); 10 known queries via `pdd run` share a single `MerchantSession` (~5–8 s expected) while preserving single-process isolation and ADR 0003 boundaries (real-account timing confirmation remains gated on explicit user authorization).
+- Existing tests asserting post-command writeback without cookie mutation, `detectCurrentMall` without `--mall`, or serial 1-request `probeMerchantShop` failure have been updated alongside new coverage for deterministic fast-fail, parallel preflight cleanup, dirty-check skip/commit, readonly lease budgets, `MerchantSession` lifecycle, and `pdd run` concurrency/barriers/E2E (`npm run check` green).
+- Spec documents (`.trellis/spec/adapter/auth-mall-context.md`, `.trellis/spec/architecture/runtime-lifecycle.md`, `.trellis/spec/commands/command-contracts.md`, `.trellis/spec/commands/runner-lifecycle.md`, `.trellis/spec/infra/envelope-errors-output.md`), `docs/architecture-overview.md`, and `skills/pdd-cli/{SKILL.md,operations.md}` are synced with the implemented contracts.

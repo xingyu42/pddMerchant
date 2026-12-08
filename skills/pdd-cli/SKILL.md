@@ -22,7 +22,7 @@ pdd <command> [options] --json
 
 全局选项写在子命令前：`--json` / `--timeout <ms>` / `--mall <id>` / `--account <slug>` / `--consumer-account <昵称|手机号|slug>` / `--all-accounts` / `--headed` / `--verbose` / `--no-color`。各命令参数以 `pdd <command> --help` 为准；数据、配置与文件参数的路径基准见 [operations.md](operations.md)。
 
-- **同账号并发约束**：不要对同一商家账号并行启动多个独立 `pdd` 进程（会争抢账号独占租约并重复冷启 Chromium）；需一次拉取多项商家数据时，合并为单条 `pdd run` 共享单次会话与限流器执行。
+- **同账号并发约束**：禁止对同一商家账号并行启动多个独立 `pdd` 进程（会争抢 SQLite 账号独占租约触发 `E_LOCK_TIMEOUT`，并重复冷启多个 Chromium 绕过共享限流器）；需一次拉取多项商家数据时，必须合并为单条 `pdd run` 计划，在单个商家会话内共享 1 次冷启、1 次预检与 1 个限流器。偶发同账号并发只读命令的租约等待上限跟随 `--timeout` 剩余预算（最高 60 秒；写命令默认 15 秒）。
 
 ## 读取结果
 
@@ -30,10 +30,10 @@ pdd <command> [options] --json
 {"ok":true,"command":"orders.list","data":{"headline":["近 7 天共 22 单，本页 20 单"],"items":[],"total":22,"mall_id":"900001"},"error":null,"meta":{"v":2,"exit_code":0,"latency_ms":812,"warnings":[]}}
 ```
 
-- `ok:false` 时 `error` 含 `code` / `message`，可能带 `hint` / `detail`，`data` 为 `null`。`meta.warnings` 可能带待办事项（如 `account_action_required`、`daemon_not_running`）。
+- `ok:false` 时 `error` 含 `code` / `message`，可能带 `hint` / `detail`；普通单命令失败时 `data` 为 `null`，`--all-accounts` 与 `pdd run` 在部分/全部失败时仍保留结构化 `data`。`meta.warnings` 可能带待办事项（如 `account_action_required`、`daemon_not_running`）。
 - `data` 恒为对象并含 `headline`；键名 snake_case；金额 `_yuan`（元）；比率 `_pct`（0–100）；时间 `_at`（北京时间 `YYYY-MM-DD HH:mm:ss`）；未知枚举显示 `未知(<code>)`；ID/单号为字符串。
-- `--all-accounts` 返回 `{ headline, accounts: { <slug>: { ok, data | error, latency_ms } }, summary }`。
-- `pdd run` 返回 `{ headline, results: [{ id, command, ok, exit_code, data, error, warnings, latency_ms, xhr_count }], summary: { total, attempted, succeeded, failed }, mall_id }`；部分失败返回退出码 `7`（`E_PARTIAL`）并保留全部成功子项数据，全部失败返回最高严重级退出码（`E_RUN_ALL_FAILED`）。
+- `--all-accounts` 返回 `{ headline, accounts: { <slug>: { ok, data?, error?, latency_ms } }, summary }`；若单账号内 `pdd run` 部分失败，该账号同时保留 `data` 与 `error` 并向上传播退出码 `7`。
+- `pdd run` 返回 `{ headline, results: [{ id, command, ok, exit_code, data, error, warnings, latency_ms, xhr_count }], summary: { total, attempted, succeeded, failed }, mall_id }`（`results[]` 严格保持输入顺序）；部分失败（含 `goods.update.batch` 内部返回退出码 `7` 或中断未跑完）返回退出码 `7`（`E_PARTIAL`）并保留全部成功子项数据，全部失败返回最高严重级退出码（`E_RUN_ALL_FAILED`）。
 
 | 退出码 | 含义 | 处理 |
 |---|---|---|
@@ -44,7 +44,7 @@ pdd <command> [options] --json
 | 4 | 限流 | 连续 3 次 429 触发 5 分钟全局冷却，等待后重试 |
 | 5 | 网络 | 含 `E_AUTH_CHECK_INDETERMINATE`（登录态仍可能有效），稍后重试 |
 | 6 | 业务错误 | 如店铺无权限或字体混淆拒识，按提示转告用户 |
-| 7 | 部分成功 | 逐项检查结果 |
+| 7 | 部分成功 | 逐项检查结果（`--all-accounts` 的 `accounts` 或 `pdd run` 的 `results[]`） |
 
 ### 转述结果
 
@@ -61,9 +61,9 @@ pdd run orders.list goods.list --json                                  # 简写�
 pdd run --plan <plan.json|-> [--concurrency 2] --json                  # 从文件或 stdin 读取结构化查询计划
 ```
 
-- 在单个商家会话内共享 1 次浏览器启动、1 次预检与 1 个限流器；普通只读查询在独立标签页上有界并发（`--concurrency 1..4`，默认 `2`），复合多标签报表（`diagnose.shop`、`goods.segment`）、`shops.list`、轻量写命令（`goods.update.*`）与跨店 `--mall` 切换（及切回默认店）经独占串行屏障执行。
-- `--plan <file|->` 支持 JSON 数组或 `{ concurrency?, queries: [{ id?, command, args?, mall? } | { id?, argv, mall? }] }`（1–50 条，UTF-8 ≤ 1 MiB）；进入账号解析与浏览器启动前完成全量校验，非法参数/计划返回 `E_USAGE`（退出码 `2`）。
-- 排除 `goods.publish`、全部 `local`/`maintenance` 命令、嵌套 `run` 与 `--headed`；可配合 `--all-accounts` 按账号执行只读计划（混入写命令将前置拒绝）。
+- 在单个商家会话内共享 1 次浏览器启动、1 次前置预检与 1 个限流器；普通只读查询在独立标签页上有界并发（`--concurrency 1..4`，默认 `2`，CLI 参数优先于计划内 `concurrency`），复合多标签报表（`diagnose.shop`、`goods.segment`）、`shops.list`、轻量写命令（`goods.update.*`）与跨店 `--mall` 切换（以及后续恢复回默认店）经独占串行屏障执行。
+- 简写模式用点号命令名（如 `orders.list`）；`--plan <file|->` 与位置命令互斥（文件路径按当前工作目录解析，`-` 从 stdin 读取），支持 JSON 数组或 `{ concurrency?, queries: [{ id?, command, args?, mall? } | { id?, argv, mall? }] }`（1–50 条，UTF-8 ≤ 1 MiB；缺省 `id` 唯一时取命令名、重复时取 `<command>#<序号>`；`mall` 与 `args` 内 `--mall` 互斥）。每条子查询复用独立 Commander 校验树，在账号解析与浏览器启动前全量校验，非法计划或参数直接返回 `E_USAGE`（退出码 `2`，`xhr_count: 0`）。
+- 排除 `goods.publish`、全部 `local`/`maintenance` 命令（`login`、`doctor`、`account.*`、`config.*`、`daemon.*`、`goods.cost.*`、`goods.source.fetch`）、嵌套 `run`、顶层 `--headed` 与子查询内全局标志（`--account`/`--all-accounts`/`--headed`/`--json`/`--timeout`）；可配合 `--all-accounts` 按账号执行只读计划（混入 `goods.update.*` 等写命令将前置拒绝）。
 
 ### 鉴权与环境
 
@@ -171,4 +171,4 @@ pdd daemon start|status|stop|restart|run|link [--account <slug>]
 ## 登录失效与运维
 
 - **凭证红线**：密码、登录名与验证码只由用户本人在控制台输入，聊天中绝不索要。`daemon link` 返回的一次性凭证链接只原样转给用户本人，不写入文件、日志或其他会话。
-- **遇到以下情况先读 [operations.md](operations.md)**：退出码 `3` / `5`；错误码 `E_AUTH_*`、`E_MASTER_KEY_*`、`E_SECRET_DECRYPT_FAILED`、`E_PASSWORD_LOGIN_FORM_CHANGED`、`E_DAEMON_NOT_RUNNING`、`E_CHROMIUM_MISSING`；`meta.warnings` 含 `account_action_required` / `daemon_not_running`；命令挂起或疑似风控；配置控制台反代、自动巡航、日志路径、上货代理或 fixture Mock 模式。
+- **遇到以下情况先读 [operations.md](operations.md)**：退出码 `3` / `5`；错误码 `E_AUTH_*`、`E_LOCK_TIMEOUT`、`E_MASTER_KEY_*`、`E_SECRET_DECRYPT_FAILED`、`E_PASSWORD_LOGIN_FORM_CHANGED`、`E_DAEMON_NOT_RUNNING`、`E_CHROMIUM_MISSING`；`meta.warnings` 含 `account_action_required` / `daemon_not_running`；命令挂起或疑似风控；配置控制台反代、自动巡航、日志路径、上货代理或 fixture Mock 模式。

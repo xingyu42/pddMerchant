@@ -2,7 +2,7 @@
 
 ## 1. Scope / Trigger
 
-适用于修改 `bin/pdd.js`、command registry、`withCommand()`、runner internals、fixture runtime、batch executor、signal/fatal handler、envelope finalization 的工作。
+适用于修改 `bin/pdd.js`、command registry（`src/commands/registry/index.js`）、`withCommand()`、runner internals、`MerchantSession`（`src/services/merchant-session.js`、`src/services/merchant-session-runtime.js`）、`pdd run`（`src/commands/run.js`、`src/commands/run-plan.js`）、fixture runtime、batch executor、signal/fatal handler、envelope finalization 的工作。
 
 ## 2. Signatures
 
@@ -10,17 +10,24 @@
 
 ```text
 node bin/pdd.js <domain> <command> [flags]
-  -> registry/<domain>.js register(program, wireAction)        注册先于解析
+  -> registry/index.js registerCommands(program, wireAction)   统一注册全部域命令与 pdd run（先于解析）
   -> program.parseAsync()                                      解析全局与命令选项
        option parser 抛 InvalidArgumentError -> exitOverride -> E_USAGE envelope（exit 2，不进入 runner）
-  -> wireAction(cmd, name, runFn, { runtimeConfigPolicy })     合并选项、加载运行配置与 logger、注入 shutdown signal
-  -> withCommand(spec) -> executeSingle | executeBatch（allAccounts && needsAuth）
+  -> wireAction(cmd, name, runFn, { runtimeConfigPolicy })     合并选项（mergeCommandOptions）、加载运行配置与 logger、注入 shutdown signal
+  -> withCommand(spec) -> 可选 pre-auth prepareOpts（如 pdd run 在账号/浏览器前用独立 Commander 校验计划）
+       -> executeSingle | executeBatch（allAccounts && needsAuth）
        executeSingle: resolveAccount -> armDeadline ->
-         needsBrowser:false && !needsAuth -> executeWithoutBrowser
-         runtime.mode === 'fixture'       -> executeFixture
-         otherwise live: withMerchantAuthUpdate 租约 -> withBrowser -> checkMerchantSession
-           -> 打开 PDD_HOME -> resolveMallContext / switchTo -> createPageSession + EndpointClient
-           -> run(ctx) -> pageSession.closeAll -> 复核并持久化登录态
+         needsBrowser:false && !needsAuth   -> executeWithoutBrowser
+         spec.runSession（如 pdd run）      -> MerchantSession.open(runtime, { readOnly, headed }) -> spec.runSession -> session.close({ persist })（Live 与 Fixture 统一走 MerchantSession）
+         runtime.mode === 'fixture'         -> executeFixture
+         live + needsAuth:false             -> executeUnauthenticatedLive（withSession -> resolveUnauthenticatedMall -> pageSession -> spec.run）
+         live + needsAuth:true（默认单命令）-> MerchantSession.open(runtime, { readOnly, headed }):
+             1) withMerchantAuthUpdate 账号租约（只读上限 60s 随 --timeout 裁剪，写 15s）
+             2) 确定性前置快失败：bound_mall_id 冲突 / known_rejected / Live 缺 PASS_ID 经 decideRelogin({ decrypt: false })：fail 则 0 次启动 Chromium；attempt 则以设备态单次启动重登
+             3) 并行发起 browser.openSession 与无浏览器前置预检 AuthPort.checkMerchant({ scope: 'shop_read' })（含 tagOutcome 吸收拒绝与失败/超时结构化清理）
+             4) 构造权威 defaultMallCtx（source: 'verified_shop_endpoint'）；延迟 PDD_HOME 导航（仅 shops.list 与跨店 --mall 导航；同店 --mall 短路）
+             5) session.run(spec, opts)（单命令复用主标签页）或 session.runPlan(plan)（pdd run：只读有界并发 1..4 默认 2 独立标签页 + 独立 pageSession + 共享 EndpointClient；diagnose.shop / goods.segment / shops.list / goods.update.* / 跨店 --mall 及切回默认店走独占串行屏障）
+             6) session.close({ persist }): 关闭主标签页 -> hasAuthScopedCookieChange 脏检 -> 仅脏且未跨店切换时 browser snapshot verifyAndSeal + CAS 写库 -> 关浏览器 -> 释放租约
   -> service 编排领域流程；adapter 经 endpoint client 传输（fixture 模式替换 send）
   -> runner/envelope-finalizer.js finalizeSuccess / finalizeError -> emitOnce（infra/output.js）
   -> process exits with ExitCodes 0-7；信号 130/143
@@ -53,6 +60,9 @@ export const run = withCommand({
 - Signal/fatal errors MUST map to a valid `PddCliError` / `ExitCodes` envelope where possible。
 - Fixture mode MUST bypass real browser/platform calls while preserving command envelope semantics。
 - `executeSingle` MUST await live execution inside its timer-owning `try/finally`; returning an unawaited promise clears the deadline too early. Clear timers and composed-signal listeners only after execution settles.
+- `MerchantSession` (`src/services/merchant-session.js` + `src/services/merchant-session-runtime.js`) is the single deep module owning one merchant account lease, deterministic pre-launch fast-fail, parallel preflight + Chromium launch with rejection-absorbing teardown, authoritative `defaultMallCtx` / lazy `PDD_HOME` navigation, single (`session.run`) and multi-query (`session.runPlan`) execution, and `hasAuthScopedCookieChange` dirty-check persistence on `session.close()`. Both Live and Fixture modes remain strictly module-isolated (Live never imports `adapter/fixtures/*`; Fixture never imports `patchright`).
+- `pdd run` executes multiple merchant sub-queries inside one `MerchantSession` (`spec.runSession`) with pre-auth plan validation (`spec.prepareOpts` -> `E_USAGE` exit 2, `xhr_count: 0` before account/browser work): `concurrent_read` queries run with bounded concurrency (`1..4`, default `2`) on isolated tabs (`context.newPage()` + per-query `createPageSession` + child `correlation_id: ${parent}:q${index}` + shared `EndpointClient`), while `composite_read` (`diagnose.shop`, `goods.segment`), `shops_list` (`shops.list`), `write` (`goods.update.*`), and cross-shop `--mall` switches (plus restoring `verifiedMallId` for subsequent default-mall queries) drain in-flight queries and run behind exclusive serial barriers.
+- `pdd doctor` retains its standalone single real-browser `verifyAndSeal` boundary (zero lease, zero writeback, zero relogin) and never routes through `MerchantSession`.
 - Diagnosis handlers MUST forward the whole `ctx`（`mallId` 已由 `buildCommandCtx` 提供），preserving `signal`, deadline, client and page-session context instead of building a new context.
 
 ## 4. Validation & Error Matrix
@@ -75,11 +85,10 @@ export const run = withCommand({
 
 ## 6. Tests Required
 
-- 命令注册/flags：`test/commands/` 的解析器与命令契约测试、对应 e2e。
-- runner/finalizer：`test/commands/runner-deadline.test.js`（deadline 暂停/恢复与清理）及 output、errors 相关测试；共享 runner 改动运行 `npm test`。
-- fixture path：`PDD_TEST_ADAPTER=fixture` 的 e2e 子进程测试。
-- JSON purity：断言 stdout 只有 envelope，stderr 不影响 envelope 解析。
-- 原 `runner-contract.unit.test.js`、`diagnosis-data-flow.unit.test.js` 已在 `cc0cb1c` 删除；live 分支（mock 浏览器/账号的超时与成功清理）与 diagnosis handler 透传 ctx 目前没有专门单测，改动这两处时需补测试或人工核对。
+- 命令注册/flags：`test/commands/` 的解析器与命令契约测试（含 `test/commands/run-plan-parser.test.js`、`test/commands/run-command.test.js`）、对应 e2e。
+- runner/session/finalizer：`test/commands/runner-deadline.test.js`（deadline 暂停/恢复与清理）、`test/services/merchant-session-lifecycle.test.js`（快失败、并行预检清理、权威 `mallCtx`、延迟 `PDD_HOME`、脏检跳过/落盘）、`test/services/merchant-session-run-plan.test.js`（并发度、独占屏障、跨店切换与恢复）及 output、errors 相关测试；共享 runner/session 改动运行 `npm test`。
+- fixture path：`PDD_TEST_ADAPTER=fixture` 的 e2e 子进程测试（含 `test/e2e/run-plan.e2e.test.js`）。
+- JSON purity：断言 stdout 只有 envelope，stderr 不影响 envelope 解析；Live/Fixture 模块隔离守卫位于 `test/runtime/command-runtime.test.js`。
 
 ## 7. Wrong vs Correct
 
