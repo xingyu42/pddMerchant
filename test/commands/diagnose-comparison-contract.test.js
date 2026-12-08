@@ -112,4 +112,6 @@ it('requests distinct comparison windows and computes their nonzero differences'
   assert.deepEqual(comparison.dimensions.inventory.metrics.total, {
     current: 1, previous: null, delta: null, delta_pct: null, note: '仅有当前快照，无上期数据',
   });
+  // inventory 仅有当前快照，上期跳过全店 goods.list 扫描（全过程仅查本期一次）
+  assert.equal(requests.filter(({ name }) => name === 'goods.list').length, 1);
 });

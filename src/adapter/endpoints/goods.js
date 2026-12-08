@@ -1,4 +1,3 @@
-import { evaluateInMainWorld } from '../browser.js';
 import { PDD_HOME } from '../auth-state.js';
 import { responseShapeError } from '../../infra/errors.js';
 import { isSuccessfulResponse, mapWriteBusinessError, WRITE_SUCCESS_RULE } from '../response-interpreter.js';
@@ -33,6 +32,12 @@ export const GOODS_LIST = {
     is_onsale: params.status === 'offline' ? 0 : 1,
     sold_out: 0,
     size: params.size ?? 10,
+    ...(Array.isArray(params.goodsIds) && params.goodsIds.length > 0
+      ? { goods_id_list: params.goodsIds.map((id) => String(id).trim()) }
+      : {}),
+    ...(typeof params.keyword === 'string' && params.keyword.trim() !== ''
+      ? { goods_name: params.keyword.trim() }
+      : {}),
   }),
   normalize: (raw) => {
     const result = raw?.result;
@@ -107,34 +112,18 @@ export const GOODS_UPDATE_STATUS = {
 
 export const GOODS_UPDATE_PRICE = {
   name: 'goods.update.price',
-  urlPattern: /guide-api\/mms\/sync\/edit\/price/,
-  nav: {
-    url: 'https://mms.pinduoduo.com/goods/goods_list/v2',
-    readyEl: 'table, [class*="goods"], [class*="list"]',
-  },
-  trigger: async (page, params) => {
-    await evaluateInMainWorld(page, ({ goods_id, sku_id, price }) => {
-      return fetch('/guide-api/mms/sync/edit/price', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          goods_list: [{
-            goods_id,
-            sku_info_list: [{ sku_id, price, multi_price: price }],
-          }],
-        }),
-      });
-    }, {
+  strategy: 'page-api',
+  nav: { url: PDD_HOME },
+  apiUrl: '/guide-api/mms/sync/edit/price',
+  buildPayload: (params) => ({
+    goods_list: [{
       goods_id: params.goods_id,
-      sku_id: params.sku_id ?? null,
-      price: params.price,
-    });
-  },
-  requiredTrigger: true,
+      sku_info_list: [{ sku_id: params.sku_id ?? null, price: params.price, multi_price: params.price }],
+    }],
+  }),
   normalize: (raw) => ({
     success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    fail_goods_num: raw?.fail_goods_num ?? 0,
+    fail_goods_num: raw?.fail_goods_num ?? raw?.result?.fail_goods_num ?? 0,
     raw,
   }),
   successRule: WRITE_SUCCESS_RULE,
@@ -143,34 +132,18 @@ export const GOODS_UPDATE_PRICE = {
 
 export const GOODS_UPDATE_STOCK = {
   name: 'goods.update.stock',
-  urlPattern: /guide-api\/mms\/sync\/edit\/quantity/,
-  nav: {
-    url: 'https://mms.pinduoduo.com/goods/goods_list/v2',
-    readyEl: 'table, [class*="goods"], [class*="list"]',
-  },
-  trigger: async (page, params) => {
-    await evaluateInMainWorld(page, ({ goods_id, sku_id, quantity }) => {
-      return fetch('/guide-api/mms/sync/edit/quantity', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          goods_list: [{
-            goods_id,
-            sku_info_list: [{ sku_id, quantity }],
-          }],
-        }),
-      });
-    }, {
+  strategy: 'page-api',
+  nav: { url: PDD_HOME },
+  apiUrl: '/guide-api/mms/sync/edit/quantity',
+  buildPayload: (params) => ({
+    goods_list: [{
       goods_id: params.goods_id,
-      sku_id: params.sku_id ?? null,
-      quantity: params.quantity,
-    });
-  },
-  requiredTrigger: true,
+      sku_info_list: [{ sku_id: params.sku_id ?? null, quantity: params.quantity }],
+    }],
+  }),
   normalize: (raw) => ({
     success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    fail_goods_num: raw?.fail_goods_num ?? 0,
+    fail_goods_num: raw?.fail_goods_num ?? raw?.result?.fail_goods_num ?? 0,
     raw,
   }),
   successRule: WRITE_SUCCESS_RULE,
@@ -179,24 +152,12 @@ export const GOODS_UPDATE_STOCK = {
 
 export const GOODS_UPDATE_TITLE = {
   name: 'goods.update.title',
-  urlPattern: /guide-api\/mms\/goodsName\/batch_edit/,
-  nav: {
-    url: 'https://mms.pinduoduo.com/goods/goods_list/v2',
-    readyEl: 'table, [class*="goods"], [class*="list"]',
-  },
-  trigger: async (page, params) => {
-    const goods_id2_name = {};
-    goods_id2_name[String(params.goods_id)] = params.title;
-    await evaluateInMainWorld(page, ({ payload }) => {
-      return fetch('/guide-api/mms/goodsName/batch_edit', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-    }, { payload: { goods_id2_name } });
-  },
-  requiredTrigger: true,
+  strategy: 'page-api',
+  nav: { url: PDD_HOME },
+  apiUrl: '/guide-api/mms/goodsName/batch_edit',
+  buildPayload: (params) => ({
+    goods_id2_name: { [String(params.goods_id)]: params.title },
+  }),
   normalize: (raw) => ({
     success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
     raw,

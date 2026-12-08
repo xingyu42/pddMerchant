@@ -1,5 +1,6 @@
 import { responseShapeError } from '../../infra/errors.js';
 import { round, toFiniteNumber } from '../../infra/units.js';
+import { PDD_HOME } from '../auth-state.js';
 
 function present(...values) {
   return values.find((value) => value != null && !(typeof value === 'string' && value.trim() === ''));
@@ -35,10 +36,9 @@ function promotion(row, unknownUnits) {
 }
 
 export const GOODS_PROMOTION_LIST = {
-  name: 'promo.goodsPromotionList', fixtureListKey: 'result.adInfos',
-  nav: { url: 'https://yingxiao.pinduoduo.com/goods/promotion/list', readyEl: '[class*="promotion"], [class*="Promotion"]' },
+  name: 'promo.goodsPromotionList', strategy: 'yingxiao-api', fixtureListKey: 'result.adInfos',
+  nav: { url: PDD_HOME },
   apiUrl: '/mms-gateway/venus/api/goods/promotion/v3/list',
-  urlPattern: /mms-gateway\/venus\/api\/goods\/promotion\/v3\/list/,
   buildPayload: ({ beginDate, endDate, page = 1, goodsIds, scenesMode }) => ({
     beginDate, endDate, blockType: 3, clientType: 1, pageNumber: page, pageSize: 50,
     filter: { searchKeyV2: goodsIds.join(',') }, sortBy: 9999, orderBy: 9999, scenesMode, withTagsInfo: true,

@@ -402,10 +402,10 @@ export function createUpstreamOrderDetail(overrides = {}) {
 }
 
 export const SAMPLE_GOODS = Object.freeze([
-  { goods_id: 101, goods_name: 'Tea', quantity: 0 },
-  { goods_id: 202, goods_name: 'Cup', quantity: 9 },
-  { goods_id: 303, goods_name: 'Plate', quantity: 10 },
-  { goods_id: 404, goods_name: 'Bag', quantity: 15 },
+  { goods_id: 101, goods_name: 'Tea', quantity: 0, sold_quantity_30d: 0 },
+  { goods_id: 202, goods_name: 'Cup', quantity: 9, sold_quantity_30d: 2 },
+  { goods_id: 303, goods_name: 'Plate', quantity: 10, sold_quantity_30d: 0 },
+  { goods_id: 404, goods_name: 'Bag', quantity: 15, sold_quantity_30d: 0 },
 ]);
 
 export const SAMPLE_PROMO_ENTITIES = Object.freeze([
@@ -416,12 +416,8 @@ export const SAMPLE_PROMO_ENTITIES = Object.freeze([
 
 export const SAMPLE_SEGMENTATION_INPUT = Object.freeze({
   goods: [
-    { goods_id: '101', goods_name: 'Tea', quantity: 12 },
-    { goods_id: '202', goods_name: 'Cup', quantity: 0 },
-  ],
-  orders30d: [
-    { items: [{ goodsId: 101, goodsName: 'Tea', goodsQuantity: 2 }, { goods_id: '202', goods_name: 'Cup', quantity: 3 }] },
-    { goods_id: '101', goods_name: 'Tea', quantity: 4 },
+    { goods_id: '101', goods_name: 'Tea', quantity: 12, sold_quantity_30d: 6 },
+    { goods_id: '202', goods_name: 'Cup', quantity: 0, sold_quantity_30d: 3 },
   ],
 });
 
@@ -494,6 +490,63 @@ export function createExperienceFixtures() {
     'endpoints/experience.navigatorInfo.json': success(createUpstreamExperience()),
     'endpoints/experience.navigatorReadyDate.json': success('2026-10-30'),
     'endpoints/experience.navigatorList.json': success(rows),
+  };
+}
+
+export function createUpstreamSaleQuality(overrides = {}) {
+  return {
+    statDate: '2026-10-30',
+    sucRfOrdrCnt1d: 6,
+    sucRfOrdrAmt1d: 120.5,
+    rfSucRto1m: 0.185,
+    qurfOrdCnt1m: 2,
+    qurfOrdRto1m: 0.005,
+    dsptRfSucOrdrCnt1m: 1,
+    dsptRfSucRto1m: 0.0025,
+    pltInvlOrdrCnt1m: 3,
+    pltInvlOrdrRto1m: 0.0075,
+    avgSucRfProcTime1m: 1.25,
+    avgSlfSucRfProcTime1mMgr: 1.8,
+    avgSlfSucRfProcTime1mMr: 0.04,
+    bestSsslAvgSucRfProcTime1m: 0.08,
+    passSsslAvgSucRfProcTime1m: 0.5,
+    ssslAvgSucRfProcTime1mPct: 0.82,
+    checkInsurancePunish: 0,
+    freePunishOrder: null,
+    checkRfPunish: 0,
+    ...overrides,
+  };
+}
+
+export function createUpstreamSaleQualityTopGoods(overrides = {}) {
+  return {
+    goodsId: 101,
+    goodsName: 'Synthetic Tea',
+    rfSucOrdrCnt1m: 24,
+    rfSucOrdrAmt1m: 480.25,
+    qltySucRfRto1m: 0.0042,
+    dsptRfSucOrdrCnt1m: 1,
+    dsptRfSucOrdrRto1m: 0.001,
+    pltInvlOrdrCnt1m: 2,
+    pltInvlOrdrRto1m: 0.008,
+    hdThumbUrl: 'https://example.invalid/sale-quality-thumb.jpg',
+    goodsStatus: 1,
+    ...overrides,
+  };
+}
+
+export function createSaleQualityFixtures() {
+  const rows = ['2026-10-30', '2026-10-29', '2026-10-20'].map((statDate, index) =>
+    createUpstreamSaleQuality({
+      statDate,
+      sucRfOrdrCnt1d: 6 - index,
+      sucRfOrdrAmt1d: 120.5 - (index * 10),
+    }));
+  return {
+    'endpoints/saleQuality.readyDate.json': success('2026-10-30'),
+    'endpoints/saleQuality.detail.json': success(createUpstreamSaleQuality()),
+    'endpoints/saleQuality.list.json': success(rows),
+    'endpoints/saleQuality.topGoods.json': success([createUpstreamSaleQualityTopGoods()]),
   };
 }
 

@@ -1,8 +1,8 @@
 // 商品价格管理（madrid）：只负责请求参数与响应形状校验；场景筛选、分转元在 service / view。
+import { PDD_HOME } from '../auth-state.js';
 import { responseShapeError } from '../../infra/errors.js';
 import { toFiniteNumber } from '../../infra/units.js';
 
-const GOODS_PRICE_PAGE = 'https://mms.pinduoduo.com/kit/goods-price-management';
 export const GOODS_PRICE_MAX_PAGE_SIZE = 10;
 
 function requireObject(value, endpoint, expected) {
@@ -112,7 +112,7 @@ function buildListPayload({ page = 1, size = GOODS_PRICE_MAX_PAGE_SIZE, goodsIds
 
 // 列表与补全接口同在价格管理页面，共用页面 API 传输与上游成功码 / 业务原文规则。
 const PRICE_PAGE_API = {
-  strategy: 'page-api', nav: { url: GOODS_PRICE_PAGE },
+  strategy: 'page-api', nav: { url: PDD_HOME },
   successRule: { mode: 'flag-or-code', codeField: 'error_code', codes: [1000000] }, errorMap: 'upstream',
 };
 

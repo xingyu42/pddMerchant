@@ -1,4 +1,5 @@
 import { responseShapeError, PddCliError, ExitCodes } from '../../infra/errors.js';
+import { PDD_HOME } from '../auth-state.js';
 
 const PROMO_NAV = {
   url: 'https://yingxiao.pinduoduo.com/goods/report/promotion/overView',
@@ -132,10 +133,10 @@ function readReport(raw, endpoint, totalsField, listField) {
 
 export const PROMO_ENTITY_REPORT = {
   name: 'promo.entityReport',
+  strategy: 'yingxiao-api',
   fixtureListKey: 'result.entityReportList',
-  urlPattern: /mms-gateway\/poseidon\/api\/report\/queryEntityReport/,
   apiUrl: '/mms-gateway/poseidon/api/report/queryEntityReport',
-  nav: PROMO_NAV,
+  nav: { url: PDD_HOME },
   buildPayload: (params = {}, ctx = {}) => {
     const now = new Date();
     const since = params.since ?? new Date(now.getTime() - 7 * 86400000);

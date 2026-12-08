@@ -1,8 +1,8 @@
 import { InvalidArgumentError, Option } from 'commander';
 import { lazyCommand } from '../lazy-command.js';
 import {
-  goodsIdArg, goodsIdListArg, integerArg, jsonFileArg, preserveParseErrorCommand, starsArg, validateParsedOptions,
-  withReportDays,
+  goodsIdArg, goodsIdListArg, integerArg, jsonFileArg, nonEmptyStringArg, preserveParseErrorCommand, starsArg,
+  validateParsedOptions, withReportDays,
 } from '../option-parsers.js';
 import { GOODS_REVIEWS_REPORT } from '../../services/views/reviews.js';
 import { GOODS_TRAFFIC_REPORT } from '../../services/views/goods-traffic.js';
@@ -48,10 +48,12 @@ function registerReads(goods, wireAction) {
   'goods.receipt', lazyCommand(async () => (await import('../goods/receipt.js')).run));
   const listCommand = goods
     .command('list')
-    .description('商品列表（加 --low-stock 筛选低库存/缺货商品并展开规格）')
+    .description('商品列表（支持服务端按 ID/标题筛选，加 --low-stock 筛选低库存/缺货商品并展开规格）')
     .option('--page <n>', '页码', integerArg(1), 1)
     .option('--size <n>', '每页数量（默认 10；--low-stock 模式默认 50）', integerArg(1))
     .option('--status <s>', '状态筛选：onsale | offline', 'onsale')
+    .option('--goods-id <id>', '按商品 ID 筛选，可重复或逗号分隔（服务端筛选）', goodsIdListArg)
+    .option('--keyword <text>', '按商品标题关键词筛选（服务端筛选）', nonEmptyStringArg('关键词'))
     .option('--with-skus', '展开每个商品的 SKU 规格明细（含编码与库存）', false)
     .option('--low-stock [threshold]', '仅筛选低库存/缺货商品（总库存或任一在售规格 ≤ 阈值，默认 10；自动展开规格）', integerArg(0));
   preserveParseErrorCommand(listCommand);
@@ -59,8 +61,7 @@ function registerReads(goods, wireAction) {
   wireAction(
     goods
       .command('segment')
-      .description('商品销量与库存统计')
-      .option('--days <n>', '销量统计窗口天数', (value) => Number(value), 30)
+      .description('商品近 30 天销量与库存统计')
       .option('--size <n>', '商品分页大小', integerArg(1), 50)
       .option('--max-pages <n>', '最大商品页数', integerArg(1), 10)
       .option('--no-promo', '跳过推广 ROI 数据'),
@@ -169,7 +170,7 @@ export function register(program, wireAction) {
   const goods = program.command('goods').description('🛍️ 商品管理');
   registerCosts(goods, wireAction);
   wireAction(withReportDays(goods.command('profit').description('商品净利润（商品推广报表口径）'), GOODS_PROFIT_REPORT)
-    .option('--goods-id <id>', '只筛商品列表，全店合计保持原样'), 'goods.profit',
+    .option('--goods-id <id>', '按单品口径统计（仅拉取目标商品订单，summary 汇总该单品）'), 'goods.profit',
   lazyCommand(async () => (await import('../goods/profit.js')).run));
   registerReads(goods, wireAction);
   const goodsUpdate = goods.command('update').description('商品编辑（写操作，需 --confirm 确认）');

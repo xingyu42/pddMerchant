@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted - 2026-10-31 (implementation and fixture acceptance verified); amended 2026-11-15 (insurance from platform fee records; window by confirm time)
+Accepted - 2026-10-31 (implementation and fixture acceptance verified); amended 2026-11-15 (insurance from platform fee records; window by confirm time); amended 2026-12-09 (single-goods `--goods-id` scope with server-side `orders.list` `goodsId` pushdown)
 
 ## Context
 
@@ -16,6 +16,7 @@ Merchants want to know whether a goods item earns money after costs, e.g. whethe
 - **Revenue = paid amount + platform discount**. Platform-funded discounts are assumed to be fully settled to the merchant; the total `platform_discount_yuan` is reported so the assumption can be audited.
 - **Refunds**: an order with `after_sales_status = 5` is treated as a full refund with the goods returned. It contributes no revenue and no goods cost. Packaging and courier cost are still deducted if it had shipped. Orders with any other non-null integer after-sales code (`10`/`11`, and unregistered codes such as `6`/`31` seen on a real account, 2026-11-15) are treated as still in after-sales: they count as normal and are reported separately. Only a missing or non-integer code is unknown.
 - **Promotion spend** is attributed only where `promo.entityReport` names the goods. Shop-level spend (shop follow, inquiry, etc.) appears only in the shop total and is never apportioned. Failed promo collection makes spend and profit `null`; collected-but-absent spend is `0`.
+- **Single-goods `--goods-id` scope (amended 2026-12-09)**: when `--goods-id <id>` is specified, `orders.list` pushes `goodsId` down to `/mangkhut/mms/recentOrderList` (live-verified 2026-12-09, avoiding full-shop 15-page order scans and truncation on high-volume shops), and `summary` is scoped to that single goods rather than the whole shop. Because shop-level unattributed spend is never apportioned to a single goods, `summary.shop_promo_spend_yuan` is explicitly `null` in single-goods mode without downgrading `summary.data_status`; `summary.promo_spend_yuan` and `summary.attributed_promo_spend_yuan` equal that goods's attributed promotion spend. Without `--goods-id`, full-shop semantics remain unchanged.
 - **Output** is numeric only (`net_profit_yuan`, `gross_margin_pct`, …). Profit or loss is the sign of the number. No break-even ROI, no "loss-making" label.
 
 ## Considered Options
@@ -34,4 +35,5 @@ Merchants want to know whether a goods item earns money after costs, e.g. whethe
 - Platform co-funded campaigns (e.g. 百亿补贴 with merchant share) overstate revenue.
 - Renaming a spec in the backend silently drops its override; the report exposes the count of orders that fell back to the goods default.
 - Orders whose fee record was created more than one day before the window start are reported as uncharged (`0`).
+- Under `--goods-id`, `summary` reflects only the requested goods and `summary.shop_promo_spend_yuan` is `null` by design; callers needing whole-shop totals run `goods profit` without `--goods-id`.
 - Changing any rule above changes the `data` contract of `goods profit`.

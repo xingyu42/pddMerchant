@@ -21,6 +21,40 @@ export function isLowStock(goods, threshold = DEFAULT_LOW_STOCK_THRESHOLD) {
   return qty <= threshold;
 }
 
+export function readGoodsId(raw) {
+  const id = raw?.goods_id ?? raw?.goodsId ?? raw?.id;
+  if (typeof id === 'number' && Number.isFinite(id) && id > 0) return String(id);
+  if (typeof id === 'string' && id.trim() && id.trim() !== '0') return id.trim();
+  return null;
+}
+
+export function normalizeGoodsName(name) {
+  return String(name ?? '').trim().normalize('NFKC');
+}
+
+export function readSoldQuantity30d(raw) {
+  const value = raw?.sold_quantity_30d ?? raw?.sold_quantity_for_thirty_days;
+  return toNonNegativeNumber(value);
+}
+
+export function goodsScanQuality(input = {}) {
+  const {
+    goods,
+    goodsTotal,
+    goodsScanTruncated = false,
+    goodsScanRateLimited = false,
+  } = input;
+  const hasGoods = Array.isArray(goods);
+  const goodsIncomplete = goodsScanTruncated || goodsScanRateLimited
+    || (Number.isFinite(goodsTotal) && goodsTotal > (goods?.length ?? 0));
+  return {
+    goods_complete: hasGoods && !goodsIncomplete,
+    goods_truncated: goodsScanTruncated,
+    goods_ratelimited: goodsScanRateLimited,
+    sales_complete: hasGoods && goods.every((item) => readSoldQuantity30d(item) !== null),
+  };
+}
+
 // 统一库存分档统计：缺货（<= 0）与低库存（1..threshold）；任一商品库存缺失时两项均返回 null
 export function summarizeStockCounts(goods, threshold = DEFAULT_LOW_STOCK_THRESHOLD) {
   const quantities = goods.map((item) => toFiniteNumber(item?.quantity));
@@ -190,8 +224,16 @@ function pageLabel(pageNumber) {
   return pageNumber > 1 ? `第 ${pageNumber} 页` : '本页';
 }
 
+function goodsListScope(params) {
+  const base = params.status === 'offline' ? '已下架' : '在售';
+  const filters = [];
+  if (Array.isArray(params.goodsIds) && params.goodsIds.length > 0) filters.push('商品 ID');
+  if (typeof params.keyword === 'string' && params.keyword.trim() !== '') filters.push('关键词');
+  return filters.length > 0 ? `${base}（按${filters.join('、')}筛选）` : base;
+}
+
 function goodsListHeadline(params, total, items) {
-  const scope = params.status === 'offline' ? '已下架' : '在售';
+  const scope = goodsListScope(params);
   if (total === 0 && items.length === 0) return [`${scope}商品共 0 件`];
   const label = pageLabel(params.page ?? 1);
   const catalog = total === null ? `${scope}商品总数未获取` : `${scope}商品共 ${total} 件`;
@@ -214,19 +256,37 @@ function resolveLowStockThreshold(lowStock) {
   return lowStock === true ? DEFAULT_LOW_STOCK_THRESHOLD : lowStock;
 }
 
+function normalizeGoodsListFilters({ goodsIds, keyword }) {
+  const out = {};
+  if (goodsIds !== undefined) {
+    if (!Array.isArray(goodsIds) || goodsIds.some((id) => !/^[1-9]\d*$/.test(String(id).trim()))) {
+      throw usageError('goodsIds 必须为正整数商品 ID 数组');
+    }
+    const normalized = [...new Set(goodsIds.map((id) => String(id).trim()))];
+    if (normalized.length > 0) out.goodsIds = normalized;
+  }
+  if (keyword !== undefined) {
+    const text = typeof keyword === 'string' ? keyword.trim() : '';
+    if (!text) throw usageError('keyword 必须为非空字符串');
+    out.keyword = text;
+  }
+  return out;
+}
+
 export async function getGoodsListView(page, params = {}, ctx = {}) {
-  const { page: pageNum, size, status, withSkus, lowStock } = params;
+  const { page: pageNum, size, status, goodsIds, keyword, withSkus, lowStock } = params;
+  const filters = normalizeGoodsListFilters({ goodsIds, keyword });
   if (lowStock !== undefined && lowStock !== false) {
     const threshold = resolveLowStockThreshold(lowStock);
     return buildGoodsLowStockView(
       page,
-      { page: pageNum, size: size ?? DEFAULT_LOW_STOCK_PAGE_SIZE, status },
+      { page: pageNum, size: size ?? DEFAULT_LOW_STOCK_PAGE_SIZE, status, ...filters },
       threshold,
       ctx,
     );
   }
   const expandSkus = Boolean(withSkus);
-  const query = { page: pageNum, size: size ?? DEFAULT_LIST_PAGE_SIZE, status };
+  const query = { page: pageNum, size: size ?? DEFAULT_LIST_PAGE_SIZE, status, ...filters };
   const result = await listGoods(page, query, ctx);
   const items = result.goods.map(expandSkus ? toGoodsWithSkusView : toGoodsView);
   return {
@@ -237,9 +297,9 @@ export async function getGoodsListView(page, params = {}, ctx = {}) {
   };
 }
 
-function stockHeadline({ page: pageNumber = 1, status }, view) {
-  const scope = status === 'offline' ? '已下架' : '在售';
-  const label = pageLabel(pageNumber);
+function stockHeadline(params, view) {
+  const scope = goodsListScope(params);
+  const label = pageLabel(params.page ?? 1);
   const { items, threshold } = view;
   const soldOut = items.filter((item) => item.quantity !== null && item.quantity <= 0).length;
   const catalog = view.total === null ? `${scope}总数未获取` : `${scope}共 ${view.total} 件`;

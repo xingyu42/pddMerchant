@@ -34,8 +34,8 @@ function readStatsResult(raw) {
 export const ORDER_LIST_DEFAULT_DAYS = 7;
 
 // 订单范围 → recentOrderList 过滤参数（orderType / afterSaleType 的唯一来源）。
-// 只收录已采样验证的组合：.trellis/tasks/10-08-orders-status-and-refund/research/order-list-filters-2026-10-08.md
-// orderType：0 全部 / 1 待发货 / 2 已发货待收货 / 3 已收货；afterSaleType：0 不过滤 / 1 仅无售后 / 2 售后处理中
+// 只收录已采样验证的组合：order-list-filters-2026-10-08.md 与 after-sales-refund-reason-recon-2026-11-22.md §1.1
+// orderType：0 全部 / 1 待发货 / 2 已发货待收货 / 3 已收货；afterSaleType：0 不过滤 / 1 仅无售后 / 2 售后处理中 / 4 退款成功
 export const ORDER_LIST_SCOPES = Object.freeze({
   all: Object.freeze({ orderType: 0, afterSaleType: 0 }), // 全部（含售后/退款/取消）
   valid: Object.freeze({ orderType: 0, afterSaleType: 1 }), // 全部发货状态，仅无售后（销量口径，内部用）
@@ -43,10 +43,25 @@ export const ORDER_LIST_SCOPES = Object.freeze({
   shipped: Object.freeze({ orderType: 2, afterSaleType: 1 }), // 已发货待收货（= unreceive）
   received: Object.freeze({ orderType: 3, afterSaleType: 1 }), // 已收货
   after_sales: Object.freeze({ orderType: 0, afterSaleType: 2 }), // 售后处理中
+  refunded: Object.freeze({ orderType: 0, afterSaleType: 4 }), // 退款成功（after_sales_status = 5）
 });
 export const ORDER_LIST_DEFAULT_SCOPE = 'all';
 // CLI `orders list --status` 可选值（不含内部销量口径 valid）
-export const ORDER_LIST_CLI_SCOPES = Object.freeze(['all', 'pending_ship', 'shipped', 'received', 'after_sales']);
+export const ORDER_LIST_CLI_SCOPES = Object.freeze(['all', 'pending_ship', 'shipped', 'received', 'after_sales', 'refunded']);
+
+function normalizeOrderGoodsId(goodsId) {
+  if (goodsId == null || goodsId === '') return null;
+  const text = String(goodsId).trim();
+  if (!/^[1-9]\d*$/.test(text)) {
+    throw new PddCliError({
+      code: 'E_USAGE',
+      message: `商品 ID 需为正整数字符串：${goodsId}`,
+      hint: '请通过 --goods-id 传入有效的正整数商品 ID',
+      exitCode: ExitCodes.USAGE,
+    });
+  }
+  return text;
+}
 
 function resolveScope(scope = ORDER_LIST_DEFAULT_SCOPE) {
   if (!Object.hasOwn(ORDER_LIST_SCOPES, scope)) {
@@ -66,18 +81,22 @@ export const ORDER_LIST = {
   strategy: 'page-api',
   nav: { url: PDD_HOME },
   apiUrl: '/mangkhut/mms/recentOrderList',
-  buildPayload: (params = {}) => ({
-    ...resolveScope(params.scope ?? ORDER_LIST_DEFAULT_SCOPE),
-    remarkStatus: -1,
-    urgeShippingStatus: -1,
-    groupStartTime: params.since ?? Math.floor((Date.now() - ORDER_LIST_DEFAULT_DAYS * 86400000) / 1000),
-    groupEndTime: params.until ?? Math.floor(Date.now() / 1000),
-    pageNumber: params.page ?? 1,
-    pageSize: params.size ?? 20,
-    sortType: 11,
-    hideRegionBlackDelayShipping: false,
-    mobile: '',
-  }),
+  buildPayload: (params = {}) => {
+    const goodsId = normalizeOrderGoodsId(params.goodsId);
+    return {
+      ...resolveScope(params.scope ?? ORDER_LIST_DEFAULT_SCOPE),
+      remarkStatus: -1,
+      urgeShippingStatus: -1,
+      groupStartTime: params.since ?? Math.floor((Date.now() - ORDER_LIST_DEFAULT_DAYS * 86400000) / 1000),
+      groupEndTime: params.until ?? Math.floor(Date.now() / 1000),
+      pageNumber: params.page ?? 1,
+      pageSize: params.size ?? 20,
+      sortType: 11,
+      hideRegionBlackDelayShipping: false,
+      mobile: '',
+      ...(goodsId !== null ? { goodsId } : {}),
+    };
+  },
   normalize: (raw) => {
     const result = readListResult(raw);
     return { total: result.totalItemNum, orders: result.pageItems, raw };
@@ -146,7 +165,7 @@ const REGION_FIELDS = ['provinceName', 'statDate', ...REGION_NUMERIC_FIELDS];
 export const ORDER_REGION_DISTRIBUTION = {
   name: 'orders.regionDistribution',
   strategy: 'page-api',
-  nav: { url: 'https://mms.pinduoduo.com/sycm/stores_data/operation' },
+  nav: { url: PDD_HOME },
   apiUrl: '/sydney/api/mallCoreData/queryMallGeographyDistributionList',
   errorMap: 'upstream',
   buildPayload: () => ({ queryType: 1 }),

@@ -1,27 +1,32 @@
-import { matchSales, normalizeGoodsName, readGoodsId, scanQuality } from './goods-sales-matcher.js';
 import { collectAllGoods } from './diagnose/goods-collector.js';
-import { summarizeStockCounts } from './goods.js';
-import { collectOrdersWindow } from './orders.js';
+import {
+  goodsScanQuality,
+  normalizeGoodsName,
+  readGoodsId,
+  readSoldQuantity30d,
+  summarizeStockCounts,
+} from './goods.js';
 import { analyzePromoRoi, getPromoReport } from './promo.js';
 import { getLogger } from '../infra/logger.js';
 import { settleAll } from '../infra/abort.js';
+import { toFiniteNumber } from '../infra/units.js';
 import { toGoodsSegmentView } from './views/goods-segmentation.js';
-import { withEndpointPages } from '../adapter/endpoint-pages.js';
 
 const EPSILON = 0.001;
+const SEGMENT_WINDOW_DAYS = 30;
 
 export { GOODS_SEGMENT_ITEM_FIELDS } from './views/goods-segmentation.js';
 
-function segmentHeadline(windowDays, items, summary) {
+function segmentHeadline(items, summary) {
   const { data_quality: quality } = summary;
-  if (items.length === 0) return [`近 ${windowDays} 天无可统计商品`];
-  const known = items.filter((item) => item.units_sold !== null);
-  const headline = [`近 ${windowDays} 天统计商品 ${items.length} 件`];
-  if (known.length === items.length) {
-    const zero = known.filter((item) => item.units_sold === 0).length;
+  if (items.length === 0) return [`近 ${SEGMENT_WINDOW_DAYS} 天无可统计商品`];
+  const headline = [`近 ${SEGMENT_WINDOW_DAYS} 天统计商品 ${items.length} 件`];
+  if (quality.sales_complete) {
+    const zero = items.filter((item) => item.units_sold === 0).length;
     headline.push(`有销量 ${items.length - zero} 件，零销量 ${zero} 件`);
+  } else {
+    headline.push('部分商品近 30 天销量字段缺失，对应销量与可售天数未计算');
   }
-  if (!quality.orders_complete) headline.push('订单采集不完整，全周期销量与可售天数未计算');
   if (!quality.goods_complete) headline.push('商品采集不完整，仅统计已采集商品');
   return headline;
 }
@@ -39,28 +44,40 @@ function promoRoiByGoods(promoRoi) {
   return promoRoiMap;
 }
 
-function segmentItem(goods, unitsSold, promoMap, windowDays, ordersComplete) {
-  const dailyAvg = unitsSold / Math.max(windowDays, 1);
-  const stockDays = goods.quantity === null ? null
-    : dailyAvg > EPSILON ? goods.quantity / dailyAvg : (goods.quantity > 0 ? null : 0);
-  const promoRoi = promoMap.get(`id:${goods.goods_id}`) ?? promoMap.get(`name:${goods.goods_name}`) ?? null;
-  return { goods_id: goods.goods_id, goods_name: goods.raw_name || goods.goods_name,
-    units_sold: ordersComplete ? unitsSold : null, observed_units_sold: unitsSold, quantity: goods.quantity,
-    stock_days: !ordersComplete || stockDays === null ? null : Math.round(stockDays), promo_roi: promoRoi };
+function segmentItem(raw, promoMap) {
+  const goodsId = readGoodsId(raw);
+  const rawName = String(raw?.goods_name ?? raw?.goodsName ?? '');
+  const normalizedName = normalizeGoodsName(rawName);
+  const quantity = toFiniteNumber(raw?.quantity);
+  const unitsSold = readSoldQuantity30d(raw);
+  let stockDays = null;
+  if (quantity !== null && unitsSold !== null) {
+    const dailyAvg = unitsSold / SEGMENT_WINDOW_DAYS;
+    stockDays = dailyAvg > EPSILON ? Math.round(quantity / dailyAvg) : (quantity > 0 ? null : 0);
+  }
+  const promoRoi = (goodsId ? promoMap.get(`id:${goodsId}`) : undefined)
+    ?? (normalizedName ? promoMap.get(`name:${normalizedName}`) : undefined)
+    ?? null;
+  return {
+    goods_id: goodsId,
+    goods_name: rawName || normalizedName,
+    units_sold: unitsSold,
+    quantity,
+    stock_days: stockDays,
+    promo_roi: promoRoi,
+  };
 }
 
-function segmentCompleteness(quality, goods, orders, promoRoi) {
-  const incomplete = !quality.goods_complete || !quality.orders_complete;
-  if (goods.length === 0) return incomplete ? 'partial' : 'empty';
-  if (!quality.goods_complete && !quality.orders_complete) return 'partial_goods_orders';
+function segmentCompleteness(quality, goods, promoRoi) {
+  if (goods.length === 0) return quality.goods_complete ? 'empty' : 'partial';
+  if (!quality.goods_complete && !quality.sales_complete) return 'partial_goods_sales';
   if (!quality.goods_complete) return 'partial_goods';
-  if (!quality.orders_complete) return 'partial_orders';
-  if (orders.length === 0) return 'no_orders';
+  if (!quality.sales_complete) return 'partial_sales';
   return promoRoi ? 'full' : 'no_promo';
 }
 
-function segmentStockSummary(goods, items, ordersComplete) {
-  const zeroSalesCount = ordersComplete
+function segmentStockSummary(goods, items, salesComplete) {
+  const zeroSalesCount = salesComplete
     ? items.filter((item) => item.units_sold === 0 && typeof item.quantity === 'number' && item.quantity > 0).length
     : null;
   return {
@@ -69,26 +86,23 @@ function segmentStockSummary(goods, items, ordersComplete) {
   };
 }
 
-export function segmentGoods(input, { windowDays = 30 } = {}) {
-  const { goods = [], orders30d = [], promoRoi = null } = input;
-  const dataQuality = scanQuality({ ...input, goods: input.goods ?? [] });
+export function segmentGoods(input = {}) {
+  const { goods = [], promoRoi = null } = input;
+  const dataQuality = goodsScanQuality({ ...input, goods });
   const warnings = [];
-  if (!dataQuality.goods_complete || !dataQuality.orders_complete) warnings.push('采集不完整，统计仅反映已采集数据');
-  const matched = matchSales(goods, orders30d);
-  warnings.push(...matched.warnings);
+  if (!dataQuality.goods_complete || !dataQuality.sales_complete) {
+    warnings.push('采集不完整，统计仅反映已采集数据');
+  }
   const promoMap = promoRoiByGoods(promoRoi);
-  const items = [...matched.byGoods.values()].flatMap(({ goods: bucket, unitsSold }) =>
-    bucket.map((item) => segmentItem(item, unitsSold, promoMap, windowDays, dataQuality.orders_complete)));
+  const items = goods.map((item) => segmentItem(item, promoMap));
   const summary = {
-    matched_by: goods.length === 0 ? null : matched.matchedBy,
-    ambiguous_groups: matched.ambiguous.length,
-    data_completeness: segmentCompleteness(dataQuality, goods, orders30d, promoRoi),
+    data_completeness: segmentCompleteness(dataQuality, goods, promoRoi),
     data_quality: dataQuality,
-    ...segmentStockSummary(goods, items, dataQuality.orders_complete),
+    ...segmentStockSummary(goods, items, dataQuality.sales_complete),
   };
   return {
-    headline: segmentHeadline(windowDays, items, summary),
-    window_days: windowDays,
+    headline: segmentHeadline(items, summary),
+    window_days: SEGMENT_WINDOW_DAYS,
     items,
     total: items.length,
     summary,
@@ -109,30 +123,22 @@ async function collectPromoRoi(page, ctx) {
   }
 }
 
-export async function getGoodsSegmentView(ctx, { days = 30, size = 50, maxPages = 10, usePromo = true } = {}) {
+export async function getGoodsSegmentView(ctx, { size = 50, maxPages = 10, usePromo = true } = {}) {
   const page = ctx.page;
-  const runCollect = async (promoPage) => {
-    const [goodsResult, ordersResult, promo] = await settleAll([
-      collectAllGoods(page, ctx, { pageSize: size, maxPages }),
-      collectOrdersWindow(page, ctx, { scanDays: days }),
-      usePromo ? collectPromoRoi(promoPage, ctx) : Promise.resolve({ promoRoi: null, warnings: [] }),
-    ]);
-    const { promoRoi } = promo;
-    const { warnings, ...data } = segmentGoods({
-      goods: goodsResult.goods,
-      goodsTotal: goodsResult.total,
-      goodsScanTruncated: goodsResult.truncated,
-      goodsScanRateLimited: goodsResult.ratelimited,
-      orders30d: ordersResult.orders,
-      promoRoi,
-      truncated: ordersResult.truncated,
-      ratelimited: ordersResult.ratelimited,
-    }, { windowDays: days });
-    return {
-      data: toGoodsSegmentView(data, ctx),
-      warnings: [...warnings, ...promo.warnings],
-    };
+  const [goodsResult, promo] = await settleAll([
+    collectAllGoods(page, ctx, { pageSize: size, maxPages }),
+    usePromo ? collectPromoRoi(page, ctx) : Promise.resolve({ promoRoi: null, warnings: [] }),
+  ]);
+  const { promoRoi } = promo;
+  const { warnings, ...data } = segmentGoods({
+    goods: goodsResult.goods,
+    goodsTotal: goodsResult.total,
+    goodsScanTruncated: goodsResult.truncated,
+    goodsScanRateLimited: goodsResult.ratelimited,
+    promoRoi,
+  });
+  return {
+    data: toGoodsSegmentView(data, ctx),
+    warnings: [...warnings, ...promo.warnings],
   };
-  if (!usePromo) return runCollect(null);
-  return withEndpointPages(page, 1, ([promoPage]) => runCollect(promoPage));
 }

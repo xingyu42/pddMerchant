@@ -188,3 +188,40 @@ it('keeps non-YUAN amounts and unknown fee statuses unknown with warnings', asyn
   assert.ok(result.warnings.some((warning) => warning.includes('FEN')));
   assert.ok(result.warnings.some((warning) => warning.includes('收费取消')));
 });
+
+it('queries insurance by orderSnList in batches of 100 under --goods-id and skips insurance when orders are empty', async () => {
+  const emptyOrders = await (async () => {
+    setOrders([]);
+    transport.set('experiencePlan.orderInsuranceList', insuranceRaw(0, []));
+    const pending = getGoodsProfitView(ctx, { days: 7, goodsId: '101' });
+    await vi.runAllTimersAsync();
+    return pending;
+  })();
+  assert.equal(insuranceCalls().length, 0);
+  assert.equal(emptyOrders.data.summary.data_quality.insurance_complete, true);
+  assert.equal(emptyOrders.data.items[0].insurance_yuan, 0);
+
+  const manyOrders = Array.from({ length: 105 }, (unused, index) => order(`SYN-G-${index}`, '101'));
+  transport.queue(
+    'orders.list',
+    { success: true, result: { totalItemNum: 105, pageItems: manyOrders.slice(0, 50) } },
+    { success: true, result: { totalItemNum: 105, pageItems: manyOrders.slice(50, 100) } },
+    { success: true, result: { totalItemNum: 105, pageItems: manyOrders.slice(100, 105) } },
+  );
+  transport.queue(
+    'experiencePlan.orderInsuranceList',
+    insuranceRaw(1, [record('SYN-G-0', { serviceAmountVO: { unit: 'YUAN', value: '1.20' } })]),
+    insuranceRaw(1, [record('SYN-G-104', { serviceAmountVO: { unit: 'YUAN', value: '0.80' } })]),
+  );
+  const pendingScoped = getGoodsProfitView(ctx, { days: 7, goodsId: '101' });
+  await vi.runAllTimersAsync();
+  const scoped = await pendingScoped;
+  assert.equal(insuranceCalls().length, 2);
+  assert.equal(insuranceBodies()[0].orderSnList.length, 100);
+  assert.equal(insuranceBodies()[1].orderSnList.length, 5);
+  assert.equal(insuranceBodies()[0].createBeginTime, Date.parse('2026-11-06T16:00:00Z'));
+  assert.equal(insuranceBodies()[0].createEndTime, Date.parse('2026-11-14T16:00:00Z') - 1);
+  assert.equal(scoped.data.items[0].insurance_yuan, 2);
+  assert.equal(scoped.data.summary.insurance_yuan, 2);
+  assert.equal(scoped.data.summary.data_quality.insurance_complete, true);
+});

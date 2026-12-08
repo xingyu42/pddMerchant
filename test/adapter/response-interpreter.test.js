@@ -5,6 +5,9 @@ import { PddCliError } from '../../src/infra/errors.js';
 import { TRAFFIC_READY_TIME, TRAFFIC_OVERVIEW, GOODS_TRAFFIC_LIST } from '../../src/adapter/endpoints/traffic.js';
 import { CS_OVERVIEW, CS_MONTH_TREND } from '../../src/adapter/endpoints/customer-service.js';
 import { NAVIGATOR_INFO, NAVIGATOR_READY_DATE, NAVIGATOR_LIST } from '../../src/adapter/endpoints/experience.js';
+import {
+  SALE_QUALITY_READY_DATE, SALE_QUALITY_DETAIL, SALE_QUALITY_LIST, SALE_QUALITY_TOP_GOODS,
+} from '../../src/adapter/endpoints/sale-quality.js';
 import { REVIEWS_LIST, REVIEWS_KEYWORD_AGG, REVIEWS_TYPE_AGG } from '../../src/adapter/endpoints/reviews.js';
 import { ORDER_LIST, ORDER_DETAIL, ORDER_STATS } from '../../src/adapter/endpoints/orders.js';
 import { GOODS_LIST, GOODS_AD_STRATEGY, GOODS_UPDATE_STATUS, GOODS_UPDATE_PRICE,
@@ -18,7 +21,8 @@ import { clickSaveDraft } from '../../src/adapter/goods-publish/draft-editor/sav
 
 const GROUPS = {
   reports: [TRAFFIC_READY_TIME, TRAFFIC_OVERVIEW, GOODS_TRAFFIC_LIST, CS_OVERVIEW, CS_MONTH_TREND,
-    NAVIGATOR_INFO, NAVIGATOR_READY_DATE, NAVIGATOR_LIST],
+    NAVIGATOR_INFO, NAVIGATOR_READY_DATE, NAVIGATOR_LIST,
+    SALE_QUALITY_READY_DATE, SALE_QUALITY_DETAIL, SALE_QUALITY_LIST, SALE_QUALITY_TOP_GOODS],
   reviews: [REVIEWS_LIST, REVIEWS_KEYWORD_AGG, REVIEWS_TYPE_AGG],
   flag: [ORDER_LIST, ORDER_STATS, GOODS_LIST, GOODS_AD_STRATEGY],
   write: [GOODS_UPDATE_STATUS, GOODS_UPDATE_PRICE, GOODS_UPDATE_STOCK, GOODS_UPDATE_TITLE,

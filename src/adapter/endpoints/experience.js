@@ -1,3 +1,4 @@
+import { PDD_HOME } from '../auth-state.js';
 import { responseShapeError } from '../../infra/errors.js';
 
 const VALUE_FIELDS = [
@@ -31,7 +32,7 @@ function readyDate(raw) {
 function endpoint(name, suffix, normalize, buildPayload = () => ({})) {
   return {
     name: `experience.${name}`, strategy: 'page-api',
-    nav: { url: 'https://mms.pinduoduo.com/sycm/goods_quality/pilot_mall' },
+    nav: { url: PDD_HOME },
     apiUrl: `/sydney/api/mallNavigator/queryUpgradeMallNavigator${suffix}`,
     buildPayload, normalize,
     errorMap: 'upstream',

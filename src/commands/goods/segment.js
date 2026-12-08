@@ -6,7 +6,7 @@ export const run = withCommand({
   needsAuth: true,
   needsMall: 'switch',
   async run(ctx) {
-    const { days = 30, size = 50, maxPages = 10, promo: usePromo = true } = ctx.config;
-    return getGoodsSegmentView(ctx, { days, size, maxPages, usePromo });
+    const { size = 50, maxPages = 10, promo: usePromo = true } = ctx.config;
+    return getGoodsSegmentView(ctx, { size, maxPages, usePromo });
   },
 });

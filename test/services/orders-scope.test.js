@@ -43,9 +43,9 @@ describe('order list scope per caller', () => {
     assert.equal(calls[1].scope, 'all');
   });
 
-  it('uses the valid (sales) scope for inventory enrichment', async () => {
+  it('does not scan orders.list during inventory collection', async () => {
     await collectGoodsInput(ctx.page, ctx);
-    assert.deepEqual(listScopes(), ['valid']);
+    assert.deepEqual(listScopes(), []);
   });
 
   it('uses the all scope for order diagnosis and local order stats', async () => {
@@ -64,9 +64,19 @@ describe('order list scope per caller', () => {
     assert.equal(pending.headline[1], '本页状态：待发货 1 单');
   });
 
-  it('names the scope when it has no orders', async () => {
+  it('names the scope when it has no orders and supports refunded + goodsId filters', async () => {
     assert.deepEqual((await getOrderListView(ctx.page, { scope: 'after_sales' }, ctx)).headline, ['近 7 天无售后处理中订单']);
+    assert.deepEqual((await getOrderListView(ctx.page, { scope: 'refunded' }, ctx)).headline, ['近 7 天无退款成功订单']);
     assert.deepEqual((await getOrderListView(ctx.page, {}, ctx)).headline, ['近 7 天无订单']);
+
+    orders = [{ order_sn: 'SYN-2', order_status_str: '已发货，退款成功', after_sales_status: 5 }];
+    const byGoods = await getOrderListView(ctx.page, { scope: 'refunded', goodsId: '101' }, ctx);
+    assert.equal(byGoods.headline[0], '商品 101 近 7 天退款成功订单共 1 单，本页 1 单');
+    const lastCall = transport.calls.at(-1);
+    assert.equal(lastCall.params.scope, 'refunded');
+    assert.equal(lastCall.params.goodsId, '101');
+    assert.equal(lastCall.payload.afterSaleType, 4);
+    assert.equal(lastCall.payload.goodsId, '101');
   });
 });
 

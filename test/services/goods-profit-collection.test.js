@@ -77,6 +77,18 @@ it('deduplicates orders and flags conflicting duplicate facts', async () => {
   assert.equal((await collectProfitOrders(ctx.page, ctx, { window })).complete, false);
 });
 
+it('forwards goodsId to orders.list and defensively filters out foreign goods rows', async () => {
+  const window = resolveProfitWindow(30);
+  const target = { order_sn: 'SYN-1', goods_id: '101', confirm_time: window.start, pay_status: 2 };
+  const other = { order_sn: 'SYN-2', goods_id: '202', confirm_time: window.start, pay_status: 2 };
+  transport.set('orders.list', ordersRaw([target, other], 2));
+  const result = await collectProfitOrders(ctx.page, ctx, { window, goodsId: '101' });
+  assert.deepEqual(result.orders, [target]);
+  assert.equal(result.complete, true);
+  assert.equal(transport.calls.at(-1).params.goodsId, '101');
+  assert.equal(transport.calls.at(-1).payload.goodsId, '101');
+});
+
 it('propagates main-source network failures', async () => {
   transport.set('orders.list', { status: 500, raw: null });
   await assert.rejects(() => collectProfitOrders(ctx.page, ctx, { window: resolveProfitWindow(30) }), { code: 'E_NETWORK' });

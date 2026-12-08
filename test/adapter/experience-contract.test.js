@@ -1,5 +1,6 @@
 import { describe, it } from 'vitest';
 import assert from 'node:assert/strict';
+import { PDD_HOME } from '../../src/adapter/auth-state.js';
 import { NAVIGATOR_INFO, NAVIGATOR_READY_DATE, NAVIGATOR_LIST } from '../../src/adapter/endpoints/experience.js';
 
 const specs = [NAVIGATOR_INFO, NAVIGATOR_READY_DATE, NAVIGATOR_LIST];
@@ -8,7 +9,7 @@ describe('experience page-api contracts', () => {
   it('uses the signed page client and exact endpoint payloads', () => {
     for (const spec of specs) {
       assert.equal(spec.strategy, 'page-api');
-      assert.equal(spec.nav.url, 'https://mms.pinduoduo.com/sycm/goods_quality/pilot_mall');
+      assert.equal(spec.nav.url, PDD_HOME);
       assert.equal(spec.apiUrl, `/sydney/api/mallNavigator/queryUpgradeMallNavigator${{
         'experience.navigatorInfo': 'Info', 'experience.navigatorReadyDate': 'ReadyDate',
         'experience.navigatorList': 'List',

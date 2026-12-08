@@ -1,7 +1,6 @@
 import { responseShapeError } from '../infra/errors.js';
 import { toFiniteNumber } from '../infra/units.js';
 import { settleAll, throwIfAborted } from '../infra/abort.js';
-import { withEndpointPages } from '../adapter/endpoint-pages.js';
 import { collectOrdersWindow, listOrders } from './orders.js';
 import { listGoodsCosts } from '../infra/goods-cost-store.js';
 import { computeGoodsProfit, isUnpaidCancelled } from './goods-profit-calculation.js';
@@ -52,7 +51,7 @@ async function readProfitOrders(page, params, ctx) {
   return result;
 }
 
-export async function collectProfitOrders(page, ctx, { window, maxPages, delayMs } = {}) {
+export async function collectProfitOrders(page, ctx, { window, goodsId = null, maxPages, delayMs } = {}) {
   throwIfAborted(ctx.signal);
   let requestCount = 0;
   const read = async (currentPage, params, currentCtx) => {
@@ -61,11 +60,15 @@ export async function collectProfitOrders(page, ctx, { window, maxPages, delayMs
   };
   const scan = await collectOrdersWindow(page, ctx, {
     scope: 'all', since: window.start, now: window.end - 1, scanDays: window.days,
+    ...(goodsId === null ? {} : { goodsId }),
     pageSize: 50, maxPages: maxPages ?? Math.max(10, Math.ceil(window.days / 7) * 3),
     ...(delayMs === undefined ? {} : { delayMs }), listOrders: read,
   });
   throwIfAborted(ctx.signal);
-  const filtered = filterOrders(scan.orders, window);
+  const scopedOrders = goodsId === null
+    ? scan.orders
+    : scan.orders.filter((order) => String(order?.goods_id ?? order?.goodsId ?? '') === goodsId);
+  const filtered = filterOrders(scopedOrders, window);
   const hints = [];
   const report = createReport(ctx, GOODS_PROFIT_REPORT, { window, hints });
   if (scan.truncated) report.hint('orders_truncated');
@@ -75,13 +78,15 @@ export async function collectProfitOrders(page, ctx, { window, maxPages, delayMs
     request_count: requestCount, hints };
 }
 
-function filterProfitItems(analysis, goodsId, input) {
-  if (goodsId === null) return analysis;
-  const matched = analysis.items.filter((item) => item.goods_id === goodsId);
-  if (matched.length) return { ...analysis, items: matched };
-  const known = input.promo.byGoods.has(goodsId) ? input.promo.byGoods.get(goodsId) : 0;
-  const promo = { ...input.promo, byGoods: new Map([[goodsId, known]]) };
-  return { ...analysis, items: computeGoodsProfit({ ...input, orders: [], promo }).items };
+async function collectScopedOrdersAndInsurance(page, ctx, { window, goodsId }) {
+  const orders = await collectProfitOrders(page, ctx, { window, goodsId });
+  const orderSns = orders.orders.map((order) => order.order_sn ?? order.orderSn);
+  const hasAllSns = orderSns.every((sn) => sn != null && String(sn).trim() !== '');
+  const insurance = await collectProfitInsurance(page, ctx, {
+    window,
+    ...(hasAllSns ? { orderSns: orderSns.map((sn) => String(sn).trim()) } : {}),
+  });
+  return { orders, insurance };
 }
 
 export async function getGoodsProfitView(ctx, { days = GOODS_PROFIT_REPORT.days.default, goodsId: filter } = {}) {
@@ -90,16 +95,28 @@ export async function getGoodsProfitView(ctx, { days = GOODS_PROFIT_REPORT.days.
     const goodsId = filter == null ? null : validateCostGoodsId(filter);
     const scope = costScope({ ...ctx, config: { mall: ctx.mallId } });
     const entries = listGoodsCosts(scope);
-    const [orders, insurance, promo] = await withEndpointPages(ctx.page, 1, ([promoPage]) => settleAll([
-      collectProfitOrders(ctx.page, ctx, { window }),
-      collectProfitInsurance(ctx.page, ctx, { window }),
-      collectProfitPromo(promoPage, ctx, { window }),
-    ]));
+    let orders;
+    let insurance;
+    let promo;
+    if (goodsId === null) {
+      [orders, insurance, promo] = await settleAll([
+        collectProfitOrders(ctx.page, ctx, { window, goodsId: null }),
+        collectProfitInsurance(ctx.page, ctx, { window }),
+        collectProfitPromo(ctx.page, ctx, { window, includeShopResidual: true, goodsId: null }),
+      ]);
+    } else {
+      const [scoped, scopedPromo] = await settleAll([
+        collectScopedOrdersAndInsurance(ctx.page, ctx, { window, goodsId }),
+        collectProfitPromo(ctx.page, ctx, { window, includeShopResidual: false, goodsId }),
+      ]);
+      ({ orders, insurance } = scoped);
+      promo = scopedPromo;
+    }
     const quality = { orders_complete: orders.complete, orders_truncated: orders.truncated, orders_ratelimited: orders.ratelimited,
       promo_complete: promo.complete, promo_truncated: promo.truncated, promo_ratelimited: promo.ratelimited,
       insurance_complete: insurance.complete, insurance_truncated: insurance.truncated };
-    const input = { orders: orders.orders, entries, promo, insurance, quality };
-    const analysis = filterProfitItems(computeGoodsProfit(input), goodsId, input);
+    const input = { orders: orders.orders, entries, promo, insurance, quality, goodsId };
+    const analysis = computeGoodsProfit(input);
     return { data: toGoodsProfitView(analysis, { window, quality, mallId: scope.mallId, goodsId,
       reasons: [...orders.hints, ...promo.hints, ...insurance.hints] }), warnings: [...promo.warnings, ...insurance.warnings],
     meta: { xhr_count: orders.request_count + promo.request_count + insurance.request_count } };

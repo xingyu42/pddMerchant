@@ -4,44 +4,46 @@ import { runCli } from '../helpers/isolated-cli.js';
 import { createFactFixtures } from '../fixtures/test-data.js';
 
 describe('factual reports through the offline CLI', () => {
-  it('uses the requested sales window and enriches goods with factual promotion ROI', () => {
-    const { status, envelope } = runCli(['goods', 'segment', '--days', '7'], { fixtures: createFactFixtures() });
+  it('uses platform 30-day goods sales and enriches goods with factual promotion ROI without scanning orders', () => {
+    const fixtures = createFactFixtures();
+    delete fixtures['endpoints/orders.list.json'];
+    const { status, envelope } = runCli(['goods', 'segment'], { fixtures });
     assert.equal(status, 0);
     assert.equal(envelope.command, 'goods.segment');
-    assert.equal(envelope.data.window_days, 7);
+    assert.equal(envelope.data.window_days, 30);
     assert.deepEqual(envelope.data.items, [{
-      goods_id: '101', goods_name: 'Tea', units_sold: 2, observed_units_sold: 2,
-      quantity: 10, stock_days: 35, promo_roi: 1.25,
+      goods_id: '101', goods_name: 'Tea', units_sold: 1,
+      quantity: 10, stock_days: 300, promo_roi: 1.25,
     }]);
     assert.equal(envelope.data.summary.data_completeness, '数据完整');
     assert.equal(envelope.data.summary.data_quality.goods_complete, true);
-    assert.equal(envelope.data.summary.data_quality.orders_complete, true);
+    assert.equal(envelope.data.summary.data_quality.sales_complete, true);
   });
 
-  it('propagates a capped goods scan without discarding complete order facts', () => {
+  it('propagates a capped goods scan without discarding known 30-day goods sales', () => {
     const fixtures = createFactFixtures();
     fixtures['endpoints/goods.list.json'].result.total = 2;
     const { status, envelope } = runCli(['goods', 'segment', '--size', '1', '--max-pages', '1', '--no-promo'], { fixtures });
     assert.equal(status, 0);
     assert.equal(envelope.data.summary.data_completeness, '商品数据不完整');
     assert.equal(envelope.data.summary.data_quality.goods_truncated, true);
-    assert.equal(envelope.data.summary.data_quality.orders_complete, true);
-    assert.equal(envelope.data.items[0].units_sold, 2);
-    assert.equal(envelope.data.items[0].stock_days, 150);
+    assert.equal(envelope.data.summary.data_quality.sales_complete, true);
+    assert.equal(envelope.data.items[0].units_sold, 1);
+    assert.equal(envelope.data.items[0].stock_days, 300);
     assert.ok(envelope.meta.warnings.length > 0);
   });
 
-  it('keeps order-dependent metrics unknown after an order scan is rate limited', () => {
+  it('keeps sales-dependent metrics unknown when sold_quantity_for_thirty_days is missing', () => {
     const fixtures = createFactFixtures();
-    fixtures['endpoints/orders.list.json'] = { __throws: true, __error: { code: 'E_RATE_LIMIT', exitCode: 4, message: 'Synthetic limit' } };
+    delete fixtures['endpoints/goods.list.json'].result.goods_list[0].sold_quantity_for_thirty_days;
     const { status, envelope } = runCli(['goods', 'segment', '--no-promo'], { fixtures });
     assert.equal(status, 0);
-    assert.equal(envelope.data.summary.data_completeness, '订单数据不完整');
-    assert.equal(envelope.data.summary.data_quality.orders_ratelimited, true);
+    assert.equal(envelope.data.summary.data_completeness, '销量数据不完整');
+    assert.equal(envelope.data.summary.data_quality.sales_complete, false);
     assert.equal(envelope.data.summary.data_quality.goods_complete, true);
-    assert.equal(envelope.data.items[0].observed_units_sold, 0);
     assert.equal(envelope.data.items[0].units_sold, null);
     assert.equal(envelope.data.items[0].stock_days, null);
+    assert.equal(envelope.data.summary.zero_sales_count, null);
     assert.ok(envelope.meta.warnings.length > 0);
   });
 
@@ -123,7 +125,7 @@ describe('factual reports through the offline CLI', () => {
   });
 
   it('rejects removed diagnose entry points', () => {
-    for (const subcommand of ['funnel', 'orders', 'inventory', 'promo', 'after-sales']) {
+    for (const subcommand of ['funnel', 'orders', 'inventory', 'promo']) {
       const { status, envelope } = runCli(['diagnose', subcommand]);
       assert.equal(status, 2);
       assert.equal(envelope.ok, false);

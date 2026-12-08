@@ -377,6 +377,7 @@ describe('eligibility rejection and scheduling policy classification', () => {
       { command: 'diagnose.customer-service' },
       { command: 'diagnose.reviews' },
       { command: 'diagnose.experience' },
+      { command: 'diagnose.after-sales' },
       { command: 'diagnose.shop' },
       { command: 'goods.segment' },
       { command: 'shops.list' },
@@ -398,7 +399,8 @@ describe('eligibility rejection and scheduling policy classification', () => {
     const sharedConcurrentReads = [
       'orders.list', 'orders.detail', 'orders.stats', 'orders.after-sales',
       'goods.list', 'goods.receipt', 'goods.reviews', 'goods.templates',
-      'diagnose.traffic', 'diagnose.customer-service', 'diagnose.reviews', 'diagnose.experience',
+      'goods.profit', 'goods.traffic', 'promo.roi',
+      'diagnose.traffic', 'diagnose.customer-service', 'diagnose.reviews', 'diagnose.experience', 'diagnose.after-sales',
     ];
     for (const cmd of sharedConcurrentReads) {
       assert.deepEqual(byCommand.get(cmd), {
@@ -406,15 +408,6 @@ describe('eligibility rejection and scheduling policy classification', () => {
         exclusive: false,
         mutating: false,
         sharedPage: true,
-      }, cmd);
-    }
-
-    for (const cmd of ['goods.profit', 'goods.traffic', 'promo.roi']) {
-      assert.deepEqual(byCommand.get(cmd), {
-        category: RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ,
-        exclusive: false,
-        mutating: false,
-        sharedPage: false,
       }, cmd);
     }
 

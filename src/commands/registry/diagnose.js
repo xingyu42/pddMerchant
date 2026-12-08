@@ -4,6 +4,7 @@ import { TRAFFIC_REPORT } from '../../services/views/traffic.js';
 import { CUSTOMER_SERVICE_REPORT } from '../../services/views/customer-service.js';
 import { REVIEWS_REPORT } from '../../services/views/reviews.js';
 import { EXPERIENCE_REPORT } from '../../services/views/experience.js';
+import { AFTER_SALES_QUALITY_REPORT } from '../../services/views/sale-quality.js';
 
 function registerServiceReports(diagnose, wireAction) {
   wireAction(withReportDays(diagnose.command('traffic').description('全店逐日流量与平台同行指标'), TRAFFIC_REPORT),
@@ -32,5 +33,10 @@ export function register(program, wireAction) {
     withReportDays(diagnose.command('experience').description('店铺综合体验星级与指标趋势'), EXPERIENCE_REPORT),
     'diagnose.experience',
     lazyCommand(async () => (await import('../diagnose/experience.js')).run)
+  );
+  wireAction(
+    withReportDays(diagnose.command('after-sales').description('数据中心售后质量汇总、逐日趋势与高退款商品'), AFTER_SALES_QUALITY_REPORT),
+    'diagnose.after-sales',
+    lazyCommand(async () => (await import('../diagnose/after-sales.js')).run)
   );
 }

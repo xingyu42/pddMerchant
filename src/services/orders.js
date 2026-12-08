@@ -121,13 +121,15 @@ function scopeText(scope) {
 
 function listHeadline(params, total, items) {
   const window = windowLabel(params);
+  const goodsPrefix = params.goodsId != null && String(params.goodsId).trim() !== ''
+    ? `商品 ${String(params.goodsId).trim()} ` : '';
   const scope = params.scope ?? ORDER_LIST_DEFAULT_SCOPE;
   if (total === 0 && items.length === 0) {
-    return [scope === ORDER_LIST_DEFAULT_SCOPE ? `${window}无订单` : `${window}无${scopeText(scope)}`];
+    return [scope === ORDER_LIST_DEFAULT_SCOPE ? `${goodsPrefix}${window}无订单` : `${goodsPrefix}${window}无${scopeText(scope)}`];
   }
   const pageNumber = params.page ?? 1;
   const pageLabel = pageNumber > 1 ? `第 ${pageNumber} 页` : '本页';
-  const summary = `${window}${scopeText(scope)}共 ${total} 单`;
+  const summary = `${goodsPrefix}${window}${scopeText(scope)}共 ${total} 单`;
   if (items.length === 0) return [`${summary}，${pageLabel}无订单`];
   return [`${summary}，${pageLabel} ${items.length} 单`, `${pageLabel}状态：${countByStatus(items)}`];
 }
@@ -268,6 +270,7 @@ const DAY_SECONDS = 86400;
 
 export async function collectOrdersWindow(page, ctx = {}, options = {}) {
   const scope = options.scope ?? 'valid';
+  const goodsId = options.goodsId ?? null;
   const pageSize = options.pageSize ?? ORDER_WINDOW_PAGE_SIZE;
   const maxPages = options.maxPages ?? DEFAULT_MAX_PAGES;
   const delayMs = options.delayMs ?? DEFAULT_PAGE_DELAY_MS;
@@ -283,6 +286,7 @@ export async function collectOrdersWindow(page, ctx = {}, options = {}) {
       since,
       until: now,
       scope,
+      ...(goodsId != null ? { goodsId } : {}),
     }, ctx),
     readItems: (result) => result?.orders,
     pageSize,

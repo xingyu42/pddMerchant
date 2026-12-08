@@ -1,3 +1,4 @@
+import { PDD_HOME } from '../auth-state.js';
 import { responseShapeError } from '../../infra/errors.js';
 import { requireFields, resultObject } from './_shared.js';
 
@@ -10,7 +11,7 @@ const SALES_TREND_FIELDS = ['statDate', ...SALES_FIELDS, 'inquiryConfirmRateTop1
 const TODAY_REALTIME_FIELDS = ['consultUserCnt', 'needReplyUserCnt', 'manuReceiveUserCnt',
   'replyRate3Min', 'replyRate3MinThreshold'];
 const HOUR_CONSULT_FIELDS = ['replyUser3Min', 'unReplyUser3Min'];
-const NAV = { url: 'https://mms.pinduoduo.com/mms-chat/overview/service' };
+const NAV = { url: PDD_HOME };
 
 function project(result, fields, endpoint) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) {

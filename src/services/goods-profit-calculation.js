@@ -135,7 +135,26 @@ function groupOrders(orders, entries, promo, insurance) {
   return groups;
 }
 
-export function computeGoodsProfit({ orders = [], entries = [], promo = null, insurance = null, quality = {} }) {
+export function computeGoodsProfit({ orders = [], entries = [], promo = null, insurance = null, quality = {}, goodsId = null }) {
+  if (goodsId !== null) {
+    const scopedOrders = orders.filter((order) => String(order?.goods_id ?? order?.goodsId ?? '') === goodsId);
+    const groups = groupOrders(scopedOrders, entries, null, insurance);
+    const group = groups.get(goodsId) ?? {
+      ...emptyTotals(),
+      goods_id: goodsId,
+      goods_name: null,
+      missing_entry: !entries.some((entry) => entry.goods_id === goodsId),
+    };
+    const spend = promo?.complete ? (promo.byGoods.has(goodsId) ? promo.byGoods.get(goodsId) : 0) : null;
+    const ordersComplete = quality.orders_complete !== false;
+    const item = finishTotals(group, ordersComplete, spend);
+    const summary = finishTotals(group, ordersComplete, spend);
+    summary.goods_count = 1;
+    summary.unattributed_order_count = 0;
+    summary.attributed_promo_spend_fen = spend;
+    summary.shop_promo_spend_fen = null;
+    return { items: [item], summary };
+  }
   const groups = groupOrders(orders, entries, promo, insurance);
   const summaryTotals = emptyTotals();
   const items = [];

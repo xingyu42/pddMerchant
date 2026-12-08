@@ -1,5 +1,6 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
+import { PDD_HOME } from '../../src/adapter/auth-state.js';
 import { CS_OVERVIEW, CS_MONTH_TREND, CS_SALES_OVERVIEW,
   CS_MONTH_SALES_TREND, CS_TODAY_REALTIME, CS_TODAY_UNREPLY,
   CS_TODAY_HOUR_CONSULT } from '../../src/adapter/endpoints/customer-service.js';
@@ -15,7 +16,7 @@ it('uses page-api for both service overview and monthly service trend', () => {
   assert.equal(CS_MONTH_TREND.apiUrl, '/desert/stat/mallMonthServiceData');
   assert.deepEqual(CS_MONTH_TREND.buildPayload({}), {});
   for (const spec of [CS_OVERVIEW, CS_MONTH_TREND]) {
-    assert.equal(spec.nav.url, 'https://mms.pinduoduo.com/mms-chat/overview/service');
+    assert.equal(spec.nav.url, PDD_HOME);
   }
 });
 
@@ -41,7 +42,7 @@ it('uses page-api for both sales overview and monthly sales trend', () => {
   assert.equal(CS_MONTH_SALES_TREND.apiUrl, '/desert/stat/mallMonthSalesData');
   assert.deepEqual(CS_MONTH_SALES_TREND.buildPayload({}), {});
   for (const spec of [CS_SALES_OVERVIEW, CS_MONTH_SALES_TREND]) {
-    assert.equal(spec.nav.url, 'https://mms.pinduoduo.com/mms-chat/overview/service');
+    assert.equal(spec.nav.url, PDD_HOME);
     assert.equal(spec.errorMap, 'upstream');
   }
 });
@@ -93,7 +94,7 @@ it('uses page-api GET/POST for cs today realtime, unreply count and hourly consu
     { startDate: '2026-11-22', endDate: '2026-11-22' });
 
   for (const spec of [CS_TODAY_REALTIME, CS_TODAY_UNREPLY, CS_TODAY_HOUR_CONSULT]) {
-    assert.equal(spec.nav.url, 'https://mms.pinduoduo.com/mms-chat/overview/service');
+    assert.equal(spec.nav.url, PDD_HOME);
     assert.equal(spec.errorMap, 'upstream');
   }
 

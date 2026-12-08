@@ -1,3 +1,4 @@
+import { PDD_HOME } from '../auth-state.js';
 import { ExitCodes, PddCliError, responseShapeError } from '../../infra/errors.js';
 import { toFiniteNumber } from '../../infra/units.js';
 import { requireFields, resultObject } from './_shared.js';
@@ -27,19 +28,19 @@ function project(row, fields, numericFields, endpoint) {
   return Object.fromEntries(fields.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]));
 }
 
-function endpoint(name, apiUrl, nav, normalize, buildPayload) {
-  return { name, apiUrl, nav: { url: `https://mms.pinduoduo.com${nav}` }, strategy: 'page-api',
+function endpoint(name, apiUrl, normalize, buildPayload) {
+  return { name, apiUrl, nav: { url: PDD_HOME }, strategy: 'page-api',
     normalize, buildPayload,
     errorMap: 'upstream' };
 }
 
 export const TRAFFIC_READY_TIME = endpoint('traffic.readyTime', '/sydney/api/mallFlow/queryMallFlowOverViewReadyTime',
-  '/sycm/search_data/plate', (raw) => {
+  (raw) => {
     return requireDate(raw?.result, 'traffic.readyTime');
   }, () => ({}));
 
 export const TRAFFIC_OVERVIEW = endpoint('traffic.overviewList', '/sydney/api/mallFlow/queryMallFlowOverViewList',
-  '/sycm/search_data/plate', (raw) => {
+  (raw) => {
     if (!Array.isArray(raw?.result)) throw responseShapeError('traffic.overviewList', 'result array');
     return raw.result.map((row) => {
       requireDate(row?.statDate, 'traffic.overviewList');
@@ -48,7 +49,7 @@ export const TRAFFIC_OVERVIEW = endpoint('traffic.overviewList', '/sydney/api/ma
   }, ({ beginDate, endDate }) => ({ beginDate, endDate }));
 
 export const GOODS_TRAFFIC_LIST = {
-  ...endpoint('traffic.goodsDetailList', '/sydney/api/goodsDataShow/queryGoodsDetailVOList', '/sycm/goods_effect', (raw) => {
+  ...endpoint('traffic.goodsDetailList', '/sydney/api/goodsDataShow/queryGoodsDetailVOList', (raw) => {
     const result = raw?.result;
     const total = toFiniteNumber(result?.totalNum);
     if (!Array.isArray(result?.goodsDetailList) || total === null || total < 0 || !Number.isInteger(total)) {
@@ -75,12 +76,12 @@ const GOODS_TODAY_STAT_FIELDS = ['goodsUv', 'goodsPv', 'goodsFavCnt', 'imprUsrCn
 const HOUR_TEXT = /^(?:[01]\d|2[0-3])$/;
 
 export const TRAFFIC_TODAY_FLOW = endpoint('traffic.todayFlow', '/sydney/api/mallFlow/queryMallFlowRtData',
-  '/sycm/search_data/plate', (raw) => project(raw?.result, TODAY_FLOW_FIELDS, TODAY_FLOW_FIELDS, 'traffic.todayFlow'),
+  (raw) => project(raw?.result, TODAY_FLOW_FIELDS, TODAY_FLOW_FIELDS, 'traffic.todayFlow'),
   () => ({}));
 
 // todayRtList 按小时累计（hr "00".."23"）；当天尚无累计行时可能为空或缺失。
 export const TRAFFIC_TODAY_TRADE = endpoint('traffic.todayTrade', '/sydney/api/mallTrade/queryMallTradeList',
-  '/sycm/search_data/plate', (raw) => {
+  (raw) => {
     const rows = resultObject(raw, 'traffic.todayTrade').todayRtList ?? [];
     if (!Array.isArray(rows)) throw responseShapeError('traffic.todayTrade', 'todayRtList array');
     return rows.map((row) => {
@@ -93,7 +94,7 @@ export const TRAFFIC_TODAY_TRADE = endpoint('traffic.todayTrade', '/sydney/api/m
 
 // 全店商品今日实时（queryGoodsPageRT）：保留 *Rt 今日汇总字段（允许显式 null），排除昨日同名无 Rt 后缀字段。
 export const TRAFFIC_GOODS_TODAY_OVERVIEW = endpoint('traffic.goodsTodayOverview',
-  '/sydney/api/goodsDataShow/queryGoodsPageRT', '/sycm/goods_effect', (raw) => {
+  '/sydney/api/goodsDataShow/queryGoodsPageRT', (raw) => {
     const result = resultObject(raw, 'traffic.goodsTodayOverview');
     requireFields(result, GOODS_TODAY_OVERVIEW_FIELDS, 'traffic.goodsTodayOverview');
     return project(result, GOODS_TODAY_OVERVIEW_FIELDS, GOODS_TODAY_OVERVIEW_FIELDS, 'traffic.goodsTodayOverview');
@@ -101,7 +102,7 @@ export const TRAFFIC_GOODS_TODAY_OVERVIEW = endpoint('traffic.goodsTodayOverview
 
 // 单商品今日实时与小时累计趋势（queryGoodsStatDtr）：仅投影 todayGoodsDetail 与 todayGoodsDetailList，排除昨日对照块。
 export const TRAFFIC_GOODS_TODAY_STAT = endpoint('traffic.goodsTodayStat',
-  '/sydney/api/goodsDataShow/queryGoodsStatDtr', '/sycm/goods_effect', (raw) => {
+  '/sydney/api/goodsDataShow/queryGoodsStatDtr', (raw) => {
     const result = resultObject(raw, 'traffic.goodsTodayStat');
     requireFields(result, ['todayGoodsDetail', 'todayGoodsDetailList'], 'traffic.goodsTodayStat');
     const detail = result.todayGoodsDetail === null

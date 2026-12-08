@@ -21,7 +21,6 @@ const MAX_PLAN_BYTES = 1024 * 1024;
 const EXCLUDED_MERCHANT_COMMANDS = new Set(['goods.publish']);
 const COMPOSITE_READ_COMMANDS = new Set(['diagnose.shop', 'goods.segment']);
 const SHOPS_LIST_COMMANDS = new Set(['shops.list']);
-const ISOLATED_PAGE_READ_COMMANDS = new Set(['promo.roi', 'goods.profit', 'goods.traffic']);
 
 let cachedCommandCatalog = null;
 
@@ -94,7 +93,7 @@ function classifyRunCommand(commandName, spec) {
     category: RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ,
     exclusive: false,
     mutating: false,
-    sharedPage: !ISOLATED_PAGE_READ_COMMANDS.has(commandName),
+    sharedPage: true,
   };
 }
 

@@ -33,8 +33,8 @@ describe('diagnostic source availability and facts', () => {
     assert.equal(result.detail.pending_ship_count, 0);
   });
 
-  it('calculates inventory threshold boundaries and zero-sales counts from complete sources', () => {
-    const result = summarizeInventory({ goods: structuredClone(SAMPLE_GOODS), orders30d: [{ goods_id: 202, goods_name: 'Cup', quantity: 2 }] });
+  it('calculates inventory threshold boundaries and zero-sales counts from goods 30-day sales', () => {
+    const result = summarizeInventory({ goods: structuredClone(SAMPLE_GOODS) });
     assert.equal(result.status, 'full');
     assert.equal(result.detail.total, 4);
     assert.equal(result.detail.out_of_stock_count, 1);
@@ -49,11 +49,11 @@ describe('diagnostic source availability and facts', () => {
   });
 
   it('distinguishes unavailable goods from a genuinely empty inventory', () => {
-    const missing = summarizeInventory({ orders30d: [] });
+    const missing = summarizeInventory({});
     assert.equal(missing.status, 'partial');
     assert.equal(missing.detail.data_quality.goods_complete, false);
     assert.ok(missing.issues.length > 0);
-    const empty = summarizeInventory({ goods: [], orders30d: [] });
+    const empty = summarizeInventory({ goods: [] });
     assert.equal(empty.status, 'full');
     assert.equal(empty.detail.total, 0);
     assert.equal(empty.detail.stale_count, 0);
@@ -61,8 +61,10 @@ describe('diagnostic source availability and facts', () => {
   });
 
   it.each([null, undefined, '', 'invalid'])('keeps inventory metrics unknown when a quantity is missing (%s)', (quantity) => {
-    const result = summarizeInventory({ goods: [{ goods_id: '101', goods_name: 'Tea', quantity },
-      { goods_id: '202', goods_name: 'Cup', quantity: 0 }], orders30d: [] });
+    const result = summarizeInventory({ goods: [
+      { goods_id: '101', goods_name: 'Tea', quantity, sold_quantity_30d: 0 },
+      { goods_id: '202', goods_name: 'Cup', quantity: 0, sold_quantity_30d: 0 },
+    ] });
     assert.equal(result.detail.total, 2);
     for (const key of ['out_of_stock_count', 'low_stock_count', 'out_of_stock_rate_pct', 'low_or_out_rate_pct']) {
       assert.equal(result.detail[key], null, key);
@@ -70,38 +72,26 @@ describe('diagnostic source availability and facts', () => {
     assert.deepEqual(result.detail.stale_sample, []);
   });
 
-  it.each([
-    ['missing', { orders30d: undefined }],
-    ['truncated', { orders30d: [], truncated: true }],
-    ['limited', { orders30d: [], ratelimited: true }],
-  ])('keeps zero-sales inventory counts unknown when orders are %s', (_label, flags) => {
-    const result = summarizeInventory({ goods: structuredClone(SAMPLE_GOODS), ...flags });
+  it.each([null, undefined, -1, 'invalid'])('keeps zero-sales inventory counts unknown when sold_quantity_30d is missing (%s)', (sold) => {
+    const goods = structuredClone(SAMPLE_GOODS);
+    goods[0].sold_quantity_30d = sold;
+    const result = summarizeInventory({ goods });
     assert.equal(result.status, 'partial');
     assert.equal(result.detail.total, 4);
     assert.equal(result.detail.stale_count, null);
     assert.equal(result.detail.stale_sample, null);
-    assert.equal(result.detail.data_quality.orders_complete, false);
+    assert.equal(result.detail.data_quality.sales_complete, false);
     assert.equal(result.detail.data_quality.goods_complete, true);
     assert.ok(result.hints.length > 0);
   });
 
   it.each([{ goodsTotal: 8 }, { goodsScanTruncated: true }, { goodsScanRateLimited: true }])('preserves independently incomplete goods scans %#', (flags) => {
-    const result = summarizeInventory({ goods: structuredClone(SAMPLE_GOODS), orders30d: [], ...flags });
+    const result = summarizeInventory({ goods: structuredClone(SAMPLE_GOODS), ...flags });
     assert.equal(result.status, 'partial');
     assert.equal(result.detail.total, 4);
     assert.equal(result.detail.data_quality.goods_complete, false);
-    assert.equal(result.detail.data_quality.orders_complete, true);
+    assert.equal(result.detail.data_quality.sales_complete, true);
     if (flags.goodsTotal) assert.equal(result.detail.reported_total, 8);
-  });
-
-  it('does not count ambiguous same-name inventory as confirmed zero-sales goods', () => {
-    const result = summarizeInventory({
-      goods: [{ goods_name: 'Tea', quantity: 2 }, { goods_name: ' Tea ', quantity: 4 }], orders30d: [],
-    });
-    assert.equal(result.detail.stale_count, 0);
-    assert.equal(result.detail.ambiguous_groups.length, 1);
-    assert.equal(result.detail.ambiguous_groups[0].sku_count, 2);
-    assert.ok(result.hints.length > 0);
   });
 
   it('distinguishes missing promotion spend from known zero spend', () => {
@@ -197,7 +187,7 @@ describe('diagnostic source availability and facts', () => {
   it('requires every source for a full shop summary and attributes missing-source hints', () => {
     const input = {
       orders: { stats: { unship: 0, delay: 0 }, listStats: structuredClone(SAMPLE_LIST_STATS) },
-      goods: { goods: structuredClone(SAMPLE_GOODS), orders30d: [] },
+      goods: { goods: structuredClone(SAMPLE_GOODS) },
       promo: { totals: { spend: 100, gmv: 50 } },
       after_sales: { orderStats: structuredClone(SAMPLE_LIST_STATS) },
     };

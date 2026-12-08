@@ -91,32 +91,30 @@ describe('diagnose views', () => {
     assert.deepEqual(missing.headline, ['推广数据缺失', '推广数据不完整，详见 hints']);
   });
 
-  it('labels inventory matching and keeps samples whitelisted', () => {
-    const view = toDimensionView('inventory', summarizeInventory({ goods: structuredClone(SAMPLE_GOODS), orders30d: [] }));
-    assert.equal(view.detail.matched_by, '按商品 ID 匹配');
+  it('keeps inventory samples whitelisted and reports missing 30-day sales in headline', () => {
+    const view = toDimensionView('inventory', summarizeInventory({ goods: structuredClone(SAMPLE_GOODS) }));
     assert.equal(view.headline[0], '统计商品 4 件：缺货 1 件，库存不高于 10 的 2 件');
+    assert.equal(view.headline[1], '近 30 天零销量且有库存的商品 2 件');
     for (const item of view.detail.stale_sample) assert.deepEqual(Object.keys(item), ['goods_id', 'goods_name', 'quantity']);
-    const ambiguous = toDimensionView('inventory', summarizeInventory({
-      goods: [{ goods_name: 'Tea', quantity: 2 }, { goods_name: ' Tea ', quantity: 4 }], orders30d: [],
+
+    const missingSales = toDimensionView('inventory', summarizeInventory({
+      goods: [{ goods_id: '101', goods_name: 'Tea', quantity: 2, sold_quantity_30d: null }],
     }));
-    assert.equal(ambiguous.detail.matched_by, '按商品名匹配');
-    assert.deepEqual(Object.keys(ambiguous.detail.ambiguous_groups[0]), ['normalized_name', 'sku_count', 'sample_quantities']);
+    assert.equal(missingSales.status, '数据不完整');
+    assert.equal(missingSales.headline[1], '零销量统计未计算（近 30 天销量数据缺失）');
   });
 
-  it('translates the shared mixed matching code in inventory and segmentation views', () => {
-    const label = '按商品名匹配（一侧缺少商品 ID）';
-    const inventory = toDimensionView('inventory', { status: 'full', issues: [], hints: [],
-      detail: { matched_by: 'mixed' } });
-    const segment = toGoodsSegmentView({ summary: { matched_by: 'mixed', data_completeness: 'no_promo' } }, {});
-    assert.equal(inventory.detail.matched_by, label);
-    assert.equal(segment.summary.matched_by, label);
-    assert.equal(segment.summary.data_completeness, '数据完整（无推广数据）');
+  it('translates segmentation completeness labels', () => {
+    const noPromo = toGoodsSegmentView({ summary: { data_completeness: 'no_promo' } }, {});
+    const partialSales = toGoodsSegmentView({ summary: { data_completeness: 'partial_sales' } }, {});
+    assert.equal(noPromo.summary.data_completeness, '数据完整（无推广数据）');
+    assert.equal(partialSales.summary.data_completeness, '销量数据不完整');
   });
 
   it('describes unknown inventory and click counts without literal nulls in headlines', () => {
     const inventory = toDimensionView('inventory', summarizeInventory({ goods: [
-      { goods_id: '101', goods_name: 'Tea', quantity: null },
-    ], orders30d: [] }));
+      { goods_id: '101', goods_name: 'Tea', quantity: null, sold_quantity_30d: 0 },
+    ] }));
     assert.equal(inventory.headline[0], '统计商品 1 件：库存数量数据缺失，缺货与低库存数量未计算');
     const promo = toDimensionView('promo', summarizePromo({ totals: { impression: 10, spend: 1, gmv: 2 } }));
     assert.ok(promo.headline[1].includes('点击数据未获取'));
@@ -126,7 +124,7 @@ describe('diagnose views', () => {
   it('labels shop dimensions in issues and hints', () => {
     const shop = diagnoseShop({
       orders: { stats: { unship: 0, delay: 0 }, listStats: structuredClone(SAMPLE_LIST_STATS) },
-      goods: { goods: structuredClone(SAMPLE_GOODS), orders30d: [] },
+      goods: { goods: structuredClone(SAMPLE_GOODS) },
       after_sales: { orderStats: structuredClone(SAMPLE_LIST_STATS) },
     });
     const view = toShopView(shop, { mallId: '900001' });

@@ -1,5 +1,6 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
+import { PDD_HOME } from '../../src/adapter/auth-state.js';
 import { GOODS_PRICE_EXPAND, GOODS_PRICE_LIST } from '../../src/adapter/endpoints/goods-price.js';
 import { RECEIPT_CALIBERS } from '../../src/services/views/goods-receipt.js';
 import { receiptExpandSuccess, receiptGoods, receiptScene, receiptSku, receiptSuccess } from '../fixtures/test-data.js';
@@ -8,7 +9,7 @@ const REGULAR = { scenes: { single: 7, multi: 8 } };
 
 it('posts the price-management list payload with scenes, goods filter and upstream source type', () => {
   assert.equal(GOODS_PRICE_LIST.strategy, 'page-api');
-  assert.equal(GOODS_PRICE_LIST.nav.url, 'https://mms.pinduoduo.com/kit/goods-price-management');
+  assert.equal(GOODS_PRICE_LIST.nav.url, PDD_HOME);
   assert.equal(GOODS_PRICE_LIST.apiUrl, '/madrid/price_manage/query_goods_price_with_page');
   assert.deepEqual(GOODS_PRICE_LIST.buildPayload({ page: 2, size: 5, goodsIds: ['101', '102'], scenes: REGULAR.scenes }), {
     page_num: 2, page_size: 5, only_low_price_warn_goods: false, only_red_line_goods: false,

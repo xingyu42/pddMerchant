@@ -49,9 +49,9 @@ export function resolveEndpointStrategy(spec) {
   const hasApiUrl = typeof spec.apiUrl === 'string' && spec.apiUrl.length > 0;
   const hasPageApiUrl = hasApiUrl || typeof spec.apiUrl === 'function';
 
-  if (spec.strategy === 'page-api') {
+  if (spec.strategy === 'page-api' || spec.strategy === 'yingxiao-api') {
     return {
-      strategy: 'page-api',
+      strategy: spec.strategy,
       explicit: true,
       ambiguous: !(hasBuildPayload && hasPageApiUrl),
     };

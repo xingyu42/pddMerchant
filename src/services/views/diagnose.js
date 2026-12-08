@@ -3,7 +3,7 @@
 import { labelOf, toLocalDate } from '../../infra/units.js';
 import { yuanText } from './_shared.js';
 import {
-  DATA_STATUS_LABEL, DIMENSION_LABEL, MATCHED_BY_LABEL,
+  DATA_STATUS_LABEL, DIMENSION_LABEL,
 } from './labels.js';
 
 const COMPARE_NOTE_LABEL = Object.freeze({ current_snapshot_only: '仅有当前快照，无上期数据' });
@@ -43,7 +43,7 @@ function inventoryHeadline({ detail }) {
     ? '库存数量数据缺失，缺货与低库存数量未计算'
     : `缺货 ${detail.out_of_stock_count} 件，库存不高于 ${detail.low_stock_threshold} 的 ${detail.low_stock_count} 件`;
   const lines = [`统计商品 ${detail.total} 件：${inventory}`];
-  lines.push(detail.stale_count == null ? '零销量统计未计算（订单数据不完整）' : `近 30 天零销量且有库存的商品 ${detail.stale_count} 件`);
+  lines.push(detail.stale_count == null ? '零销量统计未计算（近 30 天销量数据缺失）' : `近 30 天零销量且有库存的商品 ${detail.stale_count} 件`);
   return lines;
 }
 
@@ -74,11 +74,6 @@ function afterSalesHeadline({ detail }) {
 
 const HEADLINES = { orders: ordersHeadline, inventory: inventoryHeadline, promo: promoHeadline, after_sales: afterSalesHeadline };
 
-function toDetailView(name, detail = {}) {
-  if (name !== 'inventory' || !('matched_by' in detail)) return detail;
-  return { ...detail, matched_by: labelOf(MATCHED_BY_LABEL, detail.matched_by) };
-}
-
 // 单维度：{ headline, status, detail, issues, hints }；status 不完整时 headline 末尾说明
 export function toDimensionView(name, result) {
   const status = labelOf(DATA_STATUS_LABEL, result.status);
@@ -87,7 +82,7 @@ export function toDimensionView(name, result) {
   return {
     headline,
     status,
-    detail: toDetailView(name, result.detail),
+    detail: result.detail ?? {},
     issues: result.issues ?? [],
     hints: result.hints ?? [],
   };

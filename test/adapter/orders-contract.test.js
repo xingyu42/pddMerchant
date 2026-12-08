@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it, vi } from 'vitest';
+import { PDD_HOME } from '../../src/adapter/auth-state.js';
 import {
   ORDER_LIST, ORDER_DETAIL, ORDER_STATS, ORDER_REGION_DISTRIBUTION,
   ORDER_LIST_CLI_SCOPES, ORDER_LIST_DEFAULT_SCOPE, ORDER_LIST_SCOPES,
@@ -96,11 +97,21 @@ describe('order request and business errors', () => {
     ['shipped', 2, 1],
     ['received', 3, 1],
     ['after_sales', 0, 2],
+    ['refunded', 0, 4],
   ])('maps scope %s to orderType %i / afterSaleType %i', (scope, orderType, afterSaleType) => {
     const payload = ORDER_LIST.buildPayload({ scope });
     assert.equal(payload.orderType, orderType);
     assert.equal(payload.afterSaleType, afterSaleType);
     assert.deepEqual(ORDER_LIST_SCOPES[scope], { orderType, afterSaleType });
+  });
+
+  it('forwards validated goodsId when supplied and omits it by default', () => {
+    assert.equal(Object.hasOwn(ORDER_LIST.buildPayload({}), 'goodsId'), false);
+    assert.equal(ORDER_LIST.buildPayload({ goodsId: '90071992547409999' }).goodsId, '90071992547409999');
+    assert.equal(ORDER_LIST.buildPayload({ goodsId: 101 }).goodsId, '101');
+    for (const badId of ['0', '-5', 'abc', '12.3']) {
+      assert.throws(() => ORDER_LIST.buildPayload({ goodsId: badId }), (err) => err.code === 'E_USAGE' && err.exitCode === 2);
+    }
   });
 
   it('ignores a raw orderType passthrough and rejects unknown scopes as usage errors', () => {
@@ -111,7 +122,7 @@ describe('order request and business errors', () => {
   });
 
   it('exposes only verified user-facing scopes to the CLI (internal valid excluded)', () => {
-    assert.deepEqual([...ORDER_LIST_CLI_SCOPES], ['all', 'pending_ship', 'shipped', 'received', 'after_sales']);
+    assert.deepEqual([...ORDER_LIST_CLI_SCOPES], ['all', 'pending_ship', 'shipped', 'received', 'after_sales', 'refunded']);
     for (const scope of ORDER_LIST_CLI_SCOPES) assert.ok(Object.hasOwn(ORDER_LIST_SCOPES, scope));
   });
 
@@ -134,7 +145,7 @@ describe('order request and business errors', () => {
   it('projects provincial group-order distribution fields, drops ids/cents/PII and guards PUA glyphs', () => {
     assert.equal(ORDER_REGION_DISTRIBUTION.strategy, 'page-api');
     assert.equal(ORDER_REGION_DISTRIBUTION.apiUrl, '/sydney/api/mallCoreData/queryMallGeographyDistributionList');
-    assert.equal(ORDER_REGION_DISTRIBUTION.nav.url, 'https://mms.pinduoduo.com/sycm/stores_data/operation');
+    assert.equal(ORDER_REGION_DISTRIBUTION.nav.url, PDD_HOME);
     assert.equal(ORDER_REGION_DISTRIBUTION.errorMap, 'upstream');
     assert.deepEqual(ORDER_REGION_DISTRIBUTION.buildPayload(), { queryType: 1 });
     assert.deepEqual(ORDER_REGION_DISTRIBUTION.buildPayload({ queryType: 2, noise: 1 }), { queryType: 1 });

@@ -8,7 +8,7 @@ import { parseYuanToFen } from '../infra/units.js';
 const DAY_MS = 86400000;
 // 上游「运费补贴生效时间跨度不能超过一个月」：单次按创建时间查询最多 30 天。
 const SPAN_MS = 30 * DAY_MS;
-const PAGE_SIZE = 100;
+const ORDER_SN_BATCH_SIZE = 100;
 const FEE_STATUS = Object.freeze({ 收费成功: 'charged', 待收费: 'pending' });
 
 // 金额对象 { unit, value }：仅 YUAN 按字符串精确转分，其他单位记 null 并登记单位。
@@ -68,14 +68,30 @@ async function scanSpan(page, ctx, span, { maxPages, delayMs }, state) {
   state.result.complete = false;
 }
 
+function chunkOrderSns(orderSns) {
+  const unique = [...new Set(orderSns.filter((sn) => typeof sn === 'string' && sn.length > 0))];
+  const chunks = [];
+  for (let index = 0; index < unique.length; index += ORDER_SN_BATCH_SIZE) {
+    chunks.push(unique.slice(index, index + ORDER_SN_BATCH_SIZE));
+  }
+  return chunks;
+}
+
 // 体验提升计划收费记录（待收费 + 收费成功）按订单号汇总；拉取失败或截断时 complete:false，由计算层置 null。
-export async function collectProfitInsurance(page, ctx, { window, maxPages = 50, delayMs = 200 }) {
+// 传入 orderSns 时仅按订单号分批（单批 100 单，保留 ≤30 天创建时间跨度）精准查询；空列表直接 0 XHR 返回。
+export async function collectProfitInsurance(page, ctx, { window, orderSns = null, maxPages = 50, delayMs = 200 }) {
   const result = { byOrder: new Map(), complete: true, truncated: false, warnings: [], hints: [], request_count: 0 };
+  const chunks = orderSns === null ? [null] : chunkOrderSns(orderSns);
+  if (chunks.length === 0) return result;
   const state = { result, money: planMoneyReader(), unknownStatuses: new Set() };
   const report = createReport(ctx, GOODS_PROFIT_REPORT, { window, hints: result.hints });
   const collected = await report.optional('insurance_unavailable', async () => {
     for (const span of createSpans(window)) {
-      await scanSpan(page, ctx, span, { maxPages, delayMs }, state);
+      for (const chunk of chunks) {
+        const query = chunk === null ? span : { ...span, orderSnList: chunk };
+        await scanSpan(page, ctx, query, { maxPages, delayMs }, state);
+        if (result.truncated) break;
+      }
       if (result.truncated) break;
     }
     return result;

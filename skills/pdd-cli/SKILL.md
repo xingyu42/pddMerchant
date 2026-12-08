@@ -96,22 +96,22 @@ pdd config unset <key> --json
 ### 订单与推广
 
 ```bash
-pdd orders list [--page 1] [--size 20] [--since <unix>] [--until <unix>] [--status all|pending_ship|shipped|received|after_sales]
+pdd orders list [--page 1] [--size 20] [--since <unix>] [--until <unix>] [--status all|pending_ship|shipped|received|after_sales|refunded] [--goods-id <id>]
 pdd orders detail --sn <订单号> [--with-track]
 pdd orders stats [--size 50] [--with-regions]   # 本地样本 P50/P95、退款与售后计数；--with-regions 附带省级成团分布
 pdd orders after-sales [--days 30|--since <date|unix> [--until <date|unix>]] [--sn <订单号>|--goods-id <id>] [--status all|open|refunded|closed] [--type all|refund|return_refund|exchange|resend|repair] [--with-delivery [--max-track-fetches <n>]]
 pdd promo roi [--by plan|sku|channel] [--since YYYY-MM-DD] [--size 50] [--include-inactive]
 ```
 
-- `orders list` 默认近 7 天全部订单；`pending_ship` / `shipped` / `received` 不含售后中订单；更早待发货以 `orders stats` 为准，`--size` 最大 50。
+- `orders list` 默认近 7 天全部订单；`pending_ship` / `shipped` / `received` 不含售后中订单，`refunded` 仅返回退款成功订单；支持 `--goods-id <id>` 服务端按商品筛选；更早待发货以 `orders stats` 为准，`--size` 最大 50。
 - 订单级售后状态见 `order.after_sales_status`（列表在 `items[]` 内）：`退款成功` / `售后处理中` / `null`，未登记码显示 `未知(<code>)`。
 - `orders detail` 有售后标识时附该单售后单列表 `after_sales_cases[]`，加 `--with-track` 时附带正向快递与关联售后逆向轨迹及收货/退货耗时；`orders after-sales` 按申请时间查售后单并汇总退款原因分布，加 `--with-delivery` 时补查正向妥投并计算收货到发起退货耗时。口径见 [订单详情](reports.md#orders-detail) 与 [售后单](reports.md#orders-after-sales)。
 
 ### 商品查询与写操作
 
 ```bash
-pdd goods list [--page 1] [--size 10] [--status onsale|offline] [--with-skus] [--low-stock [threshold]]
-pdd goods segment [--days 30] [--max-pages 10] [--no-promo]
+pdd goods list [--page 1] [--size 10] [--status onsale|offline] [--goods-id <id>] [--keyword <text>] [--with-skus] [--low-stock [threshold]]
+pdd goods segment [--size 50] [--max-pages 10] [--no-promo]
 pdd goods traffic [--days 30] [--goods-id <id>]          # 商品流量、推广拆分与今日实时 today
 pdd goods profit [--days 30] [--goods-id <id>]           # 净利润（需先录入成本）
 pdd goods receipt [--goods-id <id>] [--caliber regular|all]
@@ -126,8 +126,8 @@ pdd goods source fetch  --url <链接或goods_id> [--out <file.json>]
 pdd goods publish <--url <链接或goods_id> [--source-headed]|--source-file <file.json>> [--cost-template <id>] [--confirm]
 ```
 
-- `goods list` 默认省略 `skus`（适合 `--size 50` 扫目录），加 `--with-skus` 单次请求展开 `skus[]`，加 `--low-stock` 筛低库存；商品字段与库存口径见 [reports.md](reports.md#goods-list)。
-- 商品缺少 `goods_id` 时，库存与销量匹配按商品名回退（`matched_by` 显示「按商品名匹配（一侧缺少商品 ID）」）。
+- `goods list` 默认省略 `skus`（适合 `--size 50` 扫目录），支持 `--goods-id <id>`（可重复或逗号分隔）与 `--keyword <text>` 服务端筛选，加 `--with-skus` 单次请求展开 `skus[]`，加 `--low-stock` 筛低库存；商品字段与库存口径见 [reports.md](reports.md#goods-list)。
+- `goods segment` 与 `diagnose shop` 的 `inventory` 维度均直接读取商品列表的近 30 天销量 `sold_quantity_30d`（不扫描订单）。
 - **线上写操作确认顺序**（每一步完成才进入下一步）：
   1. 与用户核对商品 ID、元单位价格（最多两位小数）与目标值。
   2. 不带 `--confirm` 预演，确认返回 `dry_run:true`，把预演 `headline` 发给用户。
@@ -161,12 +161,13 @@ pdd goods cost remove --goods-id 101 [--spec <精确规格>] [--confirm]
 ```bash
 pdd diagnose shop [--compare] [--days 7]
 pdd diagnose experience [--days 7]
+pdd diagnose after-sales [--days 7]
 pdd diagnose customer-service [--days 30]
 pdd diagnose reviews [--days 30]
 pdd diagnose traffic [--days 30]
 ```
 
-附加区块速览：`orders stats --with-regions` 含省级成团分布 `regions`；`diagnose customer-service` 含 `sales` 与 `today`；`diagnose reviews` 含近 30 日 `goods_scores`；`diagnose traffic` 含 `today`。各命令天数范围与口径见 [reports.md](reports.md)。
+附加区块速览：`orders stats --with-regions` 含省级成团分布 `regions`；`diagnose after-sales` 含数据中心宏观售后 `snapshot`、`trend` 与近 30 日高退款商品 `top_goods`；`diagnose customer-service` 含 `sales` 与 `today`；`diagnose reviews` 含近 30 日 `goods_scores`；`diagnose traffic` 含 `today`。各命令天数范围与口径见 [reports.md](reports.md)。
 
 ### 店铺、账号与常驻控制台
 

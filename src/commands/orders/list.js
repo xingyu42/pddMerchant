@@ -20,8 +20,10 @@ export const run = withCommand({
   needsAuth: true,
   needsMall: 'switch',
   async run(ctx) {
-    const { page: pageNumber = 1, size = 20, since, until, status } = ctx.config;
+    const { page: pageNumber = 1, size = 20, since, until, status, goodsId } = ctx.config;
     const scope = resolveStatusScope(status);
-    return getOrderListView(ctx.page, { page: pageNumber, size, since, until, scope }, ctx);
+    return getOrderListView(ctx.page, {
+      page: pageNumber, size, since, until, scope, ...(goodsId ? { goodsId } : {}),
+    }, ctx);
   },
 });

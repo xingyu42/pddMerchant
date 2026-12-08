@@ -1,5 +1,6 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
+import { PDD_HOME } from '../../src/adapter/auth-state.js';
 import { REVIEWS_LIST, REVIEWS_KEYWORD_AGG, REVIEWS_TYPE_AGG, REVIEWS_PAGE_SIZE, REVIEWS_VIEW_LIMIT,
   REVIEWS_GOODS_SCORES, GOODS_SCORES_PAGE_SIZE, GOODS_SCORES_MAX_PAGES }
   from '../../src/adapter/endpoints/reviews.js';
@@ -9,7 +10,7 @@ it('sends exact signed POST payloads with page size forty and caller-supplied st
   for (const [spec, path] of [[REVIEWS_LIST, 'list'], [REVIEWS_KEYWORD_AGG, 'keywords/agg'],
     [REVIEWS_TYPE_AGG, 'type/agg']]) {
     assert.equal(spec.strategy, 'page-api');
-    assert.equal(spec.nav.url, 'https://mms.pinduoduo.com/goods/evaluation/index');
+    assert.equal(spec.nav.url, PDD_HOME);
     assert.equal(spec.apiUrl, `/saturn/reviews/${path}`);
   }
   // 缺省不带 descScore / goodsId：上游返回全店全部星级。
@@ -77,7 +78,7 @@ it('reads an explicit null keyword list as empty while still rejecting a missing
 
 it('builds default page-10 payloads and whitelists goods score rows', () => {
   assert.equal(REVIEWS_GOODS_SCORES.strategy, 'page-api');
-  assert.equal(REVIEWS_GOODS_SCORES.nav.url, 'https://mms.pinduoduo.com/sycm/goods_quality/comment');
+  assert.equal(REVIEWS_GOODS_SCORES.nav.url, PDD_HOME);
   assert.equal(REVIEWS_GOODS_SCORES.apiUrl, '/sydney/api/saleQuality/queryGoodsEvaluateVO');
   assert.equal(REVIEWS_GOODS_SCORES.fixtureListKey, 'result.goodsEvaluates');
   assert.equal(GOODS_SCORES_PAGE_SIZE, 10);

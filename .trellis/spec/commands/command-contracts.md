@@ -110,7 +110,7 @@ src/services/<domain>.js           业务逻辑（被 handler 调用）
 - 每条子查询支持 `{ id?, command, args?, mall? }` 或 `{ id?, argv, mall? }`（`mall` 与 `args` 内 `--mall` 互斥；缺省 `id` 在命令唯一时取命令名，重复时取 `<command>#<序号>`；显式 `id` 须非空且唯一）。
 - 零重复校验与前置全量拦截：解析器通过 `registerCommands(..., { includeRun: false })` 为每条子查询创建全新的静默隔离 Commander 实例（`exitOverride`、`from: 'user'`，子查询级仅开放 `--mall <id>`），防止累加型参数串味并完整复用各命令的 `argParser`、`.choices()`、`.conflicts()`、`.requiredOption()` 与 `preAction` 钩子。所有计划校验在 `prepareOpts` 阶段（早于账号解析、租约与浏览器启动）执行，以下输入统一返回 `E_USAGE`（退出码 `2`，`xhr_count: 0`）：空/超限/非法 JSON 计划、重复 `id`、嵌套 `run`、未知命令、非法子选项、排除命令（`goods.publish` 与全部 `local`/`maintenance` 命令）、顶层 `--headed`、子查询内禁用的全局标志（`--account`、`--all-accounts`、`--headed`、`--json`、`--timeout`），以及 `--all-accounts` 组合中包含任意 `allowAllAccounts === false` 的写命令（`goods.update.*`）。
 - 会话内调度与串行屏障（`RUN_SCHEDULE_CATEGORIES`）：
-  - `concurrent_read`：普通只读查询按 `concurrency`（`1..4`，默认 `3`）有界并发：纯 `mms` `page-api` 读命令共享会话主标签页（经同源导航单飞合并），跨源或整页 `fetch` 读命令（`promo.roi`、`goods.profit`、`goods.traffic`）在独立标签页（`context.newPage()`）执行；每条查询保持独立 `createPageSession` + 独立 `warnings[]` + 子 `correlation_id: ${parent}:q${index}` + 共享 `EndpointClient` 计数包装，结束后在 `finally` 回收独立标签页与页面会话。
+  - `concurrent_read`：普通只读查询按 `concurrency`（`1..4`，默认 `3`）有界并发并共享会话主标签页（`sharedPage: true`，含经 `yingxiao-api` 免跳页的 `promo.roi`、`goods.profit`、`goods.traffic` 与新增 `diagnose.after-sales`，经同源导航单飞合并）；每条查询保持独立 `createPageSession` + 独立 `warnings[]` + 子 `correlation_id: ${parent}:q${index}` + 共享 `EndpointClient` 计数包装，结束后在 `finally` 回收页面会话。
   - 独占串行屏障（排空在途并发后独占执行）：`composite_read`（`diagnose.shop`、`goods.segment`）、`shops_list`（`shops.list`）、`write`（`goods.update.*`），以及跨店 `--mall` 切换和后续缺省 `--mall` 查询恢复至 `verifiedMallId`。
 - 退出码与特殊子命令透传：无写命令时按只读租约预算（上限 60 s）获取租约，含写命令时按写租约预算（15 s）；对 `goods.update.batch` 等通过 `{ data, meta: { exit_code: 6 | 7 } }` 报告部分/业务失败而不抛错的子命令，按 `meta.exit_code` 标记 `ok: false`、保留 `data` 并映射为 `E_BUSINESS` / `E_PARTIAL`；顶层聚合退出码与 v2 `results[]` 信封见 [envelope-errors-output.md](../infra/envelope-errors-output.md)。
 - `skills/pdd-cli/SKILL.md` 的 ```` ```bash ```` 示例块中，`pdd run` 必须使用点号命令名（`pdd run orders.list goods.list --json`）或 `--plan <plan.json|->`，避免被 `command-docs.test.js` 误解析为未注册子命令。
@@ -125,7 +125,7 @@ src/services/<domain>.js           业务逻辑（被 handler 调用）
 
 ### Goods List & Low Stock
 
-- `goods list` 为普通 needsAuth + mall switch 只读命令，支持 `--page`、`--size`、`--status onsale|offline`、`--with-skus`（默认 `false`）与 `--low-stock [threshold]`（默认阈值 `10`，默认 `--size 50`），兼容 `--all-accounts`。
+- `goods list` 为普通 needsAuth + mall switch 只读命令，支持 `--page`、`--size`、`--status onsale|offline`、`--goods-id <id>`（可重复或逗号分隔，经 `goodsIdListArg` 解析期校验）、`--keyword <text>`（经 `nonEmptyStringArg` 解析期校验）、`--with-skus`（默认 `false`）与 `--low-stock [threshold]`（默认阈值 `10`，默认 `--size 50`），兼容 `--all-accounts`。
 - 默认模式保持紧凑输出（`items[]` 省略 `skus` 键，`headline` 1–2 行）；开启 `--with-skus` 后仍在同一条请求内返回（`meta.xhr_count: 1`），`items[]` 展开 5 字段 `skus[]`（缺失/非数组 `sku_list` → `null`，区别于 `[]`），并在 `items.length > 0` 时于 `headline` 末尾追加 1 行规格统计（保持总行数 `<= 3`）。
 - `goods list --low-stock [threshold]` 共享商品基础视图并支持 `--status onsale|offline`，在 `skus[]` 中同步透出 `out_sku_sn` 与 `low_stock`；低库存判定与告警计数规则不变。
 - 验证：`test/services/goods-view.test.js`、`test/services/goods-list-contract.test.js`、`test/e2e/goods-list.e2e.test.js`、`test/e2e/goods-low-stock.e2e.test.js`、`test/e2e/business-contract.e2e.test.js` 与 `test/contract/data-contract-v2.test.js`（覆盖 `goods.list`、`goods.list --with-skus` 与 `goods.list --low-stock`）。
@@ -135,13 +135,19 @@ src/services/<domain>.js           业务逻辑（被 handler 调用）
 - `goods cost set/list/remove/import` 使用 `needsBrowser:false,needsAuth:false,needsAccount:true,needsMall:'stored',allowAllAccounts:false`；只读本地账号与成本，跳过 auth-state 解密/在线认证/重登/daemon。有效 mall 参数（含运行配置默认）优先，否则账号 identity。
 - 成本写命令 `set/remove/import` 缺 confirm 预演，xhr_count 为 0，所有输入先验证；confirm 仅写 SQLite。金额 flags 保持字符串，parseYuanToFen 接受 >=0、最多两位小数；原 price >0 规则不变。goods_id 保留字符串精度。
 - import 的 `<file>` 从 config.args[0] 读取，格式为 UTF-8 JSON 数组，整批拒绝/整批事务；E_COST_IMPORT_INVALID / exit 2 的 detail.row_errors 为 1-based 记录序号，语法损坏 row:null，省去物理行号。
-- `goods profit` 保留普通 needsAuth + mall switch 生命周期；days 默认 30，仅整数 1–90，非法为 E_USAGE / exit 2。goods-id 只筛列表，summary 始终全店；列表/summary 及 quality 的固定键由 views/goods-profit.js 拥有。
+- `goods profit` 保留普通 needsAuth + mall switch 生命周期；days 默认 30，仅整数 1–90，非法为 E_USAGE / exit 2。传入 `--goods-id` 时按单品口径统计（`orders.list` 下推 `goodsId`，运费险按目标商品订单号 `orderSnList` 每批 100 单查询并在 0 单时短路，`summary` 仅汇总目标商品且 `shop_promo_spend_yuan` 为 `null`）；列表/summary 及 quality 的固定键由 views/goods-profit.js 拥有。
 - 验证：`test/commands/goods-cost-runtime.test.js`、`goods-cost-contract.test.js`，`test/e2e/goods-cost.e2e.test.js`、`goods-profit.e2e.test.js`，以及五个命令的 data-contract-v2 用例。共享 runner 改动运行 npm test。
 
 ### Goods Receipt
 
 - `goods receipt` 为普通 needsAuth + mall switch 只读命令，允许 `--all-accounts`。`--size` 用 `integerArg(1, GOODS_PRICE_MAX_PAGE_SIZE)`、`--caliber` 用 commander `Option.choices(Object.keys(RECEIPT_CALIBERS))`、`--goods-id` 用 `goodsIdListArg`（可重复 / 逗号分隔、去重、正整数），均在解析阶段拒绝（commander.invalidArgument → E_USAGE / exit 2，`xhr_count` 0，不启动浏览器）。可选值与上限只从 service 导出的 `RECEIPT_CALIBERS` / `GOODS_PRICE_MAX_PAGE_SIZE` 派生。
 - 验证：`test/commands/numeric-options.test.js`（解析器）、`test/e2e/goods-receipt.e2e.test.js`、`test/adapter/goods-price-contract.test.js`、`test/services/goods-receipt.test.js` 及两个口径的 data-contract-v2 用例。
+
+### Diagnose After-Sales
+
+- `diagnose after-sales` 为普通 needsAuth + mall switch 只读命令（兼容 `--all-accounts` 与 `pdd run` `sharedPage: true`），通过 `withReportDays(AFTER_SALES_QUALITY_REPORT)` 校验 `--days`（1–30 整数，默认 7，非法在解析期返回 `E_USAGE` / exit 2、`xhr_count: 0`）。
+- 从 `PDD_HOME` 通过 `page-api` 调用 `/sydney/api/saleQuality/{getReadyDate,querySaleQualityDetailInfo,querySaleQualityList,querySaleQualityTopGoodsDetailList}` 输出数据中心宏观售后 `snapshot`、`trend`（按窗口裁剪并升序）与近 30 日高退款商品 `top_goods`；`trend` 与 `top_goods` 独立可选降级为 `null` 并附 `hints`（`status` 切换为「数据不完整」）。
+- 验证：`test/adapter/sale-quality-contract.test.js`、`test/services/sale-quality.test.js`、`test/e2e/sale-quality.e2e.test.js`、`test/contract/data-contract-v2.test.js` 与 `test/contract/command-docs.test.js`。
 
 ### Goods Reviews
 

@@ -38,15 +38,27 @@ it('exits 0 with null insurance-dependent amounts when fee records fail', () => 
   assert.ok(data.hints.some((text) => text.includes('运费险') && text.includes('拉取失败')));
 });
 
-it('wires --goods-id to the goods filter without changing full-shop totals', () => {
+it('scopes summary to the target goods under --goods-id and keeps shop_promo_spend_yuan null', () => {
   const cli = createCostCli(createProfitFixtures());
   try {
     cli.execute(['goods', 'cost', 'set', ...costArgs, '--confirm']);
     const baseline = cli.execute(['goods', 'profit']).envelope.data;
-    const filtered = cli.execute(['goods', 'profit', '--goods-id', '102']).envelope.data;
-    assert.deepEqual(filtered.summary, baseline.summary);
-    assert.equal(filtered.items[0].goods_id, '102');
-    assert.equal(filtered.items[0].order_count, 0);
+    assert.equal(baseline.summary.net_profit_yuan, 2.6);
+    assert.equal(baseline.summary.shop_promo_spend_yuan, 0.5);
+
+    const single = cli.execute(['goods', 'profit', '--goods-id', '101']).envelope.data;
+    assert.equal(single.items[0].goods_id, '101');
+    assert.equal(single.summary.order_count, 1);
+    assert.equal(single.summary.net_profit_yuan, 3.1);
+    assert.equal(single.summary.shop_promo_spend_yuan, null);
+    assert.equal(single.summary.data_status, '数据完整');
+
+    const emptyGoods = cli.execute(['goods', 'profit', '--goods-id', '102']).envelope.data;
+    assert.equal(emptyGoods.items[0].goods_id, '102');
+    assert.equal(emptyGoods.items[0].order_count, 0);
+    assert.equal(emptyGoods.summary.order_count, 0);
+    assert.equal(emptyGoods.summary.revenue_yuan, 0);
+    assert.equal(emptyGoods.summary.shop_promo_spend_yuan, null);
   } finally { cli.dispose(); }
 });
 

@@ -11,7 +11,7 @@
   - `orders` 维度取待发货 / 延迟发货计数及近 7 天订单样本的 P95 发货时长与退款率（不含 `regions`）。
   - `inventory` 维度低库存阈值统一为 `<= 10`（与 `goods list --low-stock`、`goods segment` 一致）。
   - `after_sales` 维度取订单样本中的 `refund_count` / `refund_rate_pct` 与 `after_sales_count`（售后处理中）/ `after_sales_rate_pct`，空样本为 `null`。
-- 统计范围：销量统计（`diagnose shop` 的 `inventory` 维度、`goods segment`）计入待发货、已发货、已收货订单；售后统计（`diagnose shop` 的 `orders` / `after_sales` 维度、`orders stats`）使用全部订单。
+- 统计范围：销量与零销量统计（`diagnose shop` 的 `inventory` 维度、`goods segment`）直接取商品列表的平台近 30 天销量（`sold_quantity_30d`，不扫描订单、无 500 单上限）；售后统计（`diagnose shop` 的 `orders` / `after_sales` 维度、`orders stats`）使用全部订单。
 
 ## orders stats
 
@@ -66,6 +66,14 @@
 - 趋势截止到平台就绪日期，只保留有数据的日期。比率为百分数，时长为小时或天；用户评价得分排名保留平台原单位。
 - 快照失败时命令失败；趋势不可用时 `trend:null`、`status:"数据不完整"` 并附 `hints`。
 
+## diagnose after-sales
+
+- 口径与窗口：数据中心「售后数据」宏观汇总，独立于工单级 `orders after-sales` 与订单样本 `diagnose shop` 的 `after_sales` 维度。`--days` 1–30，默认 7，截止日为平台就绪日期 `ready_date`。
+- `snapshot`（统计日快照）：当日成功退款单数与金额（`_yuan`）；近 30 天成功退款率、品质退款单数/率、纠纷退款单数/率、平台介入单数/率（`_pct`）；近 30 天平均退款时长、退货退款自主完结时长、仅退款自主完结时长及同行优秀/及格参考时长（单位均为**天** `_days`），另含平均退款时长同行百分位（`_pct`）。
+- `trend`：窗口内逐日趋势 `items[]`（升序）及 `summary`（窗口内每日成功退款单数与金额之和；无匹配日期时为 `null`）。返回日期少于窗口天数时附提示。
+- `top_goods[]`：截至 `ready_date` 的近 30 日高退款商品排行（`goods_id`、`goods_name`、成功退款单数与金额、品质退款率、纠纷退款单数/率、平台介入单数/率），不含图片 URL。
+- 降级：就绪日或快照失败时命令失败；`trend` 或 `top_goods` 失败时对应字段为 `null`、`status:"数据不完整"` 并附 `hints`，退出码不变。
+
 ## diagnose customer-service
 
 - 窗口与口径：`--days` 1–63，默认 30；窗口为上海日期今天减 days 至昨天。主口径固定「多多客服-客服数据（人工回复）」，与体验星级口径相互独立。
@@ -118,8 +126,8 @@
 
 ## goods list
 
-- 默认输出省略 `skus` 键，适合配合 `--size 50` 批量扫描全店目录。
-- 商品基础字段：`out_goods_sn`（商家编码，空串为 `null`）、`price_min_yuan` / `price_max_yuan`（当前拼单价）、`origin_price_min_yuan` / `origin_price_max_yuan`（日常拼单价）、`sold_quantity` / `sold_quantity_30d`（商品列表口径累计/近 30 天销量，独立于 `goods segment` 与订单聚合口径）、`fav_count`、`cost_template_id`（字符串，未绑定为 `null`，与 `goods templates` 对齐）及 `created_at` / `updated_at`（北京时间；`0` 或缺失为 `null`）。
+- 默认输出省略 `skus` 键，适合配合 `--size 50` 批量扫描全店目录；支持 `--goods-id <id>`（可重复或逗号分隔，对应上游 `goods_id_list`）与 `--keyword <text>`（对应上游 `goods_name`）在服务端筛选，并与 `--status` / `--with-skus` / `--low-stock` 组合生效。
+- 商品基础字段：`out_goods_sn`（商家编码，空串为 `null`）、`price_min_yuan` / `price_max_yuan`（当前拼单价）、`origin_price_min_yuan` / `origin_price_max_yuan`（日常拼单价）、`sold_quantity` / `sold_quantity_30d`（商品列表口径累计/近 30 天销量，与 `goods segment` 及 `diagnose shop` 的 `inventory` 维度一致，独立于订单级利润核算口径）、`fav_count`、`cost_template_id`（字符串，未绑定为 `null`，与 `goods templates` 对齐）及 `created_at` / `updated_at`（北京时间；`0` 或缺失为 `null`）。
 - 活动状态由调用方自行对照当前拼单价 `price_*`、日常拼单价 `origin_price_*` 与 `promotion` 判断，CLI 不派生活动掉线判定或差价。
 - 传入 `--with-skus` 时在同一条上游请求内（`meta.xhr_count: 1`）展开每个商品的 `skus[]`（5 字段：`sku_id`、`spec`、`out_sku_sn`、`quantity`、`on_sale`）；上游缺失或非数组 `sku_list` 时输出 `skus: null`（区别于零个规格 `[]`），并在 `headline` 追加本页规格总数及规格数据缺失的商品件数。
 - 传入 `--low-stock [threshold]`（默认阈值 `10`，默认 `--size 50`，支持 `--status onsale|offline`，默认 `onsale`）时仅扫描一页商品并筛出告警清单：
@@ -131,8 +139,8 @@
 
 ## goods segment
 
-- 按商品汇总统计窗口内销量（`units_sold`）、可售天数（`stock_days`）与推广 ROI（`promo_roi`），`--no-promo` 可跳过推广查询。
-- `summary` 包含 `out_of_stock_count`（库存 `<= 0` 件数）、`low_stock_count`（库存 `1..10` 件数）、`low_stock_threshold`（固定 `10`）与 `zero_sales_count`（窗口内零销量且有库存件数，订单采集不完整时为 `null`）。任意商品库存未知时 `out_of_stock_count` 与 `low_stock_count` 为 `null`。
+- 固定近 30 天窗口（`window_days: 30`），直接读取商品列表返回的近 30 天销量（`units_sold`，与 `goods list` 的 `sold_quantity_30d` 同源，不扫描订单、无 500 单截断上限），结合当前库存计算可售天数（`stock_days`）与推广 ROI（`promo_roi`，`--no-promo` 可跳过推广查询）。
+- `summary` 包含 `out_of_stock_count`（库存 `<= 0` 件数）、`low_stock_count`（库存 `1..10` 件数）、`low_stock_threshold`（固定 `10`）、`zero_sales_count`（近 30 天零销量且有库存件数）与 `data_quality`（`goods_complete`、`goods_truncated`、`goods_ratelimited`、`sales_complete`）。任意商品库存未知时 `out_of_stock_count` 与 `low_stock_count` 为 `null`；任意商品缺失近 30 天销量字段时 `sales_complete: false`、`zero_sales_count: null`。
 
 ## goods traffic
 
@@ -151,14 +159,14 @@
 
 ## goods profit
 
-- 窗口：`--days` 1–90，默认 30。按成交时间（平台数据中心「成交」口径，等于支付时间）统计上海最近 N 个完整自然日，不含当天，`window.end_at` 为排他上界；未付款取消的订单没有成交时间，不计入任何窗口。`--goods-id` 只筛 `items`，`summary` 始终为全店。
+- 窗口：`--days` 1–90，默认 30。按成交时间（平台数据中心「成交」口径，等于支付时间）统计上海最近 N 个完整自然日，不含当天，`window.end_at` 为排他上界；未付款取消的订单没有成交时间，不计入任何窗口。传入 `--goods-id` 时按单品口径统计（仅拉取目标商品订单，`summary` 仅汇总该单品，店铺级推广花费不分摊、`shop_promo_spend_yuan` 为 `null`）；省略 `--goods-id` 时 `summary` 为全店合计。
 - 收入与订单状态：
   - 收入 = 实付 + 平台优惠。
   - 退款成功按全额退款且货已退回处理：货本与收入为 0；已发货仍扣包材、快递、技术服务费，未发货这些费用为 0；发货时间缺失时这些费用为 `null`。
   - 未付款取消的收入与成本为 0。
   - 售后处理中（5 以外的非空售后码，如 10/11，以及未登记的 6/31）正常计入，并单列 `after_sales_order_count` / `after_sales_revenue_yuan`。
 - 运费险 `insurance_yuan`：
-  - 来源：消费者体验提升计划收费记录里平台逐单报告的服务费，按订单号对齐，CLI 不按费率重算；`goods cost` 没有运费险字段。
+  - 来源：消费者体验提升计划收费记录里平台逐单报告的服务费，按订单号对齐（单品 `--goods-id` 模式下按目标商品订单号 `orderSnList` 分批查询并在 0 单时跳过请求），CLI 不按费率重算；`goods cost` 没有运费险字段。
   - 「收费成功」的服务费在订单退款后仍计入（平台规则：服务费收取后不退还）。
   - 「待收费」在订单退款或未付款取消时为 0，其余计入。
   - 收费记录中找不到的订单为 0（平台未收取，例如开通计划之前的订单）。
@@ -166,8 +174,8 @@
   - 降级：收费记录拉取失败或不完整时，`insurance_yuan`、`merchant_cost_yuan`、`gross_profit_yuan`、`net_profit_yuan` 为 `null` 并附 hint，`summary.data_quality.insurance_complete:false`（达到分页上限时 `insurance_truncated:true`），退出码不变。服务费金额单位不是元时该单运费险为 `null` 并写入 `meta.warnings`。
 - 利润与利润率：`gross_profit_yuan` 扣商家成本，`net_profit_yuan` 再扣推广。`gross_margin_pct` / `net_margin_pct` 是有符号百分数，可负、可超过 ±100；零收入时为 `null`。
 - 推广花费仅含商品推广报表口径：
-  - 商品按 goodsId 归属；`summary.promo_spend_yuan` 取全店总计。
-  - `shop_promo_spend_yuan` 是未归属到商品的差额，只计入 summary，负差额为 `null` 并附 hint。
+  - 商品按 goodsId 归属；全店模式下 `summary.promo_spend_yuan` 取全店总计，`shop_promo_spend_yuan` 是未归属到商品的差额（仅计入全店 summary，负差额为 `null` 并附 hint）。
+  - 单品模式（`--goods-id`）下，`summary.promo_spend_yuan` 与 `summary.attributed_promo_spend_yuan` 均为该单品归属推广花费，`shop_promo_spend_yuan` 为 `null`。
 - 缺失与降级：
   - 缺成本或推广失败时利润为 `null`；完整拉取但无该商品推广记录时花费为 0。
   - 订单截断或限流时窗口财务为 `null`，保留 `observed_order_count` / `observed_revenue_yuan`，读取 `summary.data_quality` 与 `hints`。

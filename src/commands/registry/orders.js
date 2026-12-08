@@ -9,17 +9,26 @@ import {
   AFTER_SALES_DEFAULT_STATUS, AFTER_SALES_DEFAULT_TYPE, AFTER_SALES_MAX_TRACK_FETCHES_LIMIT, AFTER_SALES_REPORT,
 } from '../../services/views/after-sales.js';
 
+function orderGoodsIdArg(value) {
+  const id = String(value).trim();
+  if (!/^[1-9]\d*$/.test(id)) throw new InvalidArgumentError('需为正整数商品 ID');
+  return id;
+}
+
 export function register(program, wireAction) {
   const orders = program.command('orders').description('📦 订单管理');
+  const listCommand = orders
+    .command('list')
+    .description('订单列表')
+    .option('--page <n>', '页码', integerArg(1), 1)
+    .option('--size <n>', '每页数量', integerArg(1), 20)
+    .option('--since <unix>', '起始时间（Unix 秒）', integerArg(0))
+    .option('--until <unix>', '结束时间（Unix 秒）', integerArg(0))
+    .option('--status <scope>', '订单范围：all|pending_ship|shipped|received|after_sales|refunded', 'all')
+    .option('--goods-id <id>', '按商品 ID 筛选', orderGoodsIdArg);
+  preserveParseErrorCommand(listCommand);
   wireAction(
-    orders
-      .command('list')
-      .description('订单列表')
-      .option('--page <n>', '页码', integerArg(1), 1)
-      .option('--size <n>', '每页数量', integerArg(1), 20)
-      .option('--since <unix>', '起始时间（Unix 秒）', integerArg(0))
-      .option('--until <unix>', '结束时间（Unix 秒）', integerArg(0))
-      .option('--status <scope>', '订单范围：all|pending_ship|shipped|received|after_sales', 'all'),
+    listCommand,
     'orders.list',
     lazyCommand(async () => (await import('../orders/list.js')).run)
   );

@@ -1,5 +1,4 @@
 import { runEndpoint } from '../adapter/run-endpoint.js';
-import { withEndpointPages } from '../adapter/endpoint-pages.js';
 import { GOODS_TRAFFIC_LIST, TRAFFIC_GOODS_TODAY_OVERVIEW,
   TRAFFIC_GOODS_TODAY_STAT } from '../adapter/endpoints/traffic.js';
 import { PddCliError, ExitCodes } from '../infra/errors.js';
@@ -46,12 +45,12 @@ export async function getGoodsTrafficView(ctx, { days = GOODS_TRAFFIC_REPORT.day
     const promoHints = [];
     const todayHints = [];
     const todayReport = createReport(ctx, GOODS_TRAFFIC_REPORT, { window, hints: todayHints });
-    const [promo, today] = await withEndpointPages(ctx.page, 1, ([promoPage]) => settleAll([
-      collectGoodsTrafficPromo({ ...ctx, page: promoPage }, rows, window, promoHints),
+    const [promo, today] = await settleAll([
+      collectGoodsTrafficPromo(ctx, rows, window, promoHints),
       collectToday(todayReport, async () => (goodsId
         ? { kind: 'single', stat: await runEndpoint(ctx.page, TRAFFIC_GOODS_TODAY_STAT, { goodsId }, ctx) }
         : { kind: 'overview', overview: await runEndpoint(ctx.page, TRAFFIC_GOODS_TODAY_OVERVIEW, {}, ctx) })),
-    ]));
+    ]);
     report.hints.push(...promoHints, ...todayHints);
     const warnings = [];
     const data = toGoodsTrafficView(rows, { window, goodsId, total, today,

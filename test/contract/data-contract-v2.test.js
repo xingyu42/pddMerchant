@@ -8,7 +8,7 @@ import { discoverRegisteredCommands } from '../helpers/registered-commands.js';
 import { runCliAsync } from '../helpers/isolated-cli.js';
 import {
   createAccounts, createFactFixtures, createPublishFixtures, createSyntheticPublishSource, createUpstreamGoods, createExperienceFixtures,
-  createCustomerServiceFixtures, createReviewFixtures, createTrafficFixtures, createGoodsTrafficFixtures,
+  createSaleQualityFixtures, createCustomerServiceFixtures, createReviewFixtures, createTrafficFixtures, createGoodsTrafficFixtures,
   createGoodsReceiptFixtures, allCaliberReceiptGoods, createAfterSalesFixtures, createUpstreamOrderDetail,
   createOrderTrackFixtures,
 } from '../fixtures/test-data.js';
@@ -38,6 +38,10 @@ import { GOODS_COST_ENTRY_FIELDS } from '../../src/services/views/goods-cost.js'
 import { GOODS_PROFIT_ITEM_FIELDS, GOODS_PROFIT_SUMMARY_FIELDS, GOODS_PROFIT_QUALITY_FIELDS } from '../../src/services/views/goods-profit.js';
 import { EXPERIENCE_INDICATOR_FIELDS, EXPERIENCE_TREND_ITEM_FIELDS,
   EXPERIENCE_SNAPSHOT_FIELDS } from '../../src/services/views/experience.js';
+import {
+  SALE_QUALITY_SNAPSHOT_FIELDS, SALE_QUALITY_TREND_SUMMARY_FIELDS,
+  SALE_QUALITY_TREND_ITEM_FIELDS, SALE_QUALITY_TOP_GOODS_FIELDS,
+} from '../../src/services/views/sale-quality.js';
 import { CS_SUMMARY_FIELDS, CS_TREND_ITEM_FIELDS, CS_SALES_FIELDS, CS_SALES_SUMMARY_FIELDS,
   CS_SALES_TREND_ITEM_FIELDS, CS_TODAY_FIELDS, CS_TODAY_HOURLY_FIELDS } from '../../src/services/views/customer-service.js';
 import { REVIEW_TAG_FIELDS, ISSUE_TYPE_FIELDS, REVIEW_FIELDS, GOODS_REVIEWS_FILTER_FIELDS,
@@ -56,7 +60,7 @@ function staleGoodsFixtures() {
     ...createFactFixtures(),
     'endpoints/goods.list.json': { success: true, result: { total: 2, goods_list: [
       createUpstreamGoods(),
-      createUpstreamGoods({ goods_id: 102, goods_name: 'Cup', quantity: 5 }),
+      createUpstreamGoods({ goods_id: 102, goods_name: 'Cup', quantity: 5, sold_quantity_for_thirty_days: 0 }),
     ] } },
   };
 }
@@ -150,6 +154,13 @@ const V2_CASES = [
   { command: 'diagnose.experience', args: ['diagnose', 'experience'], fixtures: createExperienceFixtures(),
     entityFields: { snapshot: EXPERIENCE_SNAPSHOT_FIELDS, 'indicators[]': EXPERIENCE_INDICATOR_FIELDS,
       'trend.items[]': EXPERIENCE_TREND_ITEM_FIELDS } },
+  { command: 'diagnose.after-sales', args: ['diagnose', 'after-sales'], fixtures: createSaleQualityFixtures(),
+    entityFields: {
+      snapshot: SALE_QUALITY_SNAPSHOT_FIELDS,
+      'trend.summary': SALE_QUALITY_TREND_SUMMARY_FIELDS,
+      'trend.items[]': SALE_QUALITY_TREND_ITEM_FIELDS,
+      'top_goods[]': SALE_QUALITY_TOP_GOODS_FIELDS,
+    } },
   { command: 'goods.profit', args: ['goods', 'profit'], execute: runProfitContract,
     entityFields: { 'items[]': GOODS_PROFIT_ITEM_FIELDS, summary: GOODS_PROFIT_SUMMARY_FIELDS,
       'summary.data_quality': GOODS_PROFIT_QUALITY_FIELDS } },
@@ -277,7 +288,7 @@ const V2_CASES = [
   { command: 'goods.list', args: ['goods', 'list', '--low-stock'], fixtures: lowStockFixtures(), entityFields: GOODS_STOCK_ENTITIES },
   {
     command: 'goods.segment',
-    args: ['goods', 'segment', '--days', '7'],
+    args: ['goods', 'segment'],
     fixtures: createFactFixtures(),
     entityFields: { 'items[]': GOODS_SEGMENT_ITEM_FIELDS },
   },

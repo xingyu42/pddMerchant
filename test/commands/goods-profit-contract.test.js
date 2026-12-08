@@ -209,14 +209,37 @@ it('returns unknown full-window amounts when order collection is rate limited', 
   assert.equal(data.summary.net_profit_yuan, null);
 });
 
-it('filters goods without changing full-shop totals, including an explicitly empty goods ID', async () => {
+it('scopes summary to the target goods under --goods-id without apportioning shop promo spend', async () => {
   useShop(createProfitFixtures());
   await setCost();
   const baseline = (await readProfit()).data;
-  const filtered = (await readProfit({ goodsId: '102' })).data;
-  assert.deepEqual(filtered.summary, baseline.summary);
-  assert.equal(filtered.items[0].goods_id, '102');
-  assert.equal(filtered.items[0].order_count, 0);
+  assert.equal(baseline.summary.shop_promo_spend_yuan, 0.5);
+  assert.equal(baseline.summary.net_profit_yuan, 2.6);
+
+  const single = (await readProfit({ goodsId: '101' })).data;
+  assert.equal(single.items.length, 1);
+  assert.equal(single.items[0].goods_id, '101');
+  assert.equal(single.summary.goods_count, 1);
+  assert.equal(single.summary.order_count, 1);
+  assert.equal(single.summary.revenue_yuan, 24);
+  assert.equal(single.summary.promo_spend_yuan, 1);
+  assert.equal(single.summary.attributed_promo_spend_yuan, 1);
+  assert.equal(single.summary.shop_promo_spend_yuan, null);
+  assert.equal(single.summary.net_profit_yuan, 3.1);
+  assert.equal(single.summary.data_status, '数据完整');
+  assert.ok(single.headline[0].includes('商品 101'));
+  assert.ok(single.headline[1].includes('单品收入 24 元，净利润 3.1 元'));
+  assert.ok(single.hints.some((hint) => hint.includes('单品口径统计')));
+
+  const emptyGoods = (await readProfit({ goodsId: '102' })).data;
+  assert.equal(emptyGoods.items[0].goods_id, '102');
+  assert.equal(emptyGoods.items[0].order_count, 0);
+  assert.equal(emptyGoods.summary.goods_count, 1);
+  assert.equal(emptyGoods.summary.order_count, 0);
+  assert.equal(emptyGoods.summary.revenue_yuan, 0);
+  assert.equal(emptyGoods.summary.promo_spend_yuan, 0);
+  assert.equal(emptyGoods.summary.shop_promo_spend_yuan, null);
+  assert.equal(emptyGoods.summary.net_profit_yuan, null);
 });
 
 it('uses a precise spec override and falls back for an unmatched spec', async () => {

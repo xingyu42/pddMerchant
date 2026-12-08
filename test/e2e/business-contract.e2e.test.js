@@ -37,13 +37,28 @@ describe('offline CLI envelopes and process exits', () => {
     assert.deepEqual(envelope.data.headline, ['近 7 天全部订单共 2 单，第 2 页 1 单', '第 2 页状态：已发货，待收货 1 单']);
   });
 
-  it('filters orders by --status and labels the scope in the headline', () => {
+  it('filters orders by --status and --goods-id and labels both in the headline', () => {
     const { status, envelope } = runCli(['orders', 'list', '--status', 'pending_ship'], { fixtures: {
       'endpoints/orders.list.json': { success: true, result: { totalItemNum: 1, pageItems: [createUpstreamOrder({ order_status_str: '待发货', shipping_time: 0 })] } },
     } });
     assert.equal(status, 0);
     assert.equal(envelope.ok, true);
     assert.deepEqual(envelope.data.headline, ['近 7 天待发货订单共 1 单，本页 1 单', '本页状态：待发货 1 单']);
+
+    const refundedByGoods = runCli(['orders', 'list', '--status', 'refunded', '--goods-id', '90071992547409999'], { fixtures: {
+      'endpoints/orders.list.json': { success: true, result: { totalItemNum: 1, pageItems: [createUpstreamOrder({ order_status_str: '已发货，退款成功', after_sales_status: 5 })] } },
+    } });
+    assert.equal(refundedByGoods.status, 0);
+    assert.equal(refundedByGoods.envelope.ok, true);
+    assert.deepEqual(refundedByGoods.envelope.data.headline, [
+      '商品 90071992547409999 近 7 天退款成功订单共 1 单，本页 1 单',
+      '本页状态：已发货，退款成功 1 单',
+    ]);
+
+    const badGoodsId = runCli(['orders', 'list', '--goods-id', '0']);
+    assert.equal(badGoodsId.status, 2);
+    assert.equal(badGoodsId.envelope.command, 'orders.list');
+    assert.equal(badGoodsId.envelope.error.code, 'E_USAGE');
   });
 
   it('labels refunded and in-progress after-sales orders in the default list', () => {

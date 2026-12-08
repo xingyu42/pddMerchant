@@ -13,6 +13,7 @@ import {
 import { resolveEndpointStrategy, validatePageApiMethod, validatePageApiPayload } from './endpoint-strategy-resolver.js';
 import { executeAttempt, navigatePageWithBudget } from './endpoint-attempt.js';
 import { executePageApiRequest } from './page-api-client.js';
+import { executeYingxiaoApiRequest } from './yingxiao-api-client.js';
 
 const RETRY_DELAYS_MS = [1000, 2000, 4000];
 const REQUIRED_RUNTIME_FIELDS = ['rateLimitQps', 'rateLimitBurst', 'cooldownThreshold', 'cooldownMs'];
@@ -93,11 +94,11 @@ function validatePageApiSpec(meta) {
   return validatePageApiMethod(meta.method, meta.name);
 }
 
-function buildPageApiResponse(page, meta, result, apiUrl = null) {
+function buildPageApiResponse(page, meta, result, apiUrl = null, { transportLabel = 'page API', transportErrorReason = 'page_api_transport_error' } = {}) {
   if (result.unavailable) {
     throw new PddCliError({
       code: 'E_NETWORK',
-      message: `${meta.name}: page API client unavailable`,
+      message: `${meta.name}: ${transportLabel} client unavailable`,
       hint: '页面运行时或签名客户端未在等待窗口内就绪；可重试，持续失败时请升级 CLI',
       detail: { endpoint: meta.name, reason: result.reason },
       exitCode: ExitCodes.NETWORK,
@@ -106,13 +107,13 @@ function buildPageApiResponse(page, meta, result, apiUrl = null) {
   if (result.transportError) {
     throw new PddCliError({
       code: 'E_NETWORK',
-      message: `${meta.name}: page API transport failed`,
+      message: `${meta.name}: ${transportLabel} transport failed`,
       hint: '页面请求客户端未返回业务错误码；请重试并检查登录态与网络连通性',
-      detail: { endpoint: meta.name, status: result.status, reason: 'page_api_transport_error' },
+      detail: { endpoint: meta.name, status: result.status, reason: transportErrorReason },
       exitCode: ExitCodes.NETWORK,
     });
   }
-  const resolvedApiUrl = apiUrl ?? (typeof meta.apiUrl === 'string' ? meta.apiUrl : '');
+  const resolvedApiUrl = result.url ?? apiUrl ?? (typeof meta.apiUrl === 'string' ? meta.apiUrl : '');
   let responseUrl = resolvedApiUrl;
   try {
     const baseUrl = typeof page.url === 'function' ? page.url() : page.url;
@@ -161,6 +162,40 @@ async function attemptPageApi(meta, params, ctx) {
   return buildPageApiResponse(page, meta, result, apiUrl);
 }
 
+async function attemptYingxiaoApi(meta, params, ctx) {
+  const { page, navUrl, pageApiRequest: prepared = null } = ctx;
+  const method = prepared?.method ?? validatePageApiSpec(meta);
+  const apiUrl = prepared?.apiUrl ?? resolvePageApiUrl(meta, params, ctx);
+  const payload = prepared ? prepared.payload : meta.buildPayload(params, ctx);
+  if (!prepared) validatePageApiPayload(method, payload, meta.name);
+  await navigatePageWithBudget(page, navUrl, meta, ctx, { skipIfSameOrigin: true });
+  throwIfAborted(ctx.signal);
+  const requestBudgetMs = remainingMs(ctx);
+  if (requestBudgetMs === 0) throw timeoutError();
+
+  let result;
+  try {
+    result = await executeYingxiaoApiRequest(
+      page,
+      { apiUrl, method, payload, mallId: ctx.mallId, referer: meta.referer },
+      { signal: ctx.signal, timeoutMs: requestBudgetMs, deadlineAt: ctx.deadlineAt, clock: ctx.clock },
+    );
+  } catch (err) {
+    if (err instanceof PddCliError) throw err;
+    throw new PddCliError({
+      code: 'E_NETWORK',
+      message: `${meta.name}: yingxiao API execution failed: ${err?.message ?? 'unknown error'}`,
+      hint: '推广接口请求失败；请重试并检查登录态与网络连通性',
+      detail: { endpoint: meta.name },
+      exitCode: ExitCodes.NETWORK,
+    });
+  }
+  return buildPageApiResponse(page, meta, result, apiUrl, {
+    transportLabel: 'yingxiao API',
+    transportErrorReason: 'yingxiao_api_transport_error',
+  });
+}
+
 async function attemptFetch(meta, params, ctx) {
   const payload = meta.buildPayload(params, ctx);
   let routeHandler;
@@ -197,6 +232,9 @@ function attemptLiveOnce(meta, params, ctx) {
   const { strategy } = resolveEndpointStrategy(meta);
   if (strategy === 'page-api') {
     return attemptPageApi(meta, params, ctx);
+  }
+  if (strategy === 'yingxiao-api') {
+    return attemptYingxiaoApi(meta, params, ctx);
   }
   if (strategy === 'fetch') {
     return attemptFetch(meta, params, ctx);
@@ -390,7 +428,8 @@ export class EndpointClient {
 
   async send(spec, params = {}, ctx = {}) {
     let pageApiRequest = null;
-    if (resolveEndpointStrategy(spec).strategy === 'page-api') {
+    const { strategy } = resolveEndpointStrategy(spec);
+    if (strategy === 'page-api' || strategy === 'yingxiao-api') {
       const method = validatePageApiSpec(spec);
       const apiUrl = resolvePageApiUrl(spec, params, ctx);
       const payload = spec.buildPayload(params, ctx);

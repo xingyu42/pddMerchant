@@ -1,3 +1,4 @@
+import { PDD_HOME } from '../auth-state.js';
 import { ExitCodes, PddCliError, responseShapeError } from '../../infra/errors.js';
 import { toFiniteNumber } from '../../infra/units.js';
 import { pickFields, resultObject } from './_shared.js';
@@ -36,7 +37,7 @@ function review(item) {
 function endpoint(name, suffix, normalize) {
   return {
     name: `reviews.${name}`, strategy: 'page-api',
-    nav: { url: 'https://mms.pinduoduo.com/goods/evaluation/index' },
+    nav: { url: PDD_HOME },
     apiUrl: `/saturn/reviews/${suffix}`,
     buildPayload: ({ startTime, endTime, rangeType }) => ({ startTime, endTime, rangeType }),
     successRule: { mode: 'flag-or-code', codeField: 'errorCode', codes: [1000000] },
@@ -94,7 +95,7 @@ function goodsScore(row) {
 
 export const REVIEWS_GOODS_SCORES = {
   name: 'reviews.goodsScores', strategy: 'page-api',
-  nav: { url: 'https://mms.pinduoduo.com/sycm/goods_quality/comment' },
+  nav: { url: PDD_HOME },
   apiUrl: '/sydney/api/saleQuality/queryGoodsEvaluateVO',
   buildPayload: ({ pageNo = 1 }) => ({ pageSize: GOODS_SCORES_PAGE_SIZE, pageNo, sortCol: 5, sortType: 1 }),
   errorMap: 'upstream',

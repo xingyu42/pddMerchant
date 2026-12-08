@@ -1,4 +1,4 @@
-import { collectOrdersWindow, listOrders, getOrderStats, computeOrderStats } from '../orders.js';
+import { listOrders, getOrderStats, computeOrderStats } from '../orders.js';
 import { getPromoReport } from '../promo.js';
 import { getLogger } from '../../infra/logger.js';
 import { collectAllGoods } from './goods-collector.js';
@@ -34,7 +34,6 @@ export async function collectOrdersInput(page, ctx, { since, until, windowDays =
 }
 
 export async function collectGoodsInput(page, ctx) {
-  const log = collectorLog(ctx);
   const collected = await collectAllGoods(page, ctx);
   const goods = collected.goods ?? [];
   const goodsScanTruncated = collected.truncated;
@@ -42,19 +41,7 @@ export async function collectGoodsInput(page, ctx) {
   const reported = Number(collected.total);
   const goodsTotal = Number.isFinite(reported) && reported > 0 ? reported : goods.length;
   if (goods.length === 0 && !goodsScanRateLimited) return undefined;
-
-  let orders30d = null;
-  let truncated = false;
-  let ratelimited = false;
-  try {
-    const stale = await collectOrdersWindow(page, ctx);
-    orders30d = stale.orders;
-    truncated = stale.truncated;
-    ratelimited = stale.ratelimited;
-  } catch (err) {
-    log.debug({ err: err?.message }, 'diagnose: stale-order enrichment failed');
-  }
-  return { goods, goodsTotal, goodsScanTruncated, goodsScanRateLimited, orders30d, truncated, ratelimited };
+  return { goods, goodsTotal, goodsScanTruncated, goodsScanRateLimited };
 }
 
 export async function collectPromoInput(page, ctx, { since, until } = {}) {

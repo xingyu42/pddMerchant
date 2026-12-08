@@ -2,17 +2,21 @@ import { afterEach, beforeEach, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { EndpointClient, PlaywrightEndpointClient, createLiveEndpointTransport } from '../../src/adapter/endpoint-client.js';
 import { executePageApiRequest } from '../../src/adapter/page-api-client.js';
+import { executeYingxiaoApiRequest } from '../../src/adapter/yingxiao-api-client.js';
 import { FixtureStore } from '../../src/adapter/fixtures/core.js';
 import { createFixtureEndpointTransport } from '../../src/adapter/fixtures/endpoint.js';
 import { TRAFFIC_READY_TIME } from '../../src/adapter/endpoints/traffic.js';
+import { PROMO_ENTITY_REPORT } from '../../src/adapter/endpoints/promo.js';
 import { PddCliError, ExitCodes } from '../../src/infra/errors.js';
 import { createCliSandbox } from '../helpers/isolated-cli.js';
 
 vi.mock('../../src/adapter/page-api-client.js', () => ({ executePageApiRequest: vi.fn() }));
+vi.mock('../../src/adapter/yingxiao-api-client.js', () => ({ executeYingxiaoApiRequest: vi.fn() }));
 
 let sandbox;
 beforeEach(() => {
   executePageApiRequest.mockReset();
+  executeYingxiaoApiRequest.mockReset();
 });
 afterEach(() => {
   sandbox?.dispose();
@@ -377,4 +381,59 @@ it('executes fetch and legacy live strategies through narrowed executeAttempt ho
   assert.deepEqual(legacyRes, { posted: null });
   assert.equal(navUrlEvalCount, 1);
   assert.equal(legacyPage.gotoCalls[0].navUrl, 'https://mms.pinduoduo.com/items?tab=all');
+});
+
+it('executes yingxiao-api endpoints on mms origin without navigating to yingxiao and redacts transport failures', async () => {
+  executeYingxiaoApiRequest.mockResolvedValueOnce({
+    status: 200,
+    url: 'https://yingxiao.pinduoduo.com/mms-gateway/poseidon/api/report/queryEntityReport',
+    raw: {
+      success: true,
+      errorCode: 1000,
+      result: {
+        entityReportList: [],
+        totalSumReport: { impression: 0, click: 0, gmv: 0, spend: 0 },
+      },
+    },
+  });
+  const gotoCalls = [];
+  let currentUrl = 'about:blank';
+  const page = {
+    url: () => currentUrl,
+    async goto(navUrl, options) {
+      gotoCalls.push({ navUrl, options });
+      currentUrl = navUrl;
+    },
+  };
+  const client = new PlaywrightEndpointClient();
+  const ctx = { page, mallId: '900001', log: { debug() {} } };
+
+  const first = await client.call(PROMO_ENTITY_REPORT, { startDate: '2026-10-01', endDate: '2026-10-07', size: 100 }, ctx);
+  assert.deepEqual(first.entities, []);
+  assert.equal(gotoCalls.length, 1);
+  assert.equal(gotoCalls[0].navUrl, 'https://mms.pinduoduo.com');
+  assert.equal(executeYingxiaoApiRequest.mock.calls.length, 1);
+  assert.equal(executeYingxiaoApiRequest.mock.calls[0][1].payload.queryRange.pageSize, 100);
+  assert.equal(executeYingxiaoApiRequest.mock.calls[0][1].mallId, '900001');
+
+  // Second call skips navigation on same mms origin and maps transport failures with redacted reason
+  executeYingxiaoApiRequest.mockResolvedValueOnce({ status: null, raw: null, transportError: true });
+  await assert.rejects(
+    client.call(PROMO_ENTITY_REPORT, { startDate: '2026-10-01', endDate: '2026-10-07' }, ctx),
+    (error) => error.code === 'E_NETWORK' && error.detail.reason === 'yingxiao_api_transport_error',
+  );
+  assert.equal(gotoCalls.length, 1);
+
+  // Fixture mode still pre-validates payload before reading fixture
+  sandbox = createCliSandbox({
+    'endpoints/promo.entityReport.json': {
+      success: true,
+      result: { entityReportList: [], totalSumReport: { impression: 0, click: 0, gmv: 0, spend: 0 } },
+    },
+  });
+  const fixtureClient = fixtureClientFor(sandbox.fixtureDir);
+  await assert.rejects(
+    fixtureClient.call(PROMO_ENTITY_REPORT, { startDate: '2026-02-30', endDate: '2026-10-07' }, { log: ctx.log }),
+    { code: 'E_USAGE', exitCode: ExitCodes.USAGE },
+  );
 });

@@ -45,17 +45,20 @@ beforeEach(() => {
   });
 });
 
-it('aggregates all pages, retains inactive history and subtracts attribution only once', async () => {
+it('aggregates all pages at pageSize 100, retains inactive history and subtracts attribution only once', async () => {
   transport.queue(
     'promo.entityReport',
-    promoRaw(Array(50).fill(entity()), 80),
-    promoRaw([entity({ goodsId: '102', spend: 10 }), entity({ goodsId: null, spend: 20 })], 80),
+    promoRaw(Array(100).fill(entity()), 130),
+    promoRaw([entity({ goodsId: '102', spend: 10 }), entity({ goodsId: null, spend: 20 })], 130),
   );
   const { data } = await runProfit();
+  const promoCalls = transport.calls.filter((call) => call.name === 'promo.entityReport');
+  assert.equal(promoCalls.length, 2);
+  assert.equal(promoCalls[0].payload.queryRange.pageSize, 100);
   assert.equal(data.summary.data_quality.promo_complete, true);
-  assert.equal(data.items.find((item) => item.goods_id === '101').promo_spend_yuan, 50);
+  assert.equal(data.items.find((item) => item.goods_id === '101').promo_spend_yuan, 100);
   assert.equal(data.items.find((item) => item.goods_id === '102').promo_spend_yuan, 10);
-  assert.equal(data.summary.promo_spend_yuan, 80);
+  assert.equal(data.summary.promo_spend_yuan, 130);
   assert.equal(data.summary.shop_promo_spend_yuan, 20);
   assert.equal(data.items.some((item) => item.goods_id === 'Tea'), false);
 });
@@ -83,7 +86,7 @@ it('distinguishes a successful empty report from unavailable or invalid spend', 
 });
 
 it('propagates capped scans, rate limits and drifting totals', async () => {
-  transport.set('promo.entityReport', promoRaw(Array(50).fill(entity()), 50));
+  transport.set('promo.entityReport', promoRaw(Array(100).fill(entity()), 100));
   assert.equal((await runProfit()).data.summary.data_quality.promo_truncated, true);
 
   transport.set('promo.entityReport', { success: false, errorCode: 54001, errorMsg: 'rate limited' });
@@ -105,8 +108,8 @@ it('propagates capped scans, rate limits and drifting totals', async () => {
   });
   driftTransport.queue(
     'promo.entityReport',
-    promoRaw(Array(50).fill(entity()), 50),
-    promoRaw([], 60),
+    promoRaw(Array(100).fill(entity()), 100),
+    promoRaw([], 110),
   );
   assert.equal((await runProfit(driftCtx)).data.summary.data_quality.promo_complete, false);
 });
@@ -114,7 +117,7 @@ it('propagates capped scans, rate limits and drifting totals', async () => {
 it('retains observed identities and the actual request count when a later page fails', async () => {
   transport.queue(
     'promo.entityReport',
-    promoRaw(Array(50).fill(entity()), 80),
+    promoRaw(Array(100).fill(entity()), 130),
     { success: false, errorCode: 54001, errorMsg: 'rate limited' },
   );
   const { data, meta } = await runProfit();

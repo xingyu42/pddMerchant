@@ -76,7 +76,7 @@ goods.js     → goods list / segment / traffic / profit / receipt / reviews / t
                goods cost list / set / remove / import
                goods update status / price / stock / title / batch
 promo.js     → promo roi
-diagnose.js  → diagnose shop / experience / customer-service / reviews / traffic
+diagnose.js  → diagnose shop / experience / after-sales / customer-service / reviews / traffic
 account.js   → account remove / list / default
 daemon.js    → daemon start / stop / restart / status / run / link
 run.js       → run（单次 MerchantSession 并发/串行执行多条查询计划）
@@ -110,11 +110,11 @@ run.js       → run（单次 MerchantSession 并发/串行执行多条查询计
 | 领域 | 模块 |
 | --- | --- |
 | 订单、售后与分页 | `orders.js`（含跨领域订单窗采集 `collectOrdersWindow`）、`after-sales.js`、`logistics.js`、`pagination.js`（可中止有界分页原语 `collectBoundedPages`） |
-| 商品 | `goods.js`（读）、`goods-write.js`（改价/库存/状态/标题/批量）、`goods-segmentation.js`、`goods-sales-matcher.js` |
+| 商品 | `goods.js`（读与库存/销量辅助）、`goods-write.js`（改价/库存/状态/标题/批量）、`goods-segmentation.js` |
 | 商品发布 | `goods-publish.js`、`goods-publish/source-product-fetcher.js`（`SourceProductFetcher`）、`goods-publish/source-normalizer.js`、`goods-publish/draft-planner.js`、`goods-publish/draft-guard.js`、`goods-publish-source-cache.js` |
 | 推广 | `promo.js`（统一导出 `getPromoReport`、`analyzePromoRoi`、`getPromoRoiView`） |
 | 诊断 | `diagnose/`（订单、库存、推广、售后、商品采集 `collectAllGoods`、趋势比较与 `summarize*` 纯函数面） |
-| 经营报表 | `operating-report.js`（报表声明与 days 规则）、`report-windows.js`、`traffic.js`、`goods-traffic*.js`、`customer-service.js`、`reviews.js`、`experience.js` |
+| 经营报表 | `operating-report.js`（报表声明与 days 规则）、`report-windows.js`、`traffic.js`、`goods-traffic*.js`、`customer-service.js`、`reviews.js`、`experience.js`、`sale-quality.js` |
 | 成本与利润 | `goods-cost*.js`（本地 SQLite 成本）、`goods-profit.js`（唯一公开视图入口 `getGoodsProfitView`，私有计算/保险/推广子模块内部化，ADR 0004） |
 | 预估实收 | `goods-receipt.js`（价格管理页的平台估算值，口径见 GLOSSARY） |
 | 鉴权与会话 | `auth.js`（登录流程）、`auth-account-storage.js`（登录态保存）、`merchant-session.js` + `merchant-session-runtime.js`（`MerchantSession` 深模块 `open` / `run` / `runPlan` / `close` 及 `checkMerchantSession` / `probeMerchantSession`）、`relogin-policy.js`、`auto-relogin.js` |
@@ -138,7 +138,8 @@ runEndpoint(page, SPEC, params, ctx)                  run-endpoint.js（共享 c
   → EndpointClient.execute                         endpoint-client.js：限速、冷却、429 重试
     → EndpointTransportPort.send(spec, params, ctx)
         fixture 模式：createFixtureEndpointTransport → 原始上游响应
-        page-api：page-api-client.js（页面内签名请求，不捕获 XHR）
+        page-api：page-api-client.js（mms 页面内签名请求，不捕获 XHR）
+        yingxiao-api：yingxiao-api-client.js（mms 免登换票 + 复用 mms 第一方 Anti-Content + context.request 直发推广网关，零 yingxiao 页面导航）
         fetch / legacy：endpoint-attempt.js + xhr-collector.js（共享 endpoint-pages.js 预算裁剪导航 + trigger + 捕获）
     → interpretResponse(spec, …)                     response-interpreter.js：成功判定、限流识别、业务错误映射
     → spec.normalize(raw, params)                    形状校验与稳定结构
@@ -386,5 +387,5 @@ new PddCliError({ code: 'E_BUSINESS', message, hint, detail, exitCode: ExitCodes
 
 ---
 
-**更新时间**: 2026-12-08
+**更新时间**: 2026-12-09
 **适用版本**: pdd-cli 0.6.0
