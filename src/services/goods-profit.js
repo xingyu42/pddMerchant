@@ -1,6 +1,6 @@
 import { responseShapeError } from '../infra/errors.js';
 import { toFiniteNumber } from '../infra/units.js';
-import { throwIfAborted } from '../infra/abort.js';
+import { settleAll, throwIfAborted } from '../infra/abort.js';
 import { withEndpointPages } from '../adapter/endpoint-pages.js';
 import { collectOrdersWindow, listOrders } from './orders.js';
 import { listGoodsCosts } from '../infra/goods-cost-store.js';
@@ -90,7 +90,7 @@ export async function getGoodsProfitView(ctx, { days = GOODS_PROFIT_REPORT.days.
     const goodsId = filter == null ? null : validateCostGoodsId(filter);
     const scope = costScope({ ...ctx, config: { mall: ctx.mallId } });
     const entries = listGoodsCosts(scope);
-    const [orders, insurance, promo] = await withEndpointPages(ctx.page, 1, ([promoPage]) => Promise.all([
+    const [orders, insurance, promo] = await withEndpointPages(ctx.page, 1, ([promoPage]) => settleAll([
       collectProfitOrders(ctx.page, ctx, { window }),
       collectProfitInsurance(ctx.page, ctx, { window }),
       collectProfitPromo(promoPage, ctx, { window }),

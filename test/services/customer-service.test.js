@@ -179,3 +179,32 @@ it('degrades only a typed trend failure and fails for the primary overview', asy
   transport.fail('cs.overview', error);
   await assert.rejects(getCustomerServiceView(ctx), (actual) => actual === error);
 });
+
+it('waits for pending today requests to settle before returning a degraded customer-service view', async () => {
+  let releaseUnreply;
+  let unreplyStarted = false;
+  const unreplyPending = new Promise((resolve) => {
+    releaseUnreply = () => resolve(ok({ unreply_num: 1 }));
+  });
+  transport.set('cs.todayRealtime', { status: 500, raw: null });
+  transport.set('cs.todayUnreply', () => {
+    unreplyStarted = true;
+    return unreplyPending;
+  });
+
+  let finished = false;
+  const pending = (async () => {
+    const view = await getCustomerServiceView(ctx);
+    finished = true;
+    return view;
+  })();
+
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  assert.equal(unreplyStarted, true);
+  assert.equal(finished, false);
+
+  releaseUnreply();
+  const view = await pending;
+  assert.equal(view.today, null);
+  assert.deepEqual(view.hints, ['今日实时客服数据拉取失败，today 为 null，历史数据不受影响']);
+});

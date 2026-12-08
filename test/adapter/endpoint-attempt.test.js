@@ -233,6 +233,50 @@ describe('navigatePageWithBudget', () => {
     assert.deepEqual(await Promise.all([first, second]), [true, false]);
     assert.equal(page.gotoCalls.length, 1);
   });
+
+  it('waits for an in-flight same-origin navigation even after page.url updates before DOMContentLoaded', async () => {
+    let releaseGoto;
+    const page = createFakePage({
+      currentUrl: 'about:blank',
+      gotoImpl: (navUrl, _options, setUrl) => {
+        setUrl(navUrl);
+        return new Promise((resolve) => {
+          releaseGoto = resolve;
+        });
+      },
+    });
+
+    const first = navigatePageWithBudget(
+      page,
+      'https://mms.pinduoduo.com/home/',
+      { name: 'test.leader' },
+      {},
+      { skipIfSameOrigin: true },
+    );
+    assert.equal(page.url(), 'https://mms.pinduoduo.com/home/');
+
+    let followerSettled = false;
+    const second = (async () => {
+      const result = await navigatePageWithBudget(
+        page,
+        'https://mms.pinduoduo.com/orders',
+        { name: 'test.follower' },
+        {},
+        { skipIfSameOrigin: true },
+      );
+      followerSettled = true;
+      return result;
+    })();
+
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(followerSettled, false);
+    assert.equal(page.gotoCalls.length, 1);
+
+    releaseGoto();
+    assert.deepEqual(await Promise.all([first, second]), [true, false]);
+    assert.equal(followerSettled, true);
+  });
 });
 
 describe('executeAttempt', () => {

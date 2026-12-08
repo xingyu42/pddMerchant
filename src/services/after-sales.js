@@ -3,7 +3,7 @@ import {
   AFTER_SALES_PAGE_SIZE, AFTER_SALES_PARAMS, AFTER_SALES_STATUS_FILTERS, AFTER_SALES_TYPE_FILTERS,
 } from '../adapter/endpoints/after-sales.js';
 import { runEndpoint } from '../adapter/run-endpoint.js';
-import { throwIfAborted } from '../infra/abort.js';
+import { settleAll, throwIfAborted } from '../infra/abort.js';
 import { toFiniteNumber } from '../infra/units.js';
 import { createReport, reportHints } from './operating-report.js';
 import { enrichAfterSalesDeliveries } from './logistics.js';
@@ -96,7 +96,7 @@ export async function getAfterSalesView(ctx, {
   const afterSalesStatusList = AFTER_SALES_STATUS_FILTERS[status];
   const afterSalesType = AFTER_SALES_TYPE_FILTERS[type];
   const report = createReport(ctx, AFTER_SALES_REPORT);
-  const [pagesResult, { reasonCategoryMap }] = await Promise.all([
+  const [pagesResult, { reasonCategoryMap }] = await settleAll([
     collectAfterSalesPages(ctx, {
       ...(window.startTime != null ? { startCreatedTime: window.startTime } : {}),
       ...(window.endTime != null ? { endCreatedTime: window.endTime } : {}),

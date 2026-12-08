@@ -3,7 +3,7 @@ import { withEndpointPages } from '../adapter/endpoint-pages.js';
 import { GOODS_TRAFFIC_LIST, TRAFFIC_GOODS_TODAY_OVERVIEW,
   TRAFFIC_GOODS_TODAY_STAT } from '../adapter/endpoints/traffic.js';
 import { PddCliError, ExitCodes } from '../infra/errors.js';
-import { throwIfAborted } from '../infra/abort.js';
+import { settleAll, throwIfAborted } from '../infra/abort.js';
 import { mallIdOf } from './views/_shared.js';
 import { toGoodsTrafficView, GOODS_TRAFFIC_REPORT } from './views/goods-traffic.js';
 import { createReport, runReport } from './operating-report.js';
@@ -46,7 +46,7 @@ export async function getGoodsTrafficView(ctx, { days = GOODS_TRAFFIC_REPORT.day
     const promoHints = [];
     const todayHints = [];
     const todayReport = createReport(ctx, GOODS_TRAFFIC_REPORT, { window, hints: todayHints });
-    const [promo, today] = await withEndpointPages(ctx.page, 1, ([promoPage]) => Promise.all([
+    const [promo, today] = await withEndpointPages(ctx.page, 1, ([promoPage]) => settleAll([
       collectGoodsTrafficPromo({ ...ctx, page: promoPage }, rows, window, promoHints),
       collectToday(todayReport, async () => (goodsId
         ? { kind: 'single', stat: await runEndpoint(ctx.page, TRAFFIC_GOODS_TODAY_STAT, { goodsId }, ctx) }

@@ -92,7 +92,6 @@ export async function navigatePageWithBudget(page, navUrl, meta, ctx = {}, { ski
   const endpoint = meta?.name ?? 'endpoint';
   const targetOrigin = skipIfSameOrigin ? parseOrigin(navUrl) : null;
   if (skipIfSameOrigin) {
-    if (isSameOrigin(page, navUrl)) return false;
     const inFlight = targetOrigin && page && typeof page === 'object'
       ? inFlightOriginNavigations.get(page)
       : null;
@@ -104,6 +103,7 @@ export async function navigatePageWithBudget(page, navUrl, meta, ctx = {}, { ski
         rethrowOrWrapNavigationError(err, endpoint, navUrl, ctx);
       }
     }
+    if (isSameOrigin(page, navUrl)) return false;
   }
 
   const timeout = Math.min(meta?.navTimeout ?? TIMEOUTS.QUICK_NAV, remaining);

@@ -1,6 +1,7 @@
 import { open } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Command } from 'commander';
+import { settleAll } from '../infra/abort.js';
 import { ExitCodes, PddCliError } from '../infra/errors.js';
 import { DEFAULT_RUN_CONCURRENCY, MAX_RUN_CONCURRENCY } from '../services/views/run.js';
 import { resolveCommandHandler } from './lazy-command.js';
@@ -388,12 +389,9 @@ export async function loadExecutionPlan(input = {}, io = {}) {
   }
 
   const commandCatalog = getCommandCatalog();
-  const settled = await Promise.allSettled(
+  const parsedQueries = await settleAll(
     rawEntries.map((entry, index) => parseQueryEntry(entry, index, commandCatalog, allAccounts)),
   );
-  const firstFailed = settled.find((item) => item.status === 'rejected');
-  if (firstFailed) throw firstFailed.reason;
-  const parsedQueries = settled.map((item) => item.value);
 
   const queries = assignQueryIds(parsedQueries);
   return {

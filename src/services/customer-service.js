@@ -1,4 +1,5 @@
 import { runEndpoint } from '../adapter/run-endpoint.js';
+import { settleAll } from '../infra/abort.js';
 import { CS_OVERVIEW, CS_MONTH_TREND, CS_SALES_OVERVIEW, CS_MONTH_SALES_TREND,
   CS_TODAY_REALTIME, CS_TODAY_UNREPLY, CS_TODAY_HOUR_CONSULT } from '../adapter/endpoints/customer-service.js';
 import { mallIdOf } from './views/_shared.js';
@@ -35,7 +36,7 @@ export async function getCustomerServiceView(ctx, { days = CUSTOMER_SERVICE_REPO
     const trendReport = createReport(ctx, CUSTOMER_SERVICE_REPORT, { window, hints: trendHints });
     const salesReport = createReport(ctx, CUSTOMER_SERVICE_REPORT, { window, hints: salesHints });
     const todayReport = createReport(ctx, CUSTOMER_SERVICE_REPORT, { window, hints: todayHints });
-    const [info, trend, sales, today] = await Promise.all([
+    const [info, trend, sales, today] = await settleAll([
       runEndpoint(ctx.page, CS_OVERVIEW, { startDate: window.start_date, endDate: window.end_date }, ctx),
       trendReport.optional('trend_unavailable', async () => {
         const items = await runEndpoint(ctx.page, CS_MONTH_TREND, {}, ctx);
@@ -43,7 +44,7 @@ export async function getCustomerServiceView(ctx, { days = CUSTOMER_SERVICE_REPO
       }),
       salesReport.optional('sales_unavailable', () => collectSales(ctx, salesReport, window.days)),
       collectToday(todayReport, async ({ date }) => {
-        const [realtime, unreply, hourly] = await Promise.all([
+        const [realtime, unreply, hourly] = await settleAll([
           runEndpoint(ctx.page, CS_TODAY_REALTIME, {}, ctx),
           runEndpoint(ctx.page, CS_TODAY_UNREPLY, {}, ctx),
           runEndpoint(ctx.page, CS_TODAY_HOUR_CONSULT, { startDate: date, endDate: date }, ctx),

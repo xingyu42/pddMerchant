@@ -3,7 +3,7 @@ import {
   ORDER_LIST, ORDER_DETAIL, ORDER_STATS, ORDER_REGION_DISTRIBUTION,
   ORDER_LIST_DEFAULT_DAYS, ORDER_LIST_CLI_SCOPES, ORDER_LIST_DEFAULT_SCOPE,
 } from '../adapter/endpoints/orders.js';
-import { throwIfAborted } from '../infra/abort.js';
+import { settleAll, throwIfAborted } from '../infra/abort.js';
 import { PddCliError, ExitCodes } from '../infra/errors.js';
 import { getLogger } from '../infra/logger.js';
 import { percentile, toLocalDate } from '../infra/units.js';
@@ -237,19 +237,16 @@ async function collectOrderRegions(page, ctx = {}) {
 }
 
 export async function getOrderStatsView(page, { size = 50, withRegions = false } = {}, ctx = {}) {
-  const [statsOutcome, listOutcome, regionsOutcome] = await Promise.allSettled([
+  const [stats, listResult, regionsResult] = await settleAll([
     getOrderStats(page, ctx),
     listOrders(page, { page: 1, size, scope: 'all' }, ctx),
     withRegions ? collectOrderRegions(page, ctx) : Promise.resolve(null),
   ]);
-  if (statsOutcome.status === 'rejected') throw statsOutcome.reason;
-  if (listOutcome.status === 'rejected') throw listOutcome.reason;
-  if (regionsOutcome.status === 'rejected') throw regionsOutcome.reason;
-  const remote = toRemoteOrderStatsView(statsOutcome.value);
-  const local = toLocalOrderStatsView(computeOrderStats(listOutcome.value.orders));
+  const remote = toRemoteOrderStatsView(stats);
+  const local = toLocalOrderStatsView(computeOrderStats(listResult.orders));
   const headline = statsHeadline(remote, local);
   if (!withRegions) return { headline, remote, local, mall_id: mallIdOf(ctx) };
-  const { regions, regionReason } = regionsOutcome.value;
+  const { regions, regionReason } = regionsResult;
   const regionsView = toOrderRegionsView(regions, { window: resolveRegionsWindow(regions) });
   const hints = [
     ...regionUnavailableHint(regionReason),

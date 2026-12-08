@@ -1,6 +1,6 @@
 import { runEndpoint } from '../adapter/run-endpoint.js';
 import { TRAFFIC_READY_TIME, TRAFFIC_OVERVIEW, TRAFFIC_TODAY_FLOW, TRAFFIC_TODAY_TRADE } from '../adapter/endpoints/traffic.js';
-import { throwIfAborted } from '../infra/abort.js';
+import { settleAll, throwIfAborted } from '../infra/abort.js';
 import { mallIdOf } from './views/_shared.js';
 import { toTrafficView, TRAFFIC_REPORT } from './views/traffic.js';
 import { runReport } from './operating-report.js';
@@ -25,13 +25,13 @@ export async function getTrafficView(ctx, { days = TRAFFIC_REPORT.days.default }
       return { window, start, end, rows };
     })();
     const todayPromise = collectToday(report, async ({ date }) => {
-      const [flow, trade] = await Promise.all([
+      const [flow, trade] = await settleAll([
         runEndpoint(ctx.page, TRAFFIC_TODAY_FLOW, {}, ctx),
         runEndpoint(ctx.page, TRAFFIC_TODAY_TRADE, { queryDate: date }, ctx),
       ]);
       return { flow, trade };
     });
-    const [{ window, start, end, rows }, today] = await Promise.all([historyPromise, todayPromise]);
+    const [{ window, start, end, rows }, today] = await settleAll([historyPromise, todayPromise]);
     return toTrafficView(rows.filter((row) => row.statDate >= start && row.statDate <= end),
       { window, today, hints: report.hints, mallId: mallIdOf(ctx) });
   });

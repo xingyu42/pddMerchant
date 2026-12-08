@@ -1,4 +1,5 @@
 import { runEndpoint } from '../adapter/run-endpoint.js';
+import { settleAll } from '../infra/abort.js';
 import { NAVIGATOR_INFO, NAVIGATOR_READY_DATE, NAVIGATOR_LIST } from '../adapter/endpoints/experience.js';
 import { mallIdOf } from './views/_shared.js';
 import { toExperienceView, EXPERIENCE_REPORT } from './views/experience.js';
@@ -23,7 +24,7 @@ export async function getShopExperienceView(ctx, { days = EXPERIENCE_REPORT.days
         runEndpoint(ctx.page, NAVIGATOR_READY_DATE, {}, ctx));
       return collectTrend(ctx, readyDate, days, report);
     })();
-    const [trend, info] = await Promise.all([
+    const [trend, info] = await settleAll([
       trendPromise,
       runEndpoint(ctx.page, NAVIGATOR_INFO, {}, ctx),
     ]);

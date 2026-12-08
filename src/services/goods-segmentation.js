@@ -4,6 +4,7 @@ import { summarizeStockCounts } from './goods.js';
 import { collectOrdersWindow } from './orders.js';
 import { analyzePromoRoi, getPromoReport } from './promo.js';
 import { getLogger } from '../infra/logger.js';
+import { settleAll } from '../infra/abort.js';
 import { toGoodsSegmentView } from './views/goods-segmentation.js';
 import { withEndpointPages } from '../adapter/endpoint-pages.js';
 
@@ -111,7 +112,7 @@ async function collectPromoRoi(page, ctx) {
 export async function getGoodsSegmentView(ctx, { days = 30, size = 50, maxPages = 10, usePromo = true } = {}) {
   const page = ctx.page;
   const runCollect = async (promoPage) => {
-    const [goodsResult, ordersResult, promo] = await Promise.all([
+    const [goodsResult, ordersResult, promo] = await settleAll([
       collectAllGoods(page, ctx, { pageSize: size, maxPages }),
       collectOrdersWindow(page, ctx, { scanDays: days }),
       usePromo ? collectPromoRoi(promoPage, ctx) : Promise.resolve({ promoRoi: null, warnings: [] }),

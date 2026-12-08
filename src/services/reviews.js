@@ -1,7 +1,7 @@
 import { runEndpoint } from '../adapter/run-endpoint.js';
 import { REVIEWS_KEYWORD_AGG, REVIEWS_TYPE_AGG, REVIEWS_LIST, REVIEWS_PAGE_SIZE, REVIEWS_VIEW_LIMIT,
   REVIEWS_GOODS_SCORES, GOODS_SCORES_PAGE_SIZE, GOODS_SCORES_MAX_PAGES } from '../adapter/endpoints/reviews.js';
-import { throwIfAborted } from '../infra/abort.js';
+import { settleAll, throwIfAborted } from '../infra/abort.js';
 import { mallIdOf } from './views/_shared.js';
 import { toReviewsView, toGoodsReviewsView, REVIEWS_REPORT, GOODS_REVIEWS_REPORT,
   DEFAULT_GOODS_REVIEWS_FILTER } from './views/reviews.js';
@@ -42,7 +42,7 @@ export async function getReviewsView(ctx, { days = REVIEWS_REPORT.days.default }
     const hintBuckets = [[], [], []];
     const branch = (slot) => createReport(ctx, REVIEWS_REPORT, { window: report.window, hints: hintBuckets[slot] });
     const captureError = (slot) => (error) => { errors[slot] = error; return null; };
-    const [keywords, types, reviews] = await Promise.all([
+    const [keywords, types, reviews] = await settleAll([
       branch(0).optional('keywords_unavailable', async () =>
         runEndpoint(ctx.page, REVIEWS_KEYWORD_AGG, params, ctx), captureError(0)),
       branch(1).optional('types_unavailable', async () =>
