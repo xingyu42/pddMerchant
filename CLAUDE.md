@@ -2,10 +2,6 @@
 
 @AGENTS.md
 
-## Claude Code Notes
-
-- The `pdd-*` project skills under `.agents/skills/` are not auto-discovered by Claude Code; when a task matches one, read `.agents/skills/<name>/SKILL.md` directly.
-
 ## Commands
 
 ```bash
@@ -50,7 +46,7 @@ Layering (`commands → services → adapter → infra`) is enforced by review o
 - `PDD_TEST_ADAPTER=fixture` (or `mode: 'fixture'` in composition roots `src/runtime/`) selects `src/runtime/bundles/fixture-bundle.js` and `src/adapter/fixtures/` providers; `EndpointClient` verdict/normalize still run with `page: null`, and `PDD_TEST_FIXTURE_DIR=<path>` points to alternate fixtures
 - E2E tests spawn child processes with the fixture adapter
 - `PDD_DEBUG_RAW=1` emits pre-strip raw payloads to stderr as redacted JSONL; stdout envelope unaffected
-- Other runtime env vars (SQLite path, scrape/publish tuning): see the `pdd-local-development` skill, or grep `process.env.PDD_` under `src/`
+- Other runtime env vars (SQLite path, scrape/publish tuning): see `.trellis/spec/infra/env-paths.md`, or grep `process.env.PDD_` under `src/`
 
 ## Gotchas
 

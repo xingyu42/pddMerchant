@@ -97,6 +97,7 @@ src/services/<domain>.js           业务逻辑（被 handler 调用）
 - Config `set/unset` MUST NOT require `--confirm`; they only edit the reversible project-local sparse override after strict Schema validation and atomic-write checks。
 - 全部注册命令（含 `login`、`login.consumer`、`doctor`、`account.*`、`config.*`、`daemon.*` 与全部业务域命令）均经 `withCommand()` 与统一 `envelope-kernel` 执行；handler 返回纯 v2 `data`（或 `{ data, warnings?, meta? }`），由 `src/services/views/*` 投影并经 `OutputSink` 精确发射一次，不存在直接调用 `emit()` 或直连 `adapter/` 的非 runner 命令例外。
 - `goods segment`, `promo roi`, and `diagnose` return factual statistics and data-quality hints only. No operating advice, health scores, tiers, or promo quality classifications. `action plan` and `--break-even` are removed and must fail as usage errors.
+- 消费定位约定：业务查询与经营报表命令（`orders *`、`goods *`、`promo *`、`diagnose *`、`run`）以 AI Agent `--json` 消费为第一优先级，字段与结构优先服务 JSON 清晰度与上下文 Token 效率，终端直读保留 `headline` 速览与通用表格兜底；运维与环境命令（`login`、`doctor`、`account *`、`config *`、`daemon *`、`shops *`）优先兼顾人类终端直读体验。
 
 ## 4. Validation & Error Matrix
 

@@ -221,7 +221,7 @@ export const ORDER_LIST = {
 2. 校验源数据、SKU 颜色预览图与定价计划（建草稿前纯规划 `planPreDraftPublish`）。
 3. 经 `CategoryResolverPort.resolve` 解析类目搜索文本，经 `MerchantDraftEditorPort.openDraft` 选择类目建草稿并提取绑定草稿 ID 的初始属性模板。
 4. 构建初始属性计划（`buildInitialPropertyPlan`），由 `MerchantDraftEditorPort.populateAndSaveDraft` 驱动 `DraftSession` 填充表单、完成最多 5 轮动态属性收敛、停用尺码表、写入满件折扣（`fullCountDiscountRate`，默认 0.95）并严格校验保存请求与草稿详情。
-5. 仅在 `--confirm` 时委托 `MerchantDraftEditorPort.submitDraft` 提交发布；保存/提交成功后清理源缓存。
+5. 仅在 `--confirm` 时委托 `MerchantDraftEditorPort.submitDraft` 提交发布；源商品缓存默认保留至 3 天 TTL 过期失效（见 `.trellis/spec/infra/env-paths.md`）。
 
 fixture 模式下通过无磁盘空源缓存、内存冷却、合成源/类目/模板数据与内存 `DraftSession` 完整穿过上述规划与写安全校验。
 

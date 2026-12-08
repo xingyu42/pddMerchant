@@ -21,7 +21,7 @@
 
 ## Remember
 
-Save confirmed decisions and reusable findings in the relevant spec/research topic, updating an existing topic when possible. Check the saved content, then record a short journal entry linking to it:
+Save confirmed decisions and reusable findings in the relevant spec/research topic, updating an existing topic when possible, then verify the saved content and finish. A journal entry is optional (only needed on explicit request or for a dated milestone/handoff); per-developer directories under `.trellis/workspace/*/` stay local (gitignored).
 
 Keep confirmed rules short and faithful. Unconfirmed scope, exceptions, and implementation choices stay open or are labeled as inference, not added to the contract.
 

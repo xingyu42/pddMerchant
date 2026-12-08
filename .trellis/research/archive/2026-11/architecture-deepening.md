@@ -82,4 +82,4 @@
 ## 2026-11-25 架构深化收口状态（已合入 `main`: `52bd02f`）
 
 - 本备忘录中的核心结构深化议题（P0-1 `runtime-adapter-seams`、P0-2 `goods-publish-deepening`、P1-3 `command-lifecycle-unification`、P1-4 `auth-console-login-deepening`、P2-5 `shallow-module-cleanup` 共 5 份规格 / 23 张工单及两轮 Codex 复审修复）已全部实施并合入 `main`（`52bd02f`）。
-- 现行模块拓扑、组合根测试接缝与 ADR 索引已收敛至 [docs/architecture-overview.md](../../docs/architecture-overview.md) 与 `.trellis/spec/` 各对应契约文档；本文保留为历史评审溯源记录（注：`C4`/`C5` 类报表采集/投影通用骨架及账号宽表拆解未纳入本轮 5 份规格）。
+- 现行模块拓扑、组合根测试接缝与 ADR 索引已收敛至 [docs/architecture-overview.md](../../../../docs/architecture-overview.md) 与 `.trellis/spec/` 各对应契约文档；本文保留为历史评审溯源记录（注：`C4`/`C5` 类报表采集/投影通用骨架及账号宽表拆解未纳入本轮 5 份规格）。

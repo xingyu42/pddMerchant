@@ -1,6 +1,6 @@
 # 商品列表字段扩展与 `--with-skus` 设计对齐
 
-> **状态**：已实现（分支 `feat/goods-list-fields`，2026-11-26 完成默认账号只读实测与代码/测试/文档交付；实测采样记录见 [goods-list-fields-recon-2026-11-26.md](../../docs/research/goods-list-fields-recon-2026-11-26.md)）。跳过新建 ADR（属于常规只读白名单扩展与既有 `--with-*` 模式复用），领域术语已沉淀至 [GLOSSARY.md](../../GLOSSARY.md#goods-catalog)。
+> **状态**：已实现（分支 `feat/goods-list-fields`，2026-11-26 完成默认账号只读实测与代码/测试/文档交付；实测采样记录见 [goods-list-fields-recon-2026-11-26.md](../../../../docs/research/goods-list-fields-recon-2026-11-26.md)）。跳过新建 ADR（属于常规只读白名单扩展与既有 `--with-*` 模式复用），领域术语已沉淀至 [GLOSSARY.md](../../../../GLOSSARY.md#goods-catalog)。
 
 ## 1. 消费定位约定（已确认规则）
 
@@ -39,11 +39,10 @@
 
 ## 5. 实现前核验（已完成）
 
-已完成默认商家账号单次只读 `goodsList` 结构采样，核验结论沉淀于 [goods-list-fields-recon-2026-11-26.md](../../docs/research/goods-list-fields-recon-2026-11-26.md)：确认 `sold_quantity` / `sold_quantity_for_thirty_days` / `fav_cnt` / `costTemplateId` / `created_at`（10 位 Unix 秒）/ `updated_at`（10 位 Unix 秒）/ `out_goods_sn`（空串表未填）/ `sku_list[].outSkuSn` 键名与类型完全吻合，且 `origin_sku_group_price` 实测为日常拼单价基线（有活动时高于 `sku_group_price`）。
+已完成默认商家账号单次只读 `goodsList` 结构采样，核验结论沉淀于 [goods-list-fields-recon-2026-11-26.md](../../../../docs/research/goods-list-fields-recon-2026-11-26.md)：确认 `sold_quantity` / `sold_quantity_for_thirty_days` / `fav_cnt` / `costTemplateId` / `created_at`（10 位 Unix 秒）/ `updated_at`（10 位 Unix 秒）/ `out_goods_sn`（空串表未填）/ `sku_list[].outSkuSn` 键名与类型完全吻合，且 `origin_sku_group_price` 实测为日常拼单价基线（有活动时高于 `sku_group_price`）。
 
 ## 6. 参考来源
 
-- [GLOSSARY.md](../../GLOSSARY.md#goods-catalog)
-- [upstream-schema-2026-10.md](./archive/2026-10/10-07-domain-view-contract-v2/research/upstream-schema-2026-10.md)
-- [realtime-and-fee-recon-2026-11-11.md](../../docs/research/realtime-and-fee-recon-2026-11-11.md)
-- [.scratch/sku-stock/spec.md](../../.scratch/sku-stock/spec.md)
+- [GLOSSARY.md](../../../../GLOSSARY.md#goods-catalog)
+- [upstream-schema-2026-10.md](../2026-10/10-07-domain-view-contract-v2/research/upstream-schema-2026-10.md)
+- [realtime-and-fee-recon-2026-11-11.md](../../../../docs/research/realtime-and-fee-recon-2026-11-11.md)

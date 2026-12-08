@@ -85,7 +85,7 @@ export function toOrderView(raw) {
 - Raw endpoint payload MUST be normalized before returning to command layer。
 - Command-facing results MUST go through a view in `src/services/views/`: whitelist projection (each entity view exports a `*_VIEW_FIELDS` list that equals the emitted key set), unit conversion (`src/infra/units.js`), Chinese labels and a factual `headline`. Upstream extra fields MUST NOT change the output; PII (receiver name / phone / contact phone / nickname / detailed address such as `consumerAddress`, `deliveryManPhone`, `refundAddressInfo` …) MUST NOT be projected。
 - Order region (D5 revision, 2026-11, `.scratch/order-region/spec.md`): `orders list` items and the `orders detail` order MAY output `province` / `city` / `district`, taken only from upstream `province_name` / `city_name` / `district_name` via `text()` (missing or empty string → null). Region `*_id` codes, street, postcode and full addresses stay excluded, and the view MUST NOT parse region from `consumerAddress` or other address fields. Every other D5 exclusion is unchanged。
-- Internal calculators (`computeOrderStats`、`segmentGoods`、`analyzePromoRoi`、`summarize*`、`listGoods`、`listOrders`) keep internal codes and raw-ish numbers and MAY be reused by other services; only the view layer translates them. Field facts come from `.trellis/tasks/10-07-domain-view-contract-v2/research/upstream-schema-2026-10.md` (orders/goods money in fen, unix seconds with `0` = not happened)。
+- Internal calculators (`computeOrderStats`、`segmentGoods`、`analyzePromoRoi`、`summarize*`、`listGoods`、`listOrders`) keep internal codes and raw-ish numbers and MAY be reused by other services; only the view layer translates them. Field facts come from `.trellis/research/archive/2026-10/10-07-domain-view-contract-v2/research/upstream-schema-2026-10.md` (orders/goods money in fen, unix seconds with `0` = not happened)。
 - Shared enum → Chinese tables live in `src/services/views/labels.js`; single-view tables live beside their owning view. Report hint tables live in each view's report declaration. Unknown enum codes render `未知(<code>)` via `labelOf`; unregistered report hint keys throw `E_INTERNAL` instead of emitting a missing label。Order status uses upstream `order_status_str` (no self-built status table)。
 - Order quantity upstream field is `goods_number`; inventory/segment `readQuantity` reads `quantity ?? goods_number ?? goods_quantity ?? goodsQuantity`。
 - Reused calculations such as ROI、segmentation、inventory matching MUST have one owner module and tests。
@@ -393,7 +393,7 @@ Wrong：total - (direct + indirect)，推广失败时输出 0。Correct：仅减
 
 ### 1. Scope / Trigger
 - Trigger: any change to `listOrders` callers, `computeOrderStats`, refund/after-sales output, or `orders list --status`. Cross-layer: CLI option → service scope → adapter `ORDER_LIST_SCOPES` → upstream `orderType` / `afterSaleType`.
-- Evidence: `.trellis/tasks/10-08-orders-status-and-refund/research/order-list-filters-2026-10-08.md`.
+- Evidence: `.trellis/research/archive/2026-10/10-08-orders-status-and-refund/research/order-list-filters-2026-10-08.md`.
 
 ### 2. Signatures
 ```js

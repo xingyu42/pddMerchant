@@ -1,6 +1,6 @@
 # Frontend Development Guidelines
 
-The only frontend is the daemon console under `src/console/` (task `10-27-daemon-console`, ADR 0003). The other files in this directory stay not-applicable.
+The only frontend is the daemon console under `src/console/` (task `10-27-daemon-console`, ADR 0003).
 
 ## Console conventions
 

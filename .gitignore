@@ -1,9 +1,7 @@
 .ace-tool/
 .codegraph/
 .jshook-profile/
-.agents/*
-!.agents/skills/
-.agents/skills/mini-trellis-*/
+.agents/
 .ccg/
 .codex/
 .cursor/
