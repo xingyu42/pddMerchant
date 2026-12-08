@@ -32,6 +32,14 @@ _Avoid_: Cached check, simulated check, blind overwrite
 Interactive re-authentication in the explicit console (QR scan, SMS verification, or captcha takeover) triggered when automatic password relogin cannot proceed. Manual QR recovery preserves an existing wrong-password circuit breaker, whereas a verified password-assisted recovery clears it along with open human-action items.
 _Avoid_: Auto-relogin, silent recovery, implicit console login
 
+**Preflight Merchant Auth Check** (前置商家认证预检):
+A pre-execution check of saved merchant credentials that gates whether an authenticated command may proceed and establishes the active shop identity. It never authorizes persisting or overwriting stored credentials, which still require verification of a browser-selected snapshot.
+_Avoid_: Persistence verification, credential commit check, full re-verification
+
+**Auth-Scoped Cookie Change** (认证作用域 Cookie 变更):
+A material difference—such as added, removed, rotated, or meaningfully extended cookies—within the subset of cookies scoped to Pinduoduo's fixed merchant authentication endpoints during a command run. Unrelated site analytics cookies and browser storage writes fall outside it and do not trigger re-verification or credential persistence.
+_Avoid_: Any storage change, full storageState diff, localStorage churn
+
 ## Goods Publishing
 
 **Source Product Fetch**:
@@ -177,3 +185,13 @@ _Avoid_: Period orders, net sales, segment units sold
 **Merchant Goods Code / Merchant SKU Code** (商家商品编码 / 商家 SKU 编码):
 An optional external identifier assigned by the merchant to a goods item or SKU for ERP and warehouse reconciliation, distinct from Pinduoduo's platform-assigned goods and SKU identifiers.
 _Avoid_: Platform ID, goods ID, SKU ID
+
+## Command Execution
+
+**Merchant Session** (商家会话):
+A bounded, single-account execution lifetime owning one account lease, one verified merchant browser context, and one shared rate-limit state across one or more merchant queries. Every standalone authenticated command is a single-query Merchant Session, whereas `pdd run` executes multiple queries inside one.
+_Avoid_: Daemon session, background worker, warm pool
+
+**Execution Plan** (执行计划):
+A validated batch of merchant sub-queries submitted to a single Merchant Session via `pdd run`. Eligible read-only queries run concurrently on isolated pages, while mutating, composite multi-page, and cross-shop queries serialize behind exclusive barriers.
+_Avoid_: Shell pipeline, batch accounts, background job
