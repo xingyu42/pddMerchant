@@ -1,6 +1,7 @@
 import { responseShapeError } from '../infra/errors.js';
 import { toFiniteNumber } from '../infra/units.js';
 import { throwIfAborted } from '../infra/abort.js';
+import { withEndpointPages } from '../adapter/endpoint-pages.js';
 import { collectOrdersWindow, listOrders } from './orders.js';
 import { listGoodsCosts } from '../infra/goods-cost-store.js';
 import { computeGoodsProfit, isUnpaidCancelled } from './goods-profit-calculation.js';
@@ -89,9 +90,11 @@ export async function getGoodsProfitView(ctx, { days = GOODS_PROFIT_REPORT.days.
     const goodsId = filter == null ? null : validateCostGoodsId(filter);
     const scope = costScope({ ...ctx, config: { mall: ctx.mallId } });
     const entries = listGoodsCosts(scope);
-    const orders = await collectProfitOrders(ctx.page, ctx, { window });
-    const promo = await collectProfitPromo(ctx.page, ctx, { window });
-    const insurance = await collectProfitInsurance(ctx.page, ctx, { window });
+    const [orders, insurance, promo] = await withEndpointPages(ctx.page, 1, ([promoPage]) => Promise.all([
+      collectProfitOrders(ctx.page, ctx, { window }),
+      collectProfitInsurance(ctx.page, ctx, { window }),
+      collectProfitPromo(promoPage, ctx, { window }),
+    ]));
     const quality = { orders_complete: orders.complete, orders_truncated: orders.truncated, orders_ratelimited: orders.ratelimited,
       promo_complete: promo.complete, promo_truncated: promo.truncated, promo_ratelimited: promo.ratelimited,
       insurance_complete: insurance.complete, insurance_truncated: insurance.truncated };

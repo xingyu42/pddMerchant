@@ -41,7 +41,6 @@ export const GOODS_PROMOTION_LIST = {
   nav: { url: 'https://yingxiao.pinduoduo.com/goods/promotion/list', readyEl: '[class*="promotion"], [class*="Promotion"]' },
   apiUrl: '/mms-gateway/venus/api/goods/promotion/v3/list',
   urlPattern: /mms-gateway\/venus\/api\/goods\/promotion\/v3\/list/,
-  trigger: async () => {},
   buildPayload: ({ beginDate, endDate, page = 1, goodsIds, scenesMode }) => ({
     beginDate, endDate, blockType: 3, clientType: 1, pageNumber: page, pageSize: 50,
     filter: { searchKeyV2: goodsIds.join(',') }, sortBy: 9999, orderBy: 9999, scenesMode, withTagsInfo: true,

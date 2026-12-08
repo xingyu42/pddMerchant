@@ -14,8 +14,8 @@ const [
   { emit },
   { PddCliError, ExitCodes, mapErrorToExit, errorToEnvelope },
   { createLogger },
-  { prepareCommandRuntime },
   { runCloseAllHooks },
+  { resolveCommandHandler },
   { registerCommands, mergeCommandOptions },
 ] = await Promise.all([
   import('commander'),
@@ -23,8 +23,8 @@ const [
   import('../src/infra/output.js'),
   import('../src/infra/errors.js'),
   import('../src/infra/logger.js'),
-  import('../src/commands/runtime-options.js'),
   import('../src/infra/runtime-cleanup.js'),
+  import('../src/commands/lazy-command.js'),
   import('../src/commands/registry/index.js'),
 ]);
 
@@ -102,16 +102,20 @@ program.exitOverride((err) => {
   throw err;
 });
 
-function wireAction(cmd, commandName, runFn, { runtimeConfigPolicy } = {}) {
+function wireAction(cmd, commandName, runOrLoader, { runtimeConfigPolicy } = {}) {
   cmd.action(async function action(...actionArgs) {
     const commanderCmd = actionArgs.at(-1) ?? this;
     const opts = mergeCommandOptions(commanderCmd);
     const positionalArgs = actionArgs.slice(0, -2);
     daemonForeground = commandName === 'daemon.run';
     if (positionalArgs.length > 0) opts.args = positionalArgs;
-    const resolvedPolicy = runFn?.runtimeConfigPolicy ?? runtimeConfigPolicy ?? 'required';
     let runtime = null;
     try {
+      const [runFn, { prepareCommandRuntime }] = await Promise.all([
+        resolveCommandHandler(runOrLoader),
+        import('../src/commands/runtime-options.js'),
+      ]);
+      const resolvedPolicy = runFn?.runtimeConfigPolicy ?? runtimeConfigPolicy ?? 'required';
       runtime = await prepareCommandRuntime(opts, { runtimeConfigPolicy: resolvedPolicy });
       const runtimeConfig = runtime.runtimeConfig;
       if (runtimeConfig) createLogger({ level: runtimeConfig.logLevel, config: runtimeConfig });

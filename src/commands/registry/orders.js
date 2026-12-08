@@ -1,9 +1,6 @@
 // 📦 Orders 分组注册（design D-3）
 import { InvalidArgumentError, Option } from 'commander';
-import * as list from '../orders/list.js';
-import * as detail from '../orders/detail.js';
-import * as stats from '../orders/stats.js';
-import * as afterSales from '../orders/after-sales.js';
+import { lazyCommand } from '../lazy-command.js';
 import {
   goodsIdArg, integerArg, nonEmptyStringArg, preserveParseErrorCommand, reportDaysArg,
   shanghaiTimeBoundArg, validateParsedOptions,
@@ -11,7 +8,7 @@ import {
 import {
   AFTER_SALES_CLI_STATUSES, AFTER_SALES_CLI_TYPES, AFTER_SALES_DEFAULT_MAX_TRACK_FETCHES,
   AFTER_SALES_DEFAULT_STATUS, AFTER_SALES_DEFAULT_TYPE, AFTER_SALES_MAX_TRACK_FETCHES_LIMIT, AFTER_SALES_REPORT,
-} from '../../services/after-sales.js';
+} from '../../services/views/after-sales.js';
 
 export function register(program, wireAction) {
   const orders = program.command('orders').description('📦 订单管理');
@@ -25,7 +22,7 @@ export function register(program, wireAction) {
       .option('--until <unix>', '结束时间（Unix 秒）', integerArg(0))
       .option('--status <scope>', '订单范围：all|pending_ship|shipped|received|after_sales', 'all'),
     'orders.list',
-    list.run
+    lazyCommand(async () => (await import('../orders/list.js')).run)
   );
   const detailCommand = orders
     .command('detail')
@@ -33,7 +30,7 @@ export function register(program, wireAction) {
     .requiredOption('--sn <sn>', '订单号 / shipping_id', nonEmptyStringArg('订单号'))
     .option('--with-track', '附带正向物流轨迹与关联售后逆向退货轨迹及耗时', false);
   preserveParseErrorCommand(detailCommand);
-  wireAction(detailCommand, 'orders.detail', detail.run);
+  wireAction(detailCommand, 'orders.detail', lazyCommand(async () => (await import('../orders/detail.js')).run));
   wireAction(
     orders
       .command('stats')
@@ -41,7 +38,7 @@ export function register(program, wireAction) {
       .option('--size <n>', '本地聚合样本数', integerArg(1), 50)
       .option('--with-regions', '附带近 7 天省级成团地域分布（数据中心成团口径）', false),
     'orders.stats',
-    stats.run
+    lazyCommand(async () => (await import('../orders/stats.js')).run)
   );
   registerAfterSales(orders, wireAction);
 }
@@ -79,5 +76,5 @@ function registerAfterSales(orders, wireAction) {
       throw new InvalidArgumentError('--max-track-fetches 必须配合 --with-delivery 使用');
     }
   });
-  wireAction(afterSalesCommand, 'orders.after-sales', afterSales.run);
+  wireAction(afterSalesCommand, 'orders.after-sales', lazyCommand(async () => (await import('../orders/after-sales.js')).run));
 }

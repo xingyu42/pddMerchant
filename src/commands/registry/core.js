@@ -1,6 +1,5 @@
 // ⚙️ Utility 顶层命令注册：login / doctor（design D-3）
-import * as login from '../login.js';
-import * as doctor from '../doctor.js';
+import { lazyCommand } from '../lazy-command.js';
 
 export function register(program, wireAction) {
   wireAction(
@@ -10,7 +9,7 @@ export function register(program, wireAction) {
       .option('--qr', '无头模式：终端渲染二维码 + 保存 PNG 到 data/')
       .option('--consumer', '消费端登录（mobile.yangkeduo.com）'),
     'login',
-    login.run
+    lazyCommand(async () => (await import('../login.js')).run)
   );
 
   wireAction(
@@ -18,6 +17,6 @@ export function register(program, wireAction) {
       .command('doctor')
       .description('⚙️ 环境自检（Chromium / auth-state / 登录态）'),
     'doctor',
-    doctor.run
+    lazyCommand(async () => (await import('../doctor.js')).run)
   );
 }

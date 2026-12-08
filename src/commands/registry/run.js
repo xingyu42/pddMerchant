@@ -1,7 +1,7 @@
 // ⚡ 批量组合查询命令注册：pdd run
-import * as runCommand from '../run.js';
+import { lazyCommand } from '../lazy-command.js';
 import { integerArg, nonEmptyStringArg, preserveParseErrorCommand } from '../option-parsers.js';
-import { DEFAULT_RUN_CONCURRENCY, MAX_RUN_CONCURRENCY } from '../run-plan.js';
+import { DEFAULT_RUN_CONCURRENCY, MAX_RUN_CONCURRENCY } from '../../services/views/run.js';
 
 export function register(program, wireAction) {
   const cmd = program
@@ -15,5 +15,5 @@ export function register(program, wireAction) {
       integerArg(1, MAX_RUN_CONCURRENCY),
     );
   preserveParseErrorCommand(cmd);
-  wireAction(cmd, 'run', runCommand.run);
+  wireAction(cmd, 'run', lazyCommand(async () => (await import('../run.js')).run));
 }

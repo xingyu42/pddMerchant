@@ -62,7 +62,8 @@ beforeEach(() => {
 it('defaults to thirty Shanghai dates ending yesterday and filters the fixed month trend', async () => {
   const view = await getCustomerServiceView(ctx);
   assert.deepEqual(view.window, { start_date: '2026-10-01', end_date: '2026-10-30', days: 30 });
-  assert.deepEqual(transport.calls.map(({ name, params }) => ({ name, params })), [
+  const byName = (list) => [...list].sort((a, b) => a.name.localeCompare(b.name));
+  assert.deepEqual(byName(transport.calls.map(({ name, params }) => ({ name, params }))), byName([
     { name: 'cs.overview', params: { startDate: '2026-10-01', endDate: '2026-10-30' } },
     { name: 'cs.monthTrend', params: {} },
     { name: 'cs.salesOverview', params: { startDate: '2026-09-29', endDate: '2026-10-28' } },
@@ -70,7 +71,7 @@ it('defaults to thirty Shanghai dates ending yesterday and filters the fixed mon
     { name: 'cs.todayRealtime', params: {} },
     { name: 'cs.todayUnreply', params: {} },
     { name: 'cs.todayHourConsult', params: { startDate: '2026-10-31', endDate: '2026-10-31' } },
-  ]);
+  ]));
   assert.deepEqual(view.trend.items.map((item) => item.date), ['2026-10-01', '2026-10-30']);
   assert.equal(view.today.snapshot_at, '2026-10-31 00:30:00');
   assert.equal(view.today.as_of_hour, '00');

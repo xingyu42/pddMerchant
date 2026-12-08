@@ -105,6 +105,7 @@ function makeQuery({
   category = RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ,
   exclusive = category !== RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ,
   mutating = category === RUN_SCHEDULE_CATEGORIES.WRITE,
+  sharedPage = false,
   needsMall = 'switch',
   mall,
   opts = {},
@@ -117,7 +118,7 @@ function makeQuery({
     spec: { name: command, needsAuth: true, needsMall, run },
     opts: mall !== undefined ? { ...opts, mall } : { ...opts },
     mall,
-    schedule: { category, exclusive, mutating },
+    schedule: { category, exclusive, mutating, sharedPage },
   };
 }
 
@@ -719,6 +720,78 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       assert.equal(outcome.items[2].error.detail.cooldown_triggered, true);
       // 4 attempts per 429 call x 2 calls = 8 transport calls; 3rd query short-circuited with 0 transport calls
       assert.equal(transport.calls.length, 8);
+    } finally {
+      await runtime.closeAll();
+    }
+  });
+
+  it('shares the primary page concurrently for sharedPage queries while isolating cross-origin reads', async () => {
+    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
+    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
+    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
+
+    const browser = createTrackedLiveBrowser();
+    const runtime = await createLiveRuntime({ account, browser });
+    const gate = createDeferred();
+    const seen = [];
+    let active = 0;
+    let peakActive = 0;
+
+    const queries = [
+      makeQuery({
+        index: 0, id: 'orders', command: 'orders.list', sharedPage: true,
+        run: async (ctx) => {
+          active += 1;
+          peakActive = Math.max(peakActive, active);
+          seen.push({ id: 'orders', pageId: ctx.page.__pageId });
+          await gate.promise;
+          active -= 1;
+          return { headline: ['orders'] };
+        },
+      }),
+      makeQuery({
+        index: 1, id: 'goods', command: 'goods.list', sharedPage: true,
+        run: async (ctx) => {
+          active += 1;
+          peakActive = Math.max(peakActive, active);
+          seen.push({ id: 'goods', pageId: ctx.page.__pageId });
+          await gate.promise;
+          active -= 1;
+          return { headline: ['goods'] };
+        },
+      }),
+      makeQuery({
+        index: 2, id: 'promo', command: 'promo.roi', sharedPage: false,
+        run: async (ctx) => {
+          active += 1;
+          peakActive = Math.max(peakActive, active);
+          seen.push({ id: 'promo', pageId: ctx.page.__pageId });
+          await gate.promise;
+          active -= 1;
+          return { headline: ['promo'] };
+        },
+      }),
+    ];
+
+    try {
+      const session = await MerchantSession.open(runtime);
+      const running = session.runPlan({ concurrency: 3, hasWrites: false, queries });
+      await vi.waitFor(() => assert.equal(seen.length, 3));
+      assert.equal(peakActive, 3);
+      const ordersPageId = seen.find((entry) => entry.id === 'orders').pageId;
+      const goodsPageId = seen.find((entry) => entry.id === 'goods').pageId;
+      const promoPageId = seen.find((entry) => entry.id === 'promo').pageId;
+      assert.equal(ordersPageId, goodsPageId);
+      assert.notEqual(promoPageId, ordersPageId);
+
+      gate.resolve();
+      const outcome = await running;
+      await session.close({ persist: false });
+
+      assert.equal(outcome.items.every((item) => item.ok), true);
+      // Only 1 primary page + 1 isolated tab for promo.roi
+      assert.equal(browser.createdPages.length, 2);
+      assert.equal(browser.createdPages.find((p) => p.id === promoPageId).closed, true);
     } finally {
       await runtime.closeAll();
     }

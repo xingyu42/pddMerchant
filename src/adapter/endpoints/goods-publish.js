@@ -1,4 +1,5 @@
 import { evaluateInMainWorld } from '../browser.js';
+import { PDD_HOME } from '../auth-state.js';
 import { normalizeGoodsPropertyTemplate } from '../goods-publish/property-template.js';
 import { isSuccessfulResponse, mapWriteBusinessError, WRITE_SUCCESS_RULE } from '../response-interpreter.js';
 
@@ -54,9 +55,6 @@ export const GOODS_PUBLISH_TEMPLATE = {
         ? `https://mms.pinduoduo.com/goods/goods_add/index?type=add&from=category&id=${params.goods_commit_id}&goods_id=${params.goods_id}`
         : `https://mms.pinduoduo.com/goods/goods_add/index?type=add&from=category&catId=${params.cat_id}`,
     readyEl: '[class*="goods-edit"], [class*="form"]',
-  },
-  trigger: async () => {
-    // 页面导航到编辑页时自动加载属性模板
   },
   normalize: normalizeGoodsPropertyTemplate,
   successRule: (raw) => normalizeGoodsPropertyTemplate(raw).ok,
@@ -154,22 +152,11 @@ export const GOODS_PUBLISH_SUBMIT = {
 
 export const GOODS_PUBLISH_COST_TEMPLATE_LIST = {
   name: 'goods.publish.cost_template_list',
-  urlPattern: /express_inf\/cost_template\/get_list/,
-  nav: {
-    url: 'https://mms.pinduoduo.com/goods/goods_add/index',
-    readyEl: '[class*="goods-edit"], [class*="form"]',
-  },
-  trigger: async (page) => {
-    await evaluateInMainWorld(page, () => {
-      return fetch('/express_inf/cost_template/get_list', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
-    });
-  },
-  requiredTrigger: true,
+  strategy: 'page-api',
+  method: 'POST',
+  nav: { url: PDD_HOME },
+  apiUrl: '/express_inf/cost_template/get_list',
+  buildPayload: () => ({}),
   normalize: (raw) => ({
     templates: raw?.cost_template_list ?? raw?.result?.cost_template_list ?? raw?.result?.list ?? [],
     raw,

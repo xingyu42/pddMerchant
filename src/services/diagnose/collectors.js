@@ -2,7 +2,6 @@ import { collectOrdersWindow, listOrders, getOrderStats, computeOrderStats } fro
 import { getPromoReport } from '../promo.js';
 import { getLogger } from '../../infra/logger.js';
 import { collectAllGoods } from './goods-collector.js';
-import { withEndpointPages } from '../../adapter/endpoint-pages.js';
 
 function collectorLog(ctx) {
   return ctx?.log ?? getLogger();
@@ -12,29 +11,27 @@ export async function collectOrdersInput(page, ctx, { since, until, windowDays =
   const nowSec = until ?? Math.floor(Date.now() / 1000);
   const sinceSec = since ?? (nowSec - windowDays * 86400);
   const log = collectorLog(ctx);
-  return withEndpointPages(page, 1, async ([statsPage]) => {
-    const [statsResult, listResult] = await Promise.allSettled([
-      getOrderStats(statsPage, ctx),
-      // 退款统计需要包含售后订单 → 全部范围
-      listOrders(page, { page: 1, size: 50, since: sinceSec, until: nowSec, scope: 'all' }, ctx),
-    ]);
-    if (statsResult.status === 'rejected') {
-      log.debug({ err: statsResult.reason?.message }, 'diagnose: order stats collection failed');
-    }
-    if (listResult.status === 'rejected') {
-      log.debug({ err: listResult.reason?.message }, 'diagnose: order list collection failed');
-    }
-    const stats = statsResult.status === 'fulfilled' ? statsResult.value : null;
-    const listStats = listResult.status === 'fulfilled'
-      ? computeOrderStats(listResult.value?.orders ?? [])
-      : null;
-    if (stats == null && listStats == null) {
-      const firstErr = statsResult.reason ?? listResult.reason;
-      if (firstErr) throw firstErr;
-      return undefined;
-    }
-    return { stats, listStats, windowDays };
-  });
+  const [statsResult, listResult] = await Promise.allSettled([
+    getOrderStats(page, ctx),
+    // 退款统计需要包含售后订单 → 全部范围
+    listOrders(page, { page: 1, size: 50, since: sinceSec, until: nowSec, scope: 'all' }, ctx),
+  ]);
+  if (statsResult.status === 'rejected') {
+    log.debug({ err: statsResult.reason?.message }, 'diagnose: order stats collection failed');
+  }
+  if (listResult.status === 'rejected') {
+    log.debug({ err: listResult.reason?.message }, 'diagnose: order list collection failed');
+  }
+  const stats = statsResult.status === 'fulfilled' ? statsResult.value : null;
+  const listStats = listResult.status === 'fulfilled'
+    ? computeOrderStats(listResult.value?.orders ?? [])
+    : null;
+  if (stats == null && listStats == null) {
+    const firstErr = statsResult.reason ?? listResult.reason;
+    if (firstErr) throw firstErr;
+    return undefined;
+  }
+  return { stats, listStats, windowDays };
 }
 
 export async function collectGoodsInput(page, ctx) {

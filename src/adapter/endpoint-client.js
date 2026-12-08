@@ -329,7 +329,7 @@ export class EndpointClient {
 
     let limiterWaitMs = 0;
     if (this._limiter && !this._skipRateLimit) {
-      const { waitMs } = await this._limiter.acquire(meta.name);
+      const { waitMs } = await this._limiter.acquire(meta.name, { signal: ctx.signal });
       limiterWaitMs = waitMs;
     }
 

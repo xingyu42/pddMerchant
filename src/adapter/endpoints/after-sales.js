@@ -11,12 +11,8 @@ export const AFTER_SALES_STATUS_FILTERS = {
   refunded: [5],
   closed: [6, 12, 17, 24],
 };
-export const AFTER_SALES_CLI_STATUSES = Object.freeze(Object.keys(AFTER_SALES_STATUS_FILTERS));
-export const AFTER_SALES_DEFAULT_STATUS = 'all';
 
 export const AFTER_SALES_TYPE_FILTERS = { all: null, refund: 1, return_refund: 2, exchange: 3, resend: 4, repair: 5 };
-export const AFTER_SALES_CLI_TYPES = Object.freeze(Object.keys(AFTER_SALES_TYPE_FILTERS));
-export const AFTER_SALES_DEFAULT_TYPE = 'all';
 
 export const AFTER_SALES_LIST = {
   name: 'after_sales.list',

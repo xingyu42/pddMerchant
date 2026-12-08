@@ -2,17 +2,18 @@ import { evaluateInMainWorld } from './browser.js';
 import { throwIfAborted, timeoutError } from '../infra/abort.js';
 import { validatePageApiMethod, validatePageApiPayload } from './endpoint-strategy-resolver.js';
 
-const DEFAULT_DISCOVERY_ATTEMPTS = 15;
-const DEFAULT_DISCOVERY_INTERVAL_MS = 200;
+const DEFAULT_DISCOVERY_ATTEMPTS = 18;
+const DEFAULT_DISCOVERY_BACKOFF_MS = Object.freeze([25, 50, 100, 200]);
 
 function normalizeDiscovery(discovery = {}) {
+  const hasExplicitInterval = Number.isFinite(discovery.intervalMs) && discovery.intervalMs >= 0;
   return {
     attempts: Number.isInteger(discovery.attempts) && discovery.attempts > 0
       ? discovery.attempts
       : DEFAULT_DISCOVERY_ATTEMPTS,
-    intervalMs: Number.isFinite(discovery.intervalMs) && discovery.intervalMs >= 0
-      ? discovery.intervalMs
-      : DEFAULT_DISCOVERY_INTERVAL_MS,
+    intervalsMs: hasExplicitInterval
+      ? [discovery.intervalMs]
+      : [...DEFAULT_DISCOVERY_BACKOFF_MS],
   };
 }
 
@@ -146,21 +147,39 @@ export async function executePageApiRequest(
       return null;
     }
 
+    const CLIENT_CACHE_KEY = Symbol.for('pdd.cli.mmsRequestClient');
     const capturedRuntimes = new Map();
     let runtimeCandidateSeen = false;
     let runtimeCaptured = false;
-    let client = null;
-    for (let attempt = 0; attempt < wait.attempts; attempt += 1) {
-      const discovery = discoverRuntimes(capturedRuntimes);
-      runtimeCandidateSeen = discovery.candidateSeen || runtimeCandidateSeen;
-      runtimeCaptured = discovery.runtimeCaptured || runtimeCaptured;
-      for (const webpackRequire of capturedRuntimes.values()) {
-        client = findRequestClient(webpackRequire);
+    let client = looksLikeMmsRequestClient(window[CLIENT_CACHE_KEY])
+      ? window[CLIENT_CACHE_KEY]
+      : null;
+    if (!client) {
+      for (let attempt = 0; attempt < wait.attempts; attempt += 1) {
+        const discovery = discoverRuntimes(capturedRuntimes);
+        runtimeCandidateSeen = discovery.candidateSeen || runtimeCandidateSeen;
+        runtimeCaptured = discovery.runtimeCaptured || runtimeCaptured;
+        for (const webpackRequire of capturedRuntimes.values()) {
+          client = findRequestClient(webpackRequire);
+          if (client) break;
+        }
         if (client) break;
+        if (attempt < wait.attempts - 1) {
+          const delayMs = wait.intervalsMs[Math.min(attempt, wait.intervalsMs.length - 1)];
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
       }
-      if (client) break;
-      if (attempt < wait.attempts - 1) {
-        await new Promise((resolve) => setTimeout(resolve, wait.intervalMs));
+      if (client) {
+        try {
+          Object.defineProperty(window, CLIENT_CACHE_KEY, {
+            value: client,
+            configurable: true,
+            writable: true,
+            enumerable: false,
+          });
+        } catch {
+          // Non-extensible window mock; skip caching.
+        }
       }
     }
     if (!client) {
@@ -179,12 +198,20 @@ export async function executePageApiRequest(
       const statusCandidate = error?.status ?? error?.response?.status;
       const status = Number.isInteger(statusCandidate) ? statusCandidate : null;
       const errorCode = error?.error_code ?? error?.errorCode ?? null;
+      const transportError = errorCode == null && !(status != null && status >= 400);
+      if (transportError) {
+        try {
+          delete window[CLIENT_CACHE_KEY];
+        } catch {
+          // Ignore non-configurable mock window properties.
+        }
+      }
       return {
         ok: false,
         status,
         errorCode,
         errorMessage: error?.error_msg ?? error?.errorMsg ?? error?.message ?? null,
-        transportError: errorCode == null && !(status != null && status >= 400),
+        transportError,
       };
     }
   }, { url: apiUrl, method: normalizedMethod, body: payload, discovery: normalizeDiscovery(discovery) });

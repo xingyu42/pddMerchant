@@ -20,10 +20,10 @@ async function settleDimension(label, promise, log) {
 async function collectDiagnosis(ctx, { since, until, windowDays } = {}) {
   const page = ctx.page;
   const log = ctx.log ?? getLogger();
-  return withEndpointPages(page, 2, async ([goodsPage, promoPage]) => {
+  return withEndpointPages(page, 1, async ([promoPage]) => {
     const [orders, goods, promo] = await Promise.all([
       settleDimension('orders', collectOrdersInput(page, ctx, { since, until, windowDays }), log),
-      settleDimension('goods', collectGoodsInput(goodsPage, ctx), log),
+      settleDimension('goods', collectGoodsInput(page, ctx), log),
       settleDimension('promo', collectPromoInput(promoPage, ctx, { since, until }), log),
     ]);
     const result = diagnoseShop({

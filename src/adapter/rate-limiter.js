@@ -1,4 +1,5 @@
 import { boxMullerZ } from '../infra/random-utils.js';
+import { throwIfAborted, timeoutError } from '../infra/abort.js';
 
 function lognormalJitter(baseMs, sigma = 0.5, random = Math.random) {
   if (sigma <= 0 || baseMs <= 0) return 0;
@@ -20,8 +21,10 @@ export function createRateLimiter({
   }
   if (qps === 0) {
     return {
-      async acquire(_label) {
+      async acquire(_label, { signal } = {}) {
+        throwIfAborted(signal);
         await Promise.resolve();
+        throwIfAborted(signal);
         return { waitMs: 0 };
       },
       _reset() {},
@@ -49,8 +52,11 @@ export function createRateLimiter({
     while (queue.length > 0) {
       refill();
       if (tokens >= 1) {
-        tokens -= 1;
         const next = queue.shift();
+        if (next.settled) continue;
+        tokens -= 1;
+        next.settled = true;
+        if (next.onAbort) next.signal.removeEventListener('abort', next.onAbort);
         next.resolve({ waitMs: now() - next.enqueuedAt });
       } else {
         const effectiveQps = qps * (healthMultiplier?.() ?? 1);
@@ -66,13 +72,28 @@ export function createRateLimiter({
   }
 
   return {
-    acquire(label) {
-      return new Promise((resolve) => {
-        queue.push({ resolve, label, enqueuedAt: now() });
+    acquire(label, { signal } = {}) {
+      if (signal?.aborted) return Promise.reject(timeoutError());
+      return new Promise((resolve, reject) => {
+        const entry = { resolve, reject, label, enqueuedAt: now(), signal, onAbort: null, settled: false };
+        if (signal) {
+          entry.onAbort = () => {
+            if (entry.settled) return;
+            entry.settled = true;
+            const index = queue.indexOf(entry);
+            if (index >= 0) queue.splice(index, 1);
+            reject(timeoutError());
+          };
+          signal.addEventListener('abort', entry.onAbort, { once: true });
+        }
+        queue.push(entry);
         drain();
       });
     },
     _reset() {
+      for (const entry of queue) {
+        if (entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
+      }
       tokens = burst;
       lastRefill = now();
       queue.length = 0;

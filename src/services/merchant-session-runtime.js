@@ -603,10 +603,11 @@ async function drainInFlight(inFlight) {
 }
 
 function launchConcurrentQuery(state, query, position, resultsByIndex, inFlight) {
+  const isolatedPage = !query.schedule?.sharedPage;
   let task;
   task = (async () => {
     try {
-      resultsByIndex[position] = await runOnePlanQuery(state, query, { isolatedPage: true, position });
+      resultsByIndex[position] = await runOnePlanQuery(state, query, { isolatedPage, position });
     } finally {
       inFlight.delete(task);
     }
@@ -622,7 +623,7 @@ export async function executeSessionPlan(state, plan, options = {}) {
       exitCode: ExitCodes.GENERAL,
     });
   }
-  const concurrency = Math.min(4, Math.max(1, Number.isInteger(plan?.concurrency) ? plan.concurrency : 2));
+  const concurrency = Math.min(4, Math.max(1, Number.isInteger(plan?.concurrency) ? plan.concurrency : 3));
   const queries = Array.isArray(plan?.queries) ? plan.queries : [];
   const effectiveSignal = options.signal ?? state.runtime.signal;
   const resultsByIndex = new Array(queries.length);

@@ -114,12 +114,12 @@ async function collectPromoRoi(page, ctx) {
 // goods.segment 命令级结果：{ data: v2 视图, warnings }
 export async function getGoodsSegmentView(ctx, { days = 30, size = 50, maxPages = 10, usePromo = true } = {}) {
   const page = ctx.page;
-  return withEndpointPages(page, 2, async ([ordersPage, promoPage]) => {
-    const [goodsResult, ordersResult] = await Promise.all([
+  const runCollect = async (promoPage) => {
+    const [goodsResult, ordersResult, promo] = await Promise.all([
       collectAllGoods(page, ctx, { pageSize: size, maxPages }),
-      collectOrdersWindow(ordersPage, ctx, { scanDays: days }),
+      collectOrdersWindow(page, ctx, { scanDays: days }),
+      usePromo ? collectPromoRoi(promoPage, ctx) : Promise.resolve({ promoRoi: null, warnings: [] }),
     ]);
-    const promo = usePromo ? await collectPromoRoi(promoPage, ctx) : { promoRoi: null, warnings: [] };
     const { promoRoi } = promo;
     const { warnings, ...data } = segmentGoods({
       goods: goodsResult.goods,
@@ -135,5 +135,7 @@ export async function getGoodsSegmentView(ctx, { days = 30, size = 50, maxPages 
       data: toGoodsSegmentView(data, ctx),
       warnings: [...warnings, ...promo.warnings],
     };
-  });
+  };
+  if (!usePromo) return runCollect(null);
+  return withEndpointPages(page, 1, ([promoPage]) => runCollect(promoPage));
 }

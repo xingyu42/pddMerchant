@@ -3,7 +3,7 @@ import { CS_OVERVIEW, CS_MONTH_TREND, CS_SALES_OVERVIEW, CS_MONTH_SALES_TREND,
   CS_TODAY_REALTIME, CS_TODAY_UNREPLY, CS_TODAY_HOUR_CONSULT } from '../adapter/endpoints/customer-service.js';
 import { mallIdOf } from './views/_shared.js';
 import { toCustomerServiceView, CUSTOMER_SERVICE_REPORT } from './views/customer-service.js';
-import { runReport } from './operating-report.js';
+import { createReport, runReport } from './operating-report.js';
 import { collectToday } from './today.js';
 import { windowEndingDaysAgo, windowEndingYesterday } from './report-windows.js';
 
@@ -30,18 +30,29 @@ async function collectSales(ctx, report, days) {
 export async function getCustomerServiceView(ctx, { days = CUSTOMER_SERVICE_REPORT.days.default } = {}) {
   return runReport(ctx, CUSTOMER_SERVICE_REPORT, { days, window: windowEndingYesterday }, async (report) => {
     const { window, hints } = report;
-    const info = await runEndpoint(ctx.page, CS_OVERVIEW,
-      { startDate: window.start_date, endDate: window.end_date }, ctx);
-    const trend = await report.optional('trend_unavailable', async () => {
-      const items = await runEndpoint(ctx.page, CS_MONTH_TREND, {}, ctx);
-      return { items: items.filter(withinWindow(window)) };
-    });
-    const sales = await report.optional('sales_unavailable', () => collectSales(ctx, report, window.days));
-    const today = await collectToday(report, async ({ date }) => ({
-      realtime: await runEndpoint(ctx.page, CS_TODAY_REALTIME, {}, ctx),
-      unreply: await runEndpoint(ctx.page, CS_TODAY_UNREPLY, {}, ctx),
-      hourly: await runEndpoint(ctx.page, CS_TODAY_HOUR_CONSULT, { startDate: date, endDate: date }, ctx),
-    }));
+    const trendHints = [];
+    const salesHints = [];
+    const todayHints = [];
+    const trendReport = createReport(ctx, CUSTOMER_SERVICE_REPORT, { window, hints: trendHints });
+    const salesReport = createReport(ctx, CUSTOMER_SERVICE_REPORT, { window, hints: salesHints });
+    const todayReport = createReport(ctx, CUSTOMER_SERVICE_REPORT, { window, hints: todayHints });
+    const [info, trend, sales, today] = await Promise.all([
+      runEndpoint(ctx.page, CS_OVERVIEW, { startDate: window.start_date, endDate: window.end_date }, ctx),
+      trendReport.optional('trend_unavailable', async () => {
+        const items = await runEndpoint(ctx.page, CS_MONTH_TREND, {}, ctx);
+        return { items: items.filter(withinWindow(window)) };
+      }),
+      salesReport.optional('sales_unavailable', () => collectSales(ctx, salesReport, window.days)),
+      collectToday(todayReport, async ({ date }) => {
+        const [realtime, unreply, hourly] = await Promise.all([
+          runEndpoint(ctx.page, CS_TODAY_REALTIME, {}, ctx),
+          runEndpoint(ctx.page, CS_TODAY_UNREPLY, {}, ctx),
+          runEndpoint(ctx.page, CS_TODAY_HOUR_CONSULT, { startDate: date, endDate: date }, ctx),
+        ]);
+        return { realtime, unreply, hourly };
+      }),
+    ]);
+    hints.push(...trendHints, ...salesHints, ...todayHints);
     return toCustomerServiceView(info, { window, trend, sales, today, hints, mallId: mallIdOf(ctx) });
   });
 }

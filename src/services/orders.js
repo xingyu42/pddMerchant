@@ -7,7 +7,8 @@ import { throwIfAborted } from '../infra/abort.js';
 import { PddCliError, ExitCodes } from '../infra/errors.js';
 import { getLogger } from '../infra/logger.js';
 import { percentile, toLocalDate } from '../infra/units.js';
-import { AFTER_SALES_REPORT, getOrderAfterSalesCases } from './after-sales.js';
+import { getOrderAfterSalesCases } from './after-sales.js';
+import { AFTER_SALES_REPORT } from './views/after-sales.js';
 import { collectOrderTrack } from './logistics.js';
 import { isDegradableReportError } from './operating-report.js';
 import {

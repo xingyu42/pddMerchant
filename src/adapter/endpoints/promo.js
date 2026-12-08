@@ -145,9 +145,6 @@ export const PROMO_ENTITY_REPORT = {
   urlPattern: /mms-gateway\/poseidon\/api\/report\/queryEntityReport/,
   apiUrl: '/mms-gateway/poseidon/api/report/queryEntityReport',
   nav: PROMO_NAV,
-  trigger: async () => {
-    // 页面自动加载
-  },
   buildPayload: (params = {}, ctx = {}) => {
     const now = new Date();
     const since = params.since ?? new Date(now.getTime() - 7 * 86400000);
@@ -187,9 +184,6 @@ export const PROMO_HOURLY_REPORT = {
   urlPattern: /mms-gateway\/poseidon\/api\/report\/queryHourlyRangeReport/,
   apiUrl: '/mms-gateway/poseidon/api/report/queryHourlyRangeReport',
   nav: PROMO_NAV,
-  trigger: async () => {
-    // 页面自动加载
-  },
   buildPayload: (params = {}, ctx = {}) => {
     const now = new Date();
     const since = params.since ?? new Date(now.getTime() - 7 * 86400000);

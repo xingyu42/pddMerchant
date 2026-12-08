@@ -1,5 +1,4 @@
 import { responseShapeError } from '../../infra/errors.js';
-import { TIMEOUTS } from '../../infra/timeouts.js';
 import { requireFields, resultObject } from './_shared.js';
 
 const FIELDS = ['consultUserCnt', 'needManuReplyConsultUserCnt', 'receiveUserCnt',
@@ -34,7 +33,9 @@ export const CS_OVERVIEW = {
 };
 
 export const CS_MONTH_TREND = {
-  ...COMMON, name: 'cs.monthTrend', urlPattern: /desert\/stat\/mallMonthServiceData/,
+  ...COMMON, name: 'cs.monthTrend', strategy: 'page-api', method: 'GET',
+  apiUrl: '/desert/stat/mallMonthServiceData',
+  buildPayload: () => ({}),
   normalize(raw) {
     if (!Array.isArray(raw?.result)) throw responseShapeError('cs.monthTrend', 'result array');
     return raw.result.map((item) => project(item, TREND_FIELDS, 'cs.monthTrend'));
@@ -52,12 +53,9 @@ export const CS_SALES_OVERVIEW = {
 };
 
 export const CS_MONTH_SALES_TREND = {
-  ...COMMON, name: 'cs.monthSalesTrend', urlPattern: /desert\/stat\/mallMonthSalesData/,
-  // 逐日销售数据在切到「销售数据」页签时才请求，页面加载不会自动发出。
-  requiredTrigger: true,
-  trigger: async (page) => {
-    await page.getByText('销售数据', { exact: true }).first().click({ timeout: TIMEOUTS.ELEMENT_READY });
-  },
+  ...COMMON, name: 'cs.monthSalesTrend', strategy: 'page-api', method: 'GET',
+  apiUrl: '/desert/stat/mallMonthSalesData',
+  buildPayload: () => ({}),
   normalize(raw) {
     if (!Array.isArray(raw?.result)) throw responseShapeError('cs.monthSalesTrend', 'result array');
     return raw.result.map((item) => {

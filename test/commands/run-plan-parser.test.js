@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import { afterEach, describe, it, vi } from 'vitest';
 import { Command } from 'commander';
 import { withCommand } from '../../src/commands/_runner.js';
+import { resolveCommandHandler } from '../../src/commands/lazy-command.js';
 import { registerCommands, mergeCommandOptions } from '../../src/commands/registry/index.js';
 import {
   DEFAULT_RUN_CONCURRENCY,
@@ -78,9 +79,10 @@ describe('unified command registry and spec exposure', () => {
     assert.equal(withoutRun.size, captured.size - 1);
 
     for (const [name, { runFn }] of captured.entries()) {
-      assert.ok(runFn?.spec, `${name} handler must expose .spec`);
-      assert.equal(typeof runFn.spec.run, 'function', `${name} spec.run must be a function`);
-      assert.equal(Object.isFrozen(runFn.spec), true, `${name} spec must be frozen`);
+      const handler = await resolveCommandHandler(runFn);
+      assert.ok(handler?.spec, `${name} handler must expose .spec`);
+      assert.equal(typeof handler.spec.run, 'function', `${name} spec.run must be a function`);
+      assert.equal(Object.isFrozen(handler.spec), true, `${name} spec must be frozen`);
     }
   });
 
@@ -179,7 +181,8 @@ describe('execution plan loading and Commander-isolated parsing', () => {
       { plan: '-' },
       { stdin: Readable.from(['\uFEFF', JSON.stringify([{ command: 'orders.detail', args: ['--sn', 'ORD-100', '--with-track'] }])]) },
     );
-    assert.equal(stdinPlan.concurrency, 2);
+    assert.equal(DEFAULT_RUN_CONCURRENCY, 3);
+    assert.equal(stdinPlan.concurrency, DEFAULT_RUN_CONCURRENCY);
     assert.equal(stdinPlan.queries.length, 1);
     assert.equal(stdinPlan.queries[0].id, 'orders.detail');
     assert.equal(stdinPlan.queries[0].opts.sn, 'ORD-100');
@@ -399,16 +402,26 @@ describe('eligibility rejection and scheduling policy classification', () => {
     assert.equal(plan.hasWrites, true);
     const byCommand = new Map(plan.queries.map((q) => [q.command, q.schedule]));
 
-    const concurrentReads = [
+    const sharedConcurrentReads = [
       'orders.list', 'orders.detail', 'orders.stats', 'orders.after-sales',
-      'goods.list', 'goods.profit', 'goods.receipt', 'goods.reviews', 'goods.traffic', 'goods.templates',
-      'promo.roi', 'diagnose.traffic', 'diagnose.customer-service', 'diagnose.reviews', 'diagnose.experience',
+      'goods.list', 'goods.receipt', 'goods.reviews', 'goods.templates',
+      'diagnose.traffic', 'diagnose.customer-service', 'diagnose.reviews', 'diagnose.experience',
     ];
-    for (const cmd of concurrentReads) {
+    for (const cmd of sharedConcurrentReads) {
       assert.deepEqual(byCommand.get(cmd), {
         category: RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ,
         exclusive: false,
         mutating: false,
+        sharedPage: true,
+      }, cmd);
+    }
+
+    for (const cmd of ['goods.profit', 'goods.traffic', 'promo.roi']) {
+      assert.deepEqual(byCommand.get(cmd), {
+        category: RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ,
+        exclusive: false,
+        mutating: false,
+        sharedPage: false,
       }, cmd);
     }
 
@@ -417,6 +430,7 @@ describe('eligibility rejection and scheduling policy classification', () => {
         category: RUN_SCHEDULE_CATEGORIES.COMPOSITE_READ,
         exclusive: true,
         mutating: false,
+        sharedPage: false,
       }, cmd);
     }
 
@@ -424,6 +438,7 @@ describe('eligibility rejection and scheduling policy classification', () => {
       category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST,
       exclusive: true,
       mutating: false,
+      sharedPage: false,
     });
 
     for (const cmd of [
@@ -433,6 +448,7 @@ describe('eligibility rejection and scheduling policy classification', () => {
         category: RUN_SCHEDULE_CATEGORIES.WRITE,
         exclusive: true,
         mutating: true,
+        sharedPage: false,
       }, cmd);
     }
   });

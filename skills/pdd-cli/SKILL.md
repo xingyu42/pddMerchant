@@ -58,10 +58,10 @@ pdd <command> [options] --json
 
 ```bash
 pdd run orders.list goods.list --json                                  # 简写点号命令，在单次会话内并发查询
-pdd run --plan <plan.json|-> [--concurrency 2] --json                  # 从文件或 stdin 读取结构化查询计划
+pdd run --plan <plan.json|-> [--concurrency 3] --json                  # 从文件或 stdin 读取结构化查询计划
 ```
 
-- 在单个商家会话内共享 1 次浏览器启动、1 次前置预检与 1 个限流器；普通只读查询在独立标签页上有界并发（`--concurrency 1..4`，默认 `2`，CLI 参数优先于计划内 `concurrency`），复合多标签报表（`diagnose.shop`、`goods.segment`）、`shops.list`、轻量写命令（`goods.update.*`）与跨店 `--mall` 切换（以及后续恢复回默认店）经独占串行屏障执行。
+- 在单个商家会话内共享 1 次浏览器启动、1 次前置预检与 1 个限流器；普通只读查询按 `--concurrency 1..4`（默认 `3`，CLI 参数优先于计划内 `concurrency`）有界并发，纯 `mms` `page-api` 读命令共享主标签页并发，跨源推广读命令（`promo.roi`、`goods.profit`、`goods.traffic`）使用独立标签页；复合多标签报表（`diagnose.shop`、`goods.segment`）、`shops.list`、轻量写命令（`goods.update.*`）与跨店 `--mall` 切换（以及后续恢复回默认店）经独占串行屏障执行。
 - 简写模式用点号命令名（如 `orders.list`）；`--plan <file|->` 与位置命令互斥（文件路径按当前工作目录解析，`-` 从 stdin 读取），支持 JSON 数组或 `{ concurrency?, queries: [{ id?, command, args?, mall? } | { id?, argv, mall? }] }`（1–50 条，UTF-8 ≤ 1 MiB；缺省 `id` 唯一时取命令名、重复时取 `<command>#<序号>`；`mall` 与 `args` 内 `--mall` 互斥）。每条子查询复用独立 Commander 校验树，在账号解析与浏览器启动前全量校验，非法计划或参数直接返回 `E_USAGE`（退出码 `2`，`xhr_count: 0`）。
 - 排除 `goods.publish`、全部 `local`/`maintenance` 命令（`login`、`doctor`、`account.*`、`config.*`、`daemon.*`、`goods.cost.*`、`goods.source.fetch`）、嵌套 `run`、顶层 `--headed` 与子查询内全局标志（`--account`/`--all-accounts`/`--headed`/`--json`/`--timeout`）；可配合 `--all-accounts` 按账号执行只读计划（混入 `goods.update.*` 等写命令将前置拒绝）。
 

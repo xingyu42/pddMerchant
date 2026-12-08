@@ -1,6 +1,9 @@
 import { ExitCodes, batchExitCode, errorToEnvelope, mapErrorToExit } from '../../infra/errors.js';
 import { text } from './_shared.js';
 
+export const DEFAULT_RUN_CONCURRENCY = 3;
+export const MAX_RUN_CONCURRENCY = 4;
+
 export const RUN_VIEW_FIELDS = Object.freeze(['headline', 'results', 'summary', 'mall_id']);
 export const RUN_RESULT_ITEM_FIELDS = Object.freeze([
   'id', 'command', 'ok', 'exit_code', 'data', 'error', 'warnings', 'latency_ms', 'xhr_count',

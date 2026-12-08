@@ -2,21 +2,9 @@
 import { runEndpoint } from '../adapter/run-endpoint.js';
 import { GOODS_PRICE_EXPAND, GOODS_PRICE_LIST, GOODS_PRICE_MAX_PAGE_SIZE } from '../adapter/endpoints/goods-price.js';
 import { usageError } from './goods.js';
-import { toGoodsReceiptView } from './views/goods-receipt.js';
-
-export { GOODS_PRICE_MAX_PAGE_SIZE };
-
-// 口径 → 场景值：每种口径只采用自己的单件 / 多件场景，其余场景忽略并告警。
-export const RECEIPT_CALIBERS = Object.freeze({
-  regular: Object.freeze({ label: '商家出资常规优惠', single: 7, multi: 8 }),
-  all: Object.freeze({ label: '商家出资所有优惠', single: 10, multi: 11 }),
-});
-export const DEFAULT_RECEIPT_CALIBER = 'regular';
-
-// 口径可选值说明：注册器帮助文案与未知口径提示共用。
-export function describeReceiptCalibers() {
-  return Object.entries(RECEIPT_CALIBERS).map(([name, { label }]) => `${name}（${label}）`).join(' | ');
-}
+import {
+  DEFAULT_RECEIPT_CALIBER, RECEIPT_CALIBERS, describeReceiptCalibers, toGoodsReceiptView,
+} from './views/goods-receipt.js';
 
 // 选项取值由 commander 在解析阶段校验；此处只把口径名解析为场景表，防御直接调用 service 的未知口径。
 function resolveCaliber(name) {

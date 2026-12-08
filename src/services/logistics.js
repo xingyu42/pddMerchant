@@ -12,9 +12,7 @@ import {
   isAfterSalesCaseShipped,
   toOrderDetailTrackView,
 } from './views/logistics.js';
-
-export const AFTER_SALES_DEFAULT_MAX_TRACK_FETCHES = 50;
-export const AFTER_SALES_MAX_TRACK_FETCHES_LIMIT = 500;
+import { AFTER_SALES_DEFAULT_MAX_TRACK_FETCHES } from './views/after-sales.js';
 
 function emptyDeliveryRecord(source) {
   return {

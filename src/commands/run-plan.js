@@ -2,11 +2,12 @@ import { open } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Command } from 'commander';
 import { ExitCodes, PddCliError } from '../infra/errors.js';
+import { DEFAULT_RUN_CONCURRENCY, MAX_RUN_CONCURRENCY } from '../services/views/run.js';
+import { resolveCommandHandler } from './lazy-command.js';
 import { nonEmptyStringArg } from './option-parsers.js';
 import { mergeCommandOptions, registerCommands } from './registry/index.js';
 
-export const DEFAULT_RUN_CONCURRENCY = 2;
-export const MAX_RUN_CONCURRENCY = 4;
+export { DEFAULT_RUN_CONCURRENCY, MAX_RUN_CONCURRENCY };
 export const MAX_PLAN_QUERIES = 50;
 
 export const RUN_SCHEDULE_CATEGORIES = Object.freeze({
@@ -20,6 +21,8 @@ const MAX_PLAN_BYTES = 1024 * 1024;
 const EXCLUDED_MERCHANT_COMMANDS = new Set(['goods.publish']);
 const COMPOSITE_READ_COMMANDS = new Set(['diagnose.shop', 'goods.segment']);
 const SHOPS_LIST_COMMANDS = new Set(['shops.list']);
+// 访问 yingxiao 跨域页面或走整页 fetch 拦截的读命令保留独立标签页；其余纯 mms page-api 读命令共享会话锚点页。
+const ISOLATED_PAGE_READ_COMMANDS = new Set(['promo.roi', 'goods.profit', 'goods.traffic']);
 
 let cachedCommandCatalog = null;
 
@@ -49,10 +52,10 @@ function getCommandCatalog() {
   if (cachedCommandCatalog) return cachedCommandCatalog;
   const catalog = new Map();
   const probe = new Command('pdd');
-  registerCommands(probe, (cmd, commandName, runFn) => {
+  registerCommands(probe, (cmd, commandName, runOrLoader) => {
     catalog.set(commandName, Object.freeze({
       pathSegments: Object.freeze(resolveCommandPathSegments(cmd)),
-      spec: runFn?.spec ?? null,
+      load: runOrLoader,
     }));
   }, { includeRun: false });
   cachedCommandCatalog = catalog;
@@ -80,15 +83,20 @@ function assertRunEligible(commandName, spec, { allAccounts = false, index }) {
 
 function classifyRunCommand(commandName, spec) {
   if (spec.allowAllAccounts === false || commandName.startsWith('goods.update.')) {
-    return { category: RUN_SCHEDULE_CATEGORIES.WRITE, exclusive: true, mutating: true };
+    return { category: RUN_SCHEDULE_CATEGORIES.WRITE, exclusive: true, mutating: true, sharedPage: false };
   }
   if (COMPOSITE_READ_COMMANDS.has(commandName)) {
-    return { category: RUN_SCHEDULE_CATEGORIES.COMPOSITE_READ, exclusive: true, mutating: false };
+    return { category: RUN_SCHEDULE_CATEGORIES.COMPOSITE_READ, exclusive: true, mutating: false, sharedPage: false };
   }
   if (SHOPS_LIST_COMMANDS.has(commandName)) {
-    return { category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST, exclusive: true, mutating: false };
+    return { category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST, exclusive: true, mutating: false, sharedPage: false };
   }
-  return { category: RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ, exclusive: false, mutating: false };
+  return {
+    category: RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ,
+    exclusive: false,
+    mutating: false,
+    sharedPage: !ISOLATED_PAGE_READ_COMMANDS.has(commandName),
+  };
 }
 
 function validateConcurrency(value, source) {
@@ -232,7 +240,7 @@ function normalizeEntryFields(entry, index) {
   return { explicitId, explicitMall };
 }
 
-function resolveEntryArgv(entry, index, commandCatalog, allAccounts) {
+async function resolveEntryArgv(entry, index, commandCatalog, allAccounts) {
   if (entry.command !== undefined) {
     if (typeof entry.command !== 'string' || !entry.command.trim()) {
       throw usageError(`queries[${index}].command 必须为非空字符串`, { query_index: index });
@@ -245,7 +253,8 @@ function resolveEntryArgv(entry, index, commandCatalog, allAccounts) {
     if (!catalogEntry) {
       throw usageError(`未知命令: ${name}`, { query_index: index, command: name });
     }
-    assertRunEligible(name, catalogEntry.spec, { allAccounts, index });
+    const handler = await resolveCommandHandler(catalogEntry.load);
+    assertRunEligible(name, handler?.spec ?? null, { allAccounts, index });
     if (entry.args !== undefined && (!Array.isArray(entry.args) || !entry.args.every((arg) => typeof arg === 'string'))) {
       throw usageError(`queries[${index}].args 必须为字符串数组`, { query_index: index });
     }
@@ -262,7 +271,8 @@ function resolveEntryArgv(entry, index, commandCatalog, allAccounts) {
   }
   const catalogEntry = commandCatalog.get(trimmedFirst);
   if (catalogEntry) {
-    assertRunEligible(trimmedFirst, catalogEntry.spec, { allAccounts, index });
+    const handler = await resolveCommandHandler(catalogEntry.load);
+    assertRunEligible(trimmedFirst, handler?.spec ?? null, { allAccounts, index });
     return [...catalogEntry.pathSegments, ...rest];
   }
   return [...entry.argv];
@@ -279,14 +289,15 @@ async function parseSubcommandArgv(argv, index) {
     .option('--mall <id>', '指定店铺 ID', nonEmptyStringArg('店铺 ID'));
 
   let captured = null;
-  registerCommands(parser, (cmd, commandName, runFn) => {
+  registerCommands(parser, (cmd, commandName, runOrLoader) => {
     cmd.allowExcessArguments(false);
-    cmd.action((...actionArgs) => {
+    cmd.action(async (...actionArgs) => {
       const commanderCmd = actionArgs.at(-1);
       const positionalArgs = actionArgs.slice(0, -2);
       const opts = mergeCommandOptions(commanderCmd);
       if (positionalArgs.length > 0) opts.args = positionalArgs;
-      captured = { commandName, spec: runFn?.spec ?? null, opts };
+      const handler = await resolveCommandHandler(runOrLoader);
+      captured = { commandName, spec: handler?.spec ?? null, opts };
     });
   }, { includeRun: false });
 
@@ -335,7 +346,7 @@ function assignQueryIds(parsedQueries) {
 
 async function parseQueryEntry(entry, index, commandCatalog, allAccounts) {
   const { explicitId, explicitMall } = normalizeEntryFields(entry, index);
-  const argv = resolveEntryArgv(entry, index, commandCatalog, allAccounts);
+  const argv = await resolveEntryArgv(entry, index, commandCatalog, allAccounts);
   const { commandName, spec, opts } = await parseSubcommandArgv(argv, index);
   assertRunEligible(commandName, spec, { allAccounts, index });
 

@@ -17,14 +17,22 @@ export async function readTrafficWindow(ctx, days) {
 }
 
 export async function getTrafficView(ctx, { days = TRAFFIC_REPORT.days.default } = {}) {
-  return runReport(ctx, TRAFFIC_REPORT, { days, window: async () => readTrafficWindow(ctx, days) }, async (report) => {
-    const { window } = report;
-    const { start_date: start, end_date: end } = window;
-    const rows = await runEndpoint(ctx.page, TRAFFIC_OVERVIEW, { beginDate: start, endDate: end }, ctx);
-    const today = await collectToday(report, async ({ date }) => ({
-      flow: await runEndpoint(ctx.page, TRAFFIC_TODAY_FLOW, {}, ctx),
-      trade: await runEndpoint(ctx.page, TRAFFIC_TODAY_TRADE, { queryDate: date }, ctx),
-    }));
+  return runReport(ctx, TRAFFIC_REPORT, { days }, async (report) => {
+    const historyPromise = (async () => {
+      const window = await readTrafficWindow(ctx, days);
+      report.window = window;
+      const { start_date: start, end_date: end } = window;
+      const rows = await runEndpoint(ctx.page, TRAFFIC_OVERVIEW, { beginDate: start, endDate: end }, ctx);
+      return { window, start, end, rows };
+    })();
+    const todayPromise = collectToday(report, async ({ date }) => {
+      const [flow, trade] = await Promise.all([
+        runEndpoint(ctx.page, TRAFFIC_TODAY_FLOW, {}, ctx),
+        runEndpoint(ctx.page, TRAFFIC_TODAY_TRADE, { queryDate: date }, ctx),
+      ]);
+      return { flow, trade };
+    });
+    const [{ window, start, end, rows }, today] = await Promise.all([historyPromise, todayPromise]);
     return toTrafficView(rows.filter((row) => row.statDate >= start && row.statDate <= end),
       { window, today, hints: report.hints, mallId: mallIdOf(ctx) });
   });

@@ -51,7 +51,8 @@ beforeEach(() => {
 it('uses platform ready date including leap day for flow window', async () => {
   const view = await getTrafficView(ctx, { days: 3 });
   assert.deepEqual(view.window, { start_date: '2024-02-28', end_date: '2024-03-01', days: 3 });
-  assert.deepEqual(transport.calls[1].params, { beginDate: '2024-02-28', endDate: '2024-03-01' });
+  const overviewCall = transport.calls.find((call) => call.name === 'traffic.overviewList');
+  assert.deepEqual(overviewCall.params, { beginDate: '2024-02-28', endDate: '2024-03-01' });
   assert.equal(view.mall_id, '123');
 });
 

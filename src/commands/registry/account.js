@@ -1,5 +1,5 @@
 // 👤 Account 分组注册（design D-3）
-import * as accountCmd from '../account.js';
+import { lazyCommand } from '../lazy-command.js';
 
 export function register(program, wireAction) {
   const account = program.command('account').description('👤 多账号管理');
@@ -9,18 +9,18 @@ export function register(program, wireAction) {
       .requiredOption('--slug <slug>', '账号 slug')
       .option('--confirm', '确认删除，默认预演'),
     'account.remove',
-    accountCmd.remove
+    lazyCommand(async () => (await import('../account.js')).remove)
   );
   wireAction(
     account.command('list').description('列出所有账号'),
     'account.list',
-    accountCmd.list
+    lazyCommand(async () => (await import('../account.js')).list)
   );
   wireAction(
     account.command('default')
       .description('设置默认账号')
       .requiredOption('--slug <slug>', '账号 slug'),
     'account.default',
-    accountCmd.setDefault
+    lazyCommand(async () => (await import('../account.js')).setDefault)
   );
 }

@@ -160,4 +160,42 @@ describe('executePageApiRequest', () => {
       ['/desert/test'], ['/desert/test'], ['/desert/test'], ['/desert/test'],
     ]);
   });
+
+  it('caches the discovered client non-enumerably on window and invalidates on transport error', async () => {
+    let pushCount = 0;
+    const post = vi.fn(async () => ({ ok: true }));
+    const firstClient = {
+      fetch: vi.fn(), get: vi.fn(), post, put: vi.fn(), del: vi.fn(), redirectToLogin: vi.fn(),
+    };
+    const secondClient = {
+      fetch: vi.fn(), get: vi.fn(), post: vi.fn(async () => ({ ok: 'recovered' })),
+      put: vi.fn(), del: vi.fn(), redirectToLogin: vi.fn(),
+    };
+    let activeClient = firstClient;
+    const runtime = [];
+    runtime.push = (entry) => {
+      pushCount += 1;
+      const callback = entry[2];
+      if (typeof callback === 'function') callback({ c: { reqMod: { exports: activeClient } }, m: {} });
+    };
+    Object.defineProperty(globalThis, 'window', {
+      value: { webpackChunk_cache: runtime },
+      configurable: true,
+      writable: true,
+    });
+
+    await executePageApiRequest(fakePage(), { apiUrl: '/api/one', payload: {} });
+    await executePageApiRequest(fakePage(), { apiUrl: '/api/two', payload: {} });
+    assert.equal(pushCount, 1);
+    assert.deepEqual(Object.keys(globalThis.window), ['webpackChunk_cache']);
+
+    post.mockRejectedValueOnce(new Error('socket closed'));
+    const failed = await executePageApiRequest(fakePage(), { apiUrl: '/api/three', payload: {} });
+    assert.equal(failed.transportError, true);
+
+    activeClient = secondClient;
+    const recovered = await executePageApiRequest(fakePage(), { apiUrl: '/api/four', payload: {} });
+    assert.equal(pushCount, 2);
+    assert.deepEqual(recovered.raw, { success: true, errorCode: 0, result: { ok: 'recovered' } });
+  });
 });

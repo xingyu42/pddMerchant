@@ -19,10 +19,15 @@ async function collectTrend(ctx, readyDate, days, report) {
 
 export async function getShopExperienceView(ctx, { days = EXPERIENCE_REPORT.days.default } = {}) {
   return runReport(ctx, EXPERIENCE_REPORT, { days }, async (report) => {
-    const readyDate = await report.optional('ready_date_unavailable', async () =>
-      runEndpoint(ctx.page, NAVIGATOR_READY_DATE, {}, ctx));
-    const info = await runEndpoint(ctx.page, NAVIGATOR_INFO, {}, ctx);
-    const trend = await collectTrend(ctx, readyDate, days, report);
+    const trendPromise = (async () => {
+      const readyDate = await report.optional('ready_date_unavailable', async () =>
+        runEndpoint(ctx.page, NAVIGATOR_READY_DATE, {}, ctx));
+      return collectTrend(ctx, readyDate, days, report);
+    })();
+    const [trend, info] = await Promise.all([
+      trendPromise,
+      runEndpoint(ctx.page, NAVIGATOR_INFO, {}, ctx),
+    ]);
     return toExperienceView(info, { trend, hints: report.hints, mallId: mallIdOf(ctx) });
   });
 }

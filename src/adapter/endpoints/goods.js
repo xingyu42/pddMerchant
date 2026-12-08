@@ -1,4 +1,5 @@
 import { evaluateInMainWorld } from '../browser.js';
+import { PDD_HOME } from '../auth-state.js';
 import { responseShapeError } from '../../infra/errors.js';
 import { isSuccessfulResponse, mapWriteBusinessError, WRITE_SUCCESS_RULE } from '../response-interpreter.js';
 
@@ -22,15 +23,9 @@ function normalizeSkuList(list) {
 export const GOODS_LIST = {
   name: 'goods.list',
   fixtureListKey: 'result.goods_list',
-  urlPattern: /vodka\/v2\/mms\/query\/display\/mall\/goodsList/,
+  strategy: 'page-api',
+  nav: { url: PDD_HOME },
   apiUrl: '/vodka/v2/mms/query/display/mall/goodsList',
-  nav: {
-    url: 'https://mms.pinduoduo.com/goods/goods_list/v2',
-    readyEl: 'table, [class*="goods"], [class*="list"]',
-  },
-  trigger: async () => {
-    // 页面自动加载，collector 在导航前已挂载
-  },
   buildPayload: (params = {}) => ({
     pre_sale_type: 4,
     page: params.page ?? 1,
@@ -215,15 +210,9 @@ export const GOODS_UPDATE_TITLE = {
 
 export const GOODS_AD_STRATEGY = {
   name: 'goods.adStrategy',
-  urlPattern: /mms-gateway\/mms\/home\/goods\/queryMmsGoodsListAdStrategy/,
+  strategy: 'page-api',
+  nav: { url: PDD_HOME },
   apiUrl: '/mms-gateway/mms/home/goods/queryMmsGoodsListAdStrategy',
-  nav: {
-    url: 'https://mms.pinduoduo.com/goods/goods_list/v2',
-    readyEl: 'table, [class*="goods"], [class*="list"]',
-  },
-  trigger: async () => {
-    // 与 GOODS_LIST 并行自动加载
-  },
   buildPayload: (params = {}) => ({
     clientType: 1,
     goodsIds: params.goodsIds ?? [],
