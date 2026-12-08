@@ -28,7 +28,10 @@ export async function verifyStoredMerchant(context, state, task = {}) {
 async function updateMerchantAuth(accountId, fn, options = {}) {
   assertAuthTask(options);
   const nowFn = () => (options.clock?.now ? options.clock.now() : Date.now());
-  const timeoutMs = options.timeoutMs === 0 ? 0 : budgetMs(options, 15000);
+  const requestedTimeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : 15000;
+  const timeoutMs = options.timeoutMs === 0 ? 0 : budgetMs(options, requestedTimeoutMs);
   const ttlMs = Math.max(0, (options.deadlineAt ?? nowFn() + timeoutMs) - nowFn()) + 30000;
   const extendUntil = () => {
     const startedAt = Date.parse(getReloginState(accountId)?.last_attempt_at);

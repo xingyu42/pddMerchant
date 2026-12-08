@@ -9,7 +9,7 @@ import { createCandidateSeal } from '../../src/infra/candidate-seal.js';
 import { verifyFixtureMerchantContext } from '../../src/adapter/fixtures/auth.js';
 import { saveAuthStateSnapshot, loadAuthState } from '../../src/adapter/auth-state.js';
 import { insertAccount, putReloginState } from '../../src/infra/account-store.js';
-import { acquireLease } from '../../src/infra/leases.js';
+import { acquireLease, releaseLease } from '../../src/infra/leases.js';
 import { get, run, isInTransaction } from '../../src/infra/db.js';
 import { seal, aad } from '../../src/infra/secret-box.js';
 import { redactRecursive, getLogger } from '../../src/infra/logger.js';
@@ -237,6 +237,45 @@ describe('leased verified merchant state', () => {
     const waiting = assert.rejects(withMerchantAuthUpdate(accountId, vi.fn()), { code: 'E_LOCK_TIMEOUT' });
     await vi.advanceTimersByTimeAsync(15001);
     await waiting;
+  });
+
+  it('honors explicit non-zero timeoutMs beyond 15s, clamps by deadlineAt, and preserves timeoutMs: 0 try-once', async () => {
+    vi.useFakeTimers();
+    const held = await acquireLease('account', accountId);
+
+    await assert.rejects(withMerchantAuthUpdate(accountId, vi.fn(), { timeoutMs: 0 }), { code: 'E_LOCK_TIMEOUT' });
+
+    let completed = false;
+    const extendedWait = withMerchantAuthUpdate(accountId, () => {
+      completed = true;
+      return 'acquired';
+    }, { timeoutMs: 30000 });
+    await vi.advanceTimersByTimeAsync(20000);
+    assert.equal(completed, false);
+    releaseLease('account', accountId, held.token);
+    await vi.advanceTimersByTimeAsync(300);
+    assert.equal(await extendedWait, 'acquired');
+    assert.equal(completed, true);
+
+    const heldAgain = await acquireLease('account', accountId);
+    let clampedOutcome = null;
+    const clampedWait = (async () => {
+      try {
+        await withMerchantAuthUpdate(accountId, vi.fn(), {
+          timeoutMs: 60000,
+          deadlineAt: Date.now() + 25000,
+        });
+        clampedOutcome = 'resolved';
+      } catch (error) {
+        clampedOutcome = error;
+      }
+    })();
+    await vi.advanceTimersByTimeAsync(20000);
+    assert.equal(clampedOutcome, null);
+    await vi.advanceTimersByTimeAsync(5001);
+    await clampedWait;
+    assert.equal(clampedOutcome?.code, 'E_LOCK_TIMEOUT');
+    releaseLease('account', accountId, heldAgain.token);
   });
 
   it('preserves cookies when recording rejection or uncertainty', async () => {

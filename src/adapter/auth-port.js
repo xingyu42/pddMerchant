@@ -3,6 +3,7 @@ import {
   hasPassId,
   probeCheckLogin,
   probeMerchantShop,
+  probeMerchantShopFromState,
   selectCheckCookiesFromState,
 } from './merchant-auth-probe.js';
 import { createCandidateSeal, deepFreeze } from '../infra/candidate-seal.js';
@@ -163,11 +164,41 @@ export async function checkLiveConsumerOnline(target, {
   }
 }
 
+function resolveCheckScope(scope = 'login') {
+  if (scope !== 'login' && scope !== 'shop_read') {
+    throw new PddCliError({
+      code: 'E_CONFIG_INVALID',
+      message: `不支持的商家认证检查范围：${scope}`,
+      exitCode: ExitCodes.GENERAL,
+    });
+  }
+  return scope;
+}
+
+function precheckMerchantCheck(state, options, scope, now, nowIso) {
+  if (options.signal?.aborted) {
+    return { shortCircuit: { verdict: 'indeterminate', reason: 'cancelled', http_status: null, checked_at: nowIso(), authoritative: true }, boundMallId: null };
+  }
+  if (options.deadlineAt != null && now() >= options.deadlineAt) {
+    return { shortCircuit: { verdict: 'indeterminate', reason: 'deadline', http_status: null, checked_at: nowIso(), authoritative: true }, boundMallId: null };
+  }
+  if (!options.force && state?.merchant_auth?.last_check?.verdict === 'rejected') {
+    return { shortCircuit: { verdict: 'rejected', reason: 'known_rejected', http_status: null, checked_at: nowIso(), authoritative: true }, boundMallId: null };
+  }
+  if (scope !== 'shop_read') return { shortCircuit: null, boundMallId: null };
+  const boundMallId = boundMerchantMallId(state);
+  if (boundMallId && options.expectedMallId != null && String(options.expectedMallId) !== boundMallId) {
+    return { shortCircuit: { verdict: 'failed', reason: 'identity_mismatch', http_status: null, checked_at: nowIso(), authoritative: true }, boundMallId };
+  }
+  return { shortCircuit: null, boundMallId };
+}
+
 /** Create the minimal 3-method Live AuthPort backed by protocol probes and instance-scoped CandidateSeal. */
 export function createLiveAuthPort({
   seal = createCandidateSeal(),
   probeLogin = probeCheckLogin,
   probeShop = probeMerchantShop,
+  probeShopFromState = probeMerchantShopFromState,
   collectCookies = collectCheckCookies,
   selectCookies = selectCheckCookiesFromState,
   consumerHomeUrl = CONSUMER_HOME,
@@ -178,18 +209,36 @@ export function createLiveAuthPort({
   const nowIso = () => new Date(now()).toISOString();
 
   async function checkMerchant(state, options = {}) {
-    if (options.signal?.aborted) {
-      return { verdict: 'indeterminate', reason: 'cancelled', http_status: null, checked_at: nowIso(), authoritative: true };
+    const scope = resolveCheckScope(options.scope);
+    const precheck = precheckMerchantCheck(state, options, scope, now, nowIso);
+    if (precheck.shortCircuit) return precheck.shortCircuit;
+
+    const checkedNow = now();
+    const cookies = selectCookies(state, { now: checkedNow });
+    if (scope === 'login') {
+      const result = await probeLogin(cookies, options);
+      return { ...result, authoritative: true };
     }
-    if (options.deadlineAt != null && now() >= options.deadlineAt) {
-      return { verdict: 'indeterminate', reason: 'deadline', http_status: null, checked_at: nowIso(), authoritative: true };
+    if (!hasPassId(cookies)) {
+      return { verdict: 'rejected', reason: 'auth_missing', http_status: null, checked_at: nowIso(), authoritative: true };
     }
-    if (!options.force && state?.merchant_auth?.last_check?.verdict === 'rejected') {
-      return { verdict: 'rejected', reason: 'known_rejected', http_status: null, checked_at: nowIso(), authoritative: true };
+    const task = { ...options, deadlineAt: options.deadlineAt ?? checkedNow + 30500 };
+    const check = await probeLogin(cookies, task);
+    if (check.verdict !== 'verified') return { ...check, authoritative: true };
+    const shop = await probeShopFromState(state, cookies, { ...task, now: checkedNow });
+    if (shop.verdict !== 'verified') return { ...shop, authoritative: true };
+    const expectedMallId = options.expectedMallId ?? precheck.boundMallId;
+    if (expectedMallId != null && String(expectedMallId) !== shop.identity.mallId) {
+      return { verdict: 'failed', reason: 'identity_mismatch', checked_at: shop.checked_at, http_status: shop.http_status, authoritative: true };
     }
-    const cookies = selectCookies(state, { now: now() });
-    const result = await probeLogin(cookies, options);
-    return { ...result, authoritative: true };
+    return {
+      verdict: 'verified',
+      reason: 'shop_read',
+      checked_at: shop.checked_at,
+      http_status: shop.http_status,
+      identity: shop.identity,
+      authoritative: true,
+    };
   }
 
   async function verifyAndSeal(sessionOrContext, options = {}) {
