@@ -48,6 +48,7 @@ import { GOODS_TRAFFIC_ITEM_FIELDS, GOODS_TRAFFIC_TODAY_OVERVIEW_FIELDS,
   GOODS_TRAFFIC_TODAY_SINGLE_FIELDS, GOODS_TRAFFIC_TODAY_HOURLY_FIELDS } from '../../src/services/views/goods-traffic.js';
 import { GOODS_RECEIPT_ITEM_FIELDS, GOODS_RECEIPT_SKU_FIELDS, GOODS_RECEIPT_SINGLE_FIELDS, GOODS_RECEIPT_MULTI_FIELDS,
   GOODS_RECEIPT_DISCOUNT_FIELDS } from '../../src/services/views/goods-receipt.js';
+import { RUN_RESULT_ITEM_FIELDS, RUN_SUMMARY_FIELDS, RUN_VIEW_FIELDS } from '../../src/services/views/run.js';
 
 // 两件商品：101 有销量，102 有库存但无销量（零销量样本非空，供 stale_sample 白名单校验）
 function staleGoodsFixtures() {
@@ -105,6 +106,12 @@ const AFTER_SALES_ENTITY_FIELDS = {
   'reason_summary[]': REASON_SUMMARY_FIELDS,
   window: AFTER_SALES_WINDOW_FIELDS,
   filters: AFTER_SALES_FILTER_FIELDS,
+};
+
+const RUN_ENTITY_FIELDS = {
+  '': RUN_VIEW_FIELDS,
+  'results[]': RUN_RESULT_ITEM_FIELDS,
+  summary: RUN_SUMMARY_FIELDS,
 };
 
 const V2_CASES = [
@@ -425,6 +432,60 @@ const V2_CASES = [
       assert.equal(data.items[0].delivery_to_apply_days, 1);
       assert.equal(data.items[0].delivery_source, '实时查询');
       assert.equal(data.headline.length <= 3, true);
+    },
+  },
+  {
+    command: 'run',
+    args: ['run', 'orders.list', 'goods.list'],
+    fixtures: createFactFixtures(),
+    entityFields: RUN_ENTITY_FIELDS,
+    checkData: (data) => {
+      assert.deepEqual(data.summary, { total: 2, attempted: 2, succeeded: 2, failed: 0 });
+      assert.deepEqual(data.results.map((item) => item.id), ['orders.list', 'goods.list']);
+      assert.equal(data.mall_id, '900001');
+    },
+  },
+  {
+    command: 'run',
+    args: ['run', '--plan', 'plan.json'],
+    entityFields: RUN_ENTITY_FIELDS,
+    execute: async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'pdd-v2-run-plan-'));
+      try {
+        writeFileSync(join(dir, 'plan.json'), JSON.stringify({
+          concurrency: 2,
+          queries: [
+            { id: 'pending_orders', command: 'orders.list', args: ['--status', 'pending_ship'] },
+            { id: 'goods_catalog', command: 'goods.list', args: ['--size', '5'] },
+          ],
+        }), 'utf8');
+        return await runCliAsync(['run', '--plan', 'plan.json'], {
+          cwd: dir,
+          fixtures: createFactFixtures(),
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    checkData: (data) => {
+      assert.deepEqual(data.summary, { total: 2, attempted: 2, succeeded: 2, failed: 0 });
+      assert.deepEqual(data.results.map((item) => item.id), ['pending_orders', 'goods_catalog']);
+    },
+  },
+  {
+    command: 'run',
+    args: ['run', '--all-accounts', 'orders.list', 'goods.list'],
+    fixtures: createFactFixtures(),
+    accounts: createAccounts(),
+    freeKeyPaths: ['accounts'],
+    entityFields: {
+      'accounts.*.data': RUN_VIEW_FIELDS,
+      'accounts.*.data.results[]': RUN_RESULT_ITEM_FIELDS,
+      'accounts.*.data.summary': RUN_SUMMARY_FIELDS,
+    },
+    checkData: (data) => {
+      assert.deepEqual(data.summary, { total_accounts: 2, attempted: 2, succeeded: 2, failed: 0 });
+      assert.deepEqual(Object.keys(data.accounts).sort(), ['shop-a', 'shop-b']);
     },
   },
 ];

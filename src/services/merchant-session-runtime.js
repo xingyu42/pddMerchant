@@ -9,6 +9,7 @@ import { assertMerchantVerified, boundMerchantMallId } from '../infra/auth-task.
 import { PddCliError, ExitCodes } from '../infra/errors.js';
 import { recover } from './auto-relogin.js';
 import { decideRelogin } from './relogin-policy.js';
+import { toRunResultItem } from './views/run.js';
 
 export const READONLY_LEASE_TIMEOUT_MS = 60_000;
 export const WRITE_LEASE_TIMEOUT_MS = 15_000;
@@ -329,6 +330,9 @@ async function resolveFixtureQueryMall(state, spec, subOpts) {
   if (!mallPort) return state.currentMallCtx;
 
   if (spec.name === 'shops.list') {
+    if (state.verifiedMallId != null && state.activeMallId !== state.verifiedMallId && !subOpts?.mall) {
+      await mallPort.switchMall(null, state.verifiedMallId, { strict: runtime.runtimeConfig?.mallIdStrictParse });
+    }
     const detected = await tryAsync(() => mallPort.detectCurrentMall(null), state.currentMallCtx);
     state.currentMallCtx = detected;
     state.activeMallId = detected?.activeId ?? state.activeMallId;
@@ -392,10 +396,10 @@ async function resolveQueryMall(state, spec, subOpts, warnings, page) {
   return resolveLiveQueryMall(state, spec, subOpts, page);
 }
 
-function buildQueryCtx(state, subOpts, { page, pageSession, mallCtx, warnings, correlationId }) {
+function buildQueryCtx(state, subOpts, { page, pageSession, mallCtx, warnings, correlationId, client }) {
   const { runtime } = state;
   return {
-    client: runtime.ports?.endpoint ?? null,
+    client: client ?? runtime.ports?.endpoint ?? null,
     page,
     mallCtx,
     mallId: mallCtx?.activeId ?? null,
@@ -444,6 +448,7 @@ export async function executeSessionQuery(state, spec, subOpts = {}, runOptions 
       mallCtx,
       warnings: queryWarnings,
       correlationId,
+      client: runOptions.client,
     });
     const result = await spec.run(ctx);
     succeeded = true;
@@ -460,6 +465,161 @@ export async function executeSessionQuery(state, spec, subOpts = {}, runOptions 
       await tryAsync(() => queryPage.close?.());
     }
   }
+}
+
+function createCountingClient(client, onCall) {
+  if (!client) return null;
+  return {
+    ...(typeof client.call === 'function' ? {
+      call: (spec, params, ctx) => {
+        onCall();
+        return client.call(spec, params, ctx);
+      },
+    } : {}),
+    ...(typeof client.execute === 'function' ? {
+      execute: (spec, params, ctx) => {
+        onCall();
+        return client.execute(spec, params, ctx);
+      },
+    } : {}),
+    ...(typeof client.send === 'function' ? {
+      send: (spec, params, ctx) => client.send(spec, params, ctx),
+    } : {}),
+  };
+}
+
+function isBudgetExhausted(runtime, signal) {
+  if (signal?.aborted) return true;
+  if (runtime?.deadlineAt != null && remainingMs({ deadlineAt: runtime.deadlineAt, clock: runtime.clock }) === 0) {
+    return true;
+  }
+  return false;
+}
+
+function resolveDesiredMallId(state, query) {
+  const needsMall = query.spec?.needsMall;
+  if (needsMall !== 'current' && needsMall !== 'switch') return null;
+  if (needsMall === 'switch' && query.mall != null) return String(query.mall).trim();
+  return state.verifiedMallId ?? null;
+}
+
+function needsExclusiveExecution(state, query) {
+  if (query.schedule?.exclusive) return true;
+  const desiredMallId = resolveDesiredMallId(state, query);
+  if (desiredMallId == null) return false;
+  if (state.activeMallId != null && desiredMallId !== String(state.activeMallId)) return true;
+  if (query.mall != null && state.verifiedMallId != null && desiredMallId !== String(state.verifiedMallId)) {
+    return true;
+  }
+  return false;
+}
+
+function hasExplicitXhrCount(result) {
+  return result != null && typeof result === 'object' && typeof result.meta?.xhr_count === 'number';
+}
+
+async function runOnePlanQuery(state, query, { isolatedPage, position }) {
+  const { runtime } = state;
+  const startedAt = nowMs(runtime);
+  const queryWarnings = [];
+  const queryIndex = query.index ?? position;
+  const correlationId = `${runtime.correlationId}:q${queryIndex}`;
+  let countedXhr = 0;
+  const countingClient = createCountingClient(runtime.ports?.endpoint, () => {
+    countedXhr += 1;
+  });
+
+  try {
+    const result = await executeSessionQuery(state, query.spec, query.opts, {
+      isolatedPage,
+      warnings: queryWarnings,
+      correlationId,
+      client: countingClient,
+    });
+    return toRunResultItem({
+      id: query.id,
+      command: query.command,
+      result,
+      warnings: queryWarnings,
+      latencyMs: Math.max(0, nowMs(runtime) - startedAt),
+      ...(hasExplicitXhrCount(result) ? {} : { xhrCount: countedXhr }),
+    });
+  } catch (error) {
+    return toRunResultItem({
+      id: query.id,
+      command: query.command,
+      error,
+      warnings: queryWarnings,
+      latencyMs: Math.max(0, nowMs(runtime) - startedAt),
+      xhrCount: countedXhr,
+    });
+  }
+}
+
+async function drainInFlight(inFlight) {
+  while (inFlight.size > 0) {
+    await Promise.all([...inFlight]);
+  }
+}
+
+function launchConcurrentQuery(state, query, position, resultsByIndex, inFlight) {
+  let task;
+  task = (async () => {
+    try {
+      resultsByIndex[position] = await runOnePlanQuery(state, query, { isolatedPage: true, position });
+    } finally {
+      inFlight.delete(task);
+    }
+  })();
+  inFlight.add(task);
+}
+
+export async function executeSessionPlan(state, plan, options = {}) {
+  if (state.closed) {
+    throw new PddCliError({
+      code: 'E_CONFIG_INVALID',
+      message: 'MerchantSession 已关闭，无法继续执行查询',
+      exitCode: ExitCodes.GENERAL,
+    });
+  }
+  const concurrency = Math.min(4, Math.max(1, Number.isInteger(plan?.concurrency) ? plan.concurrency : 2));
+  const queries = Array.isArray(plan?.queries) ? plan.queries : [];
+  const effectiveSignal = options.signal ?? state.runtime.signal;
+  const resultsByIndex = new Array(queries.length);
+  const inFlight = new Set();
+  let interrupted = false;
+
+  for (let idx = 0; idx < queries.length; idx += 1) {
+    if (isBudgetExhausted(state.runtime, effectiveSignal)) {
+      interrupted = true;
+      break;
+    }
+    const query = queries[idx];
+    if (needsExclusiveExecution(state, query)) {
+      await drainInFlight(inFlight);
+      if (isBudgetExhausted(state.runtime, effectiveSignal)) {
+        interrupted = true;
+        break;
+      }
+      resultsByIndex[idx] = await runOnePlanQuery(state, query, { isolatedPage: false, position: idx });
+      continue;
+    }
+    while (inFlight.size >= concurrency) {
+      await Promise.race(inFlight);
+    }
+    if (isBudgetExhausted(state.runtime, effectiveSignal)) {
+      interrupted = true;
+      break;
+    }
+    launchConcurrentQuery(state, query, idx, resultsByIndex, inFlight);
+  }
+
+  await drainInFlight(inFlight);
+  return {
+    items: resultsByIndex.filter((entry) => entry !== undefined),
+    mallId: state.verifiedMallId ?? state.activeMallId ?? null,
+    interrupted,
+  };
 }
 
 async function persistLiveSessionIfDirty(state) {

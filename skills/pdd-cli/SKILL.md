@@ -22,6 +22,8 @@ pdd <command> [options] --json
 
 全局选项写在子命令前：`--json` / `--timeout <ms>` / `--mall <id>` / `--account <slug>` / `--consumer-account <昵称|手机号|slug>` / `--all-accounts` / `--headed` / `--verbose` / `--no-color`。各命令参数以 `pdd <command> --help` 为准；数据、配置与文件参数的路径基准见 [operations.md](operations.md)。
 
+- **同账号并发约束**：不要对同一商家账号并行启动多个独立 `pdd` 进程（会争抢账号独占租约并重复冷启 Chromium）；需一次拉取多项商家数据时，合并为单条 `pdd run` 共享单次会话与限流器执行。
+
 ## 读取结果
 
 ```json
@@ -31,6 +33,7 @@ pdd <command> [options] --json
 - `ok:false` 时 `error` 含 `code` / `message`，可能带 `hint` / `detail`，`data` 为 `null`。`meta.warnings` 可能带待办事项（如 `account_action_required`、`daemon_not_running`）。
 - `data` 恒为对象并含 `headline`；键名 snake_case；金额 `_yuan`（元）；比率 `_pct`（0–100）；时间 `_at`（北京时间 `YYYY-MM-DD HH:mm:ss`）；未知枚举显示 `未知(<code>)`；ID/单号为字符串。
 - `--all-accounts` 返回 `{ headline, accounts: { <slug>: { ok, data | error, latency_ms } }, summary }`。
+- `pdd run` 返回 `{ headline, results: [{ id, command, ok, exit_code, data, error, warnings, latency_ms, xhr_count }], summary: { total, attempted, succeeded, failed }, mall_id }`；部分失败返回退出码 `7`（`E_PARTIAL`）并保留全部成功子项数据，全部失败返回最高严重级退出码（`E_RUN_ALL_FAILED`）。
 
 | 退出码 | 含义 | 处理 |
 |---|---|---|
@@ -50,6 +53,17 @@ pdd <command> [options] --json
 - 转述 `diagnose *`、`orders stats`、`orders after-sales`、`orders detail`、`goods list`、`goods segment`、`goods traffic`、`goods profit`、`goods receipt`、`goods reviews` 前先读 [reports.md](reports.md)，按其中口径与必附说明转述。
 
 ## 命令
+
+### 批量组合查询
+
+```bash
+pdd run orders.list goods.list --json                                  # 简写点号命令，在单次会话内并发查询
+pdd run --plan <plan.json|-> [--concurrency 2] --json                  # 从文件或 stdin 读取结构化查询计划
+```
+
+- 在单个商家会话内共享 1 次浏览器启动、1 次预检与 1 个限流器；普通只读查询在独立标签页上有界并发（`--concurrency 1..4`，默认 `2`），复合多标签报表（`diagnose.shop`、`goods.segment`）、`shops.list`、轻量写命令（`goods.update.*`）与跨店 `--mall` 切换（及切回默认店）经独占串行屏障执行。
+- `--plan <file|->` 支持 JSON 数组或 `{ concurrency?, queries: [{ id?, command, args?, mall? } | { id?, argv, mall? }] }`（1–50 条，UTF-8 ≤ 1 MiB）；进入账号解析与浏览器启动前完成全量校验，非法参数/计划返回 `E_USAGE`（退出码 `2`）。
+- 排除 `goods.publish`、全部 `local`/`maintenance` 命令、嵌套 `run` 与 `--headed`；可配合 `--all-accounts` 按账号执行只读计划（混入写命令将前置拒绝）。
 
 ### 鉴权与环境
 

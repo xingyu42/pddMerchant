@@ -8,6 +8,7 @@ import {
   WRITE_LEASE_TIMEOUT_MS,
   buildAuthoritativeMallCtx,
   closeSessionResources,
+  executeSessionPlan,
   executeSessionQuery,
   openFixtureSessionResources,
   openLiveSessionResources,
@@ -55,6 +56,7 @@ function createSessionHandle(state, requestClose) {
     get crossShopSwitched() { return state.crossShopSwitched; },
     get closed() { return state.closed; },
     run: (spec, subOpts, runOptions) => executeSessionQuery(state, spec, subOpts, runOptions),
+    runPlan: (plan, runOptions) => executeSessionPlan(state, plan, runOptions),
     close: (closeOpts = {}) => {
       if (!closePromise) closePromise = requestClose(closeOpts);
       return closePromise;

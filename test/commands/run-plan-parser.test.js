@@ -68,7 +68,14 @@ describe('unified command registry and spec exposure', () => {
 
     const discovered = await discoverRegisteredCommands();
     assert.deepEqual([...captured.keys()].sort(), [...discovered].sort());
-    assert.equal(captured.has('run'), false);
+    assert.equal(captured.has('run'), true);
+
+    const withoutRun = new Map();
+    registerCommands(new Command(), (cmd, commandName, runFn) => {
+      withoutRun.set(commandName, { cmd, runFn });
+    }, { includeRun: false });
+    assert.equal(withoutRun.has('run'), false);
+    assert.equal(withoutRun.size, captured.size - 1);
 
     for (const [name, { runFn }] of captured.entries()) {
       assert.ok(runFn?.spec, `${name} handler must expose .spec`);

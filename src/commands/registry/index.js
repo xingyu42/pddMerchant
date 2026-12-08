@@ -7,6 +7,7 @@ import { register as registerPromo } from './promo.js';
 import { register as registerDiagnose } from './diagnose.js';
 import { register as registerAccount } from './account.js';
 import { register as registerDaemon } from './daemon.js';
+import { register as registerRun } from './run.js';
 
 const DOMAIN_REGISTRARS = Object.freeze([
   registerCore,
@@ -20,12 +21,12 @@ const DOMAIN_REGISTRARS = Object.freeze([
   registerDaemon,
 ]);
 
-// 统一命令注册入口；includeRun 供后续接入 pdd run 时在子查询解析器中排除自身递归。
+// 统一命令注册入口；includeRun 在子查询解析器中设为 false 以排除自身递归。
 export function registerCommands(program, wireAction, { includeRun = true } = {}) {
-  void includeRun;
   for (const registerDomain of DOMAIN_REGISTRARS) {
     registerDomain(program, wireAction);
   }
+  if (includeRun) registerRun(program, wireAction);
   return program;
 }
 
