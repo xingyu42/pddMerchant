@@ -1,4 +1,3 @@
-// fixture 运行时（design D-2）：由 single-lifecycle 在 runtime.mode === 'fixture' 时按需动态加载。
 import { mockCurrentMall, mockListMalls } from '../../adapter/fixtures/mall.js';
 import { buildMallContext } from '../../adapter/mall-reader.js';
 import { createCommandEndpointClient } from '../../adapter/endpoint-client.js';

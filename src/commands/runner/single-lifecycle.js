@@ -1,22 +1,17 @@
-// 单命令生命周期（design D-2）：账号解析 → 超时-abort → fixture/live 分派 →
-// live 浏览器流程（auth 校验、mall 解析/切换、pageSession）。
-import { randomUUID } from 'node:crypto';
 import { PDD_HOME } from '../../adapter/auth-state.js';
 import { withMerchantAuthUpdate, commitMerchantCandidate } from '../../adapter/merchant-auth-storage.js';
 import { createPageSession } from '../../adapter/page-session.js';
-import { getLogger } from '../../infra/logger.js';
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
 import { resolveAccountContext } from '../../infra/account-resolver.js';
-import { armDeadline, budgetMs, remainingMs, throwIfAborted, timeoutError } from '../../infra/abort.js';
+import { budgetMs, remainingMs, throwIfAborted, timeoutError } from '../../infra/abort.js';
 import { composeCommandRuntime } from '../../runtime/command-runtime.js';
 import { checkMerchantSession } from '../../services/merchant-session.js';
 import { buildCommandCtx, appendActionWarnings } from './command-ctx.js';
 import { finalizeSuccess, finalizeError } from './envelope-finalizer.js';
 import {
+  createExecutionState,
   normalizeNeedsAccount,
   resolveCommandName,
-  resolveEffectiveTimeoutMs,
-  resolveNoColor,
 } from './envelope-kernel.js';
 
 export { armDeadline } from '../../infra/abort.js';
@@ -66,12 +61,10 @@ async function assertAuthValid(context, runtime, transaction, session) {
 
 async function resolveLiveMall(mallPort, needsMall, page, opts, runtimeConfig) {
   if (needsMall !== 'current' && needsMall !== 'switch') return null;
-  let mallCtx = await mallPort.detectCurrentMall(page);
   if (needsMall === 'switch' && opts.mall) {
     await mallPort.switchMall(page, opts.mall, { strict: runtimeConfig?.mallIdStrictParse });
-    mallCtx = await mallPort.detectCurrentMall(page);
   }
-  return mallCtx;
+  return mallPort.detectCurrentMall(page);
 }
 
 async function persistAuthStateAfterSuccess(spec, runtime, context, transaction, page, session) {
@@ -133,7 +126,6 @@ async function executeLiveOperation(spec, runtime) {
 
     const result = await spec.run(ctx);
 
-    // closeAll 留在成功 envelope 构造前（design D-2）：清理失败必须落错误 envelope，禁止 finally 化。
     await pageSession.closeAll();
     await persistAuthStateAfterSuccess(spec, runtime, context, transaction, page, session);
 
@@ -186,20 +178,13 @@ function normalizeSingleSpec(spec, opts) {
 }
 
 function buildOwnedRuntimeState({ normSpec, opts, composedRuntime, parentSignal }) {
-  const clock = composedRuntime.clock;
-  const startedAt = clock.now();
-  const correlationId = opts._correlationId ?? composedRuntime.correlationId ?? randomUUID();
-  const log = getLogger().withOp
-    ? getLogger().withOp({ command: normSpec.name, correlation_id: correlationId })
-    : getLogger();
-  const effectiveTimeoutMs = resolveEffectiveTimeoutMs(normSpec, opts);
-  const resolvedOpts = {
-    ...opts,
-    noColor: resolveNoColor(opts),
-    ...(effectiveTimeoutMs !== undefined ? { timeoutMs: effectiveTimeoutMs } : {}),
-  };
-  const deadline = armDeadline(resolvedOpts, parentSignal ?? composedRuntime.signal ?? resolvedOpts.signal, startedAt, clock);
-  return { startedAt, correlationId, warnings: [], log, opts: resolvedOpts, deadline };
+  return createExecutionState({
+    spec: normSpec,
+    commandName: normSpec.name,
+    opts,
+    composedRuntime,
+    parentSignal,
+  });
 }
 
 function chainDeadline(accountDeadline, parentDeadline) {
@@ -294,7 +279,6 @@ export async function executeSingle(spec, opts = {}, {
       runtime.warnings.push('unused_flag_mall');
     }
 
-    // Both branches must settle before the deadline timer is disposed.
     if (normSpec.needsBrowser === false && !normSpec.needsAuth) return await executeWithoutBrowser(normSpec, runtime);
     if (runtime.mode === 'fixture') {
       const { executeFixture } = await import('./fixture-runtime.js');

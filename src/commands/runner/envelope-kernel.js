@@ -1,4 +1,3 @@
-// 统一命令执行与信封内核：presets 校验、动态命令名、noColor、协作超时与单次发射守门。
 import { randomUUID } from 'node:crypto';
 import { getLogger } from '../../infra/logger.js';
 import { emit as defaultEmit } from '../../infra/output.js';
@@ -178,7 +177,7 @@ export function resolveNoColor(opts = {}) {
   return Boolean(opts?.noColor) || opts?.color === false;
 }
 
-export function resolveEffectiveTimeoutMs(spec, opts = {}) {
+function resolveEffectiveTimeoutMs(spec, opts = {}) {
   if (typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0) {
     return opts.timeoutMs;
   }
@@ -221,19 +220,51 @@ function emitFallbackError(envelope, { sink, opts, noColor }) {
   return envelope;
 }
 
+function createOpLogger(commandName, correlationId) {
+  const base = getLogger();
+  return base.withOp ? base.withOp({ command: commandName, correlation_id: correlationId }) : base;
+}
+
+export function createExecutionState({
+  spec,
+  commandName,
+  opts = {},
+  composedRuntime,
+  parentSignal,
+  startedAt = composedRuntime.clock.now(),
+  correlationId = opts._correlationId ?? composedRuntime.correlationId ?? randomUUID(),
+  warnings = [],
+  clampParentDeadline = false,
+}) {
+  const log = createOpLogger(commandName, correlationId);
+  let effectiveTimeoutMs = resolveEffectiveTimeoutMs(spec, opts);
+  if (clampParentDeadline && Number.isFinite(composedRuntime?.deadlineAt)) {
+    if (composedRuntime.deadlineAt <= startedAt) throw timeoutError();
+    const parentRemainingMs = composedRuntime.deadlineAt - startedAt;
+    effectiveTimeoutMs = effectiveTimeoutMs !== undefined
+      ? Math.min(effectiveTimeoutMs, parentRemainingMs)
+      : parentRemainingMs;
+  }
+  const resolvedOpts = {
+    ...opts,
+    noColor: resolveNoColor(opts),
+    ...(effectiveTimeoutMs !== undefined ? { timeoutMs: effectiveTimeoutMs } : {}),
+  };
+  const deadline = armDeadline(
+    resolvedOpts,
+    parentSignal ?? composedRuntime.signal ?? resolvedOpts.signal,
+    startedAt,
+    composedRuntime.clock,
+  );
+  return { startedAt, correlationId, warnings, log, opts: resolvedOpts, deadline };
+}
+
 function buildKernelRuntime({
   composedRuntime,
   providedOutputSink,
   configOptions,
   runtimeConfig,
-  opts,
-  noColor,
-  effectiveTimeoutMs,
-  startedAt,
-  correlationId,
-  warnings,
-  log,
-  deadline,
+  state,
 }) {
   const mergedConfigOptions = configOptions !== undefined
     ? { ...(composedRuntime.configOptions ?? {}), ...configOptions }
@@ -243,16 +274,24 @@ function buildKernelRuntime({
     ...(providedOutputSink ? { outputSink: providedOutputSink } : {}),
     ...(mergedConfigOptions !== undefined ? { configOptions: mergedConfigOptions } : {}),
     runtimeConfig: runtimeConfig ?? composedRuntime.runtimeConfig,
-    opts: { ...opts, noColor, ...(effectiveTimeoutMs !== undefined ? { timeoutMs: effectiveTimeoutMs } : {}) },
+    ...state,
     emitResult: true,
-    startedAt,
-    correlationId,
-    warnings,
-    log,
-    signal: deadline.signal,
-    get deadlineAt() { return deadline.deadlineAt; },
-    deadline,
+    signal: state.deadline.signal,
+    get deadlineAt() { return state.deadline.deadlineAt; },
   };
+}
+
+async function resolveKernelRuntime(spec, { providedRuntime, configOptions, runtimeConfig, providedOutputSink }) {
+  if (providedRuntime) return providedRuntime;
+  return composeCommandRuntime({
+    env: process.env,
+    runtimeConfigPolicy: spec.runtimeConfigPolicy,
+    ...(configOptions !== undefined ? { configOptions } : {}),
+    overrides: {
+      ...(runtimeConfig !== undefined ? { runtimeConfig } : {}),
+      ...(providedOutputSink ? { outputSink: providedOutputSink } : {}),
+    },
+  });
 }
 
 export async function runWithEnvelopeKernel(spec, opts = {}, extra = {}, executeBranch) {
@@ -273,53 +312,38 @@ export async function runWithEnvelopeKernel(spec, opts = {}, extra = {}, execute
   let deadline;
 
   try {
-    if (!composedRuntime) {
-      composedRuntime = await composeCommandRuntime({
-        env: process.env,
-        runtimeConfigPolicy: spec.runtimeConfigPolicy,
-        ...(configOptions !== undefined ? { configOptions } : {}),
-        overrides: {
-          ...(runtimeConfig !== undefined ? { runtimeConfig } : {}),
-          ...(providedOutputSink ? { outputSink: providedOutputSink } : {}),
-        },
-      });
-      correlationId = opts._correlationId ?? composedRuntime.correlationId ?? correlationId;
-    }
+    composedRuntime = await resolveKernelRuntime(spec, {
+      providedRuntime,
+      configOptions,
+      runtimeConfig,
+      providedOutputSink,
+    });
+    correlationId = opts._correlationId ?? composedRuntime.correlationId ?? correlationId;
     startedAt = composedRuntime.clock.now();
-    const log = getLogger().withOp
-      ? getLogger().withOp({ command: commandName, correlation_id: correlationId })
-      : getLogger();
-
     assertAllAccountsAllowed(spec, opts, commandName);
 
-    let effectiveTimeoutMs = resolveEffectiveTimeoutMs(spec, opts);
-    if (Number.isFinite(composedRuntime?.deadlineAt)) {
-      if (composedRuntime.deadlineAt <= startedAt) throw timeoutError();
-      const parentRemainingMs = composedRuntime.deadlineAt - startedAt;
-      effectiveTimeoutMs = effectiveTimeoutMs !== undefined
-        ? Math.min(effectiveTimeoutMs, parentRemainingMs)
-        : parentRemainingMs;
-    }
-    const deadlineOpts = effectiveTimeoutMs !== undefined ? { ...opts, timeoutMs: effectiveTimeoutMs } : opts;
-    deadline = armDeadline(deadlineOpts, parentSignal ?? composedRuntime.signal ?? opts.signal, startedAt, composedRuntime.clock);
-
+    const state = createExecutionState({
+      spec,
+      commandName,
+      opts,
+      composedRuntime,
+      parentSignal,
+      startedAt,
+      correlationId,
+      warnings,
+      clampParentDeadline: true,
+    });
+    deadline = state.deadline;
     const resolvedRuntime = buildKernelRuntime({
       composedRuntime,
       providedOutputSink,
       configOptions,
       runtimeConfig,
-      opts,
-      noColor,
-      effectiveTimeoutMs,
-      startedAt,
-      correlationId,
-      warnings,
-      log,
-      deadline,
+      state,
     });
 
     return await executeBranch({
-      spec: { ...spec, name: commandName },
+      spec: { ...spec, name: commandName, command: commandName },
       opts: resolvedRuntime.opts,
       runtime: resolvedRuntime,
     });

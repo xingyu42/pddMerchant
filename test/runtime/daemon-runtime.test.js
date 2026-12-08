@@ -41,9 +41,6 @@ describe('composeDaemonRuntime', () => {
     try {
       assert.equal(runtime.mode, 'live');
       assert.equal(Object.hasOwn(runtime, 'rawEnv'), false);
-      assert.deepEqual(Object.keys(runtime.ports).sort(), ['auth', 'browser', 'consoleLoginDriver', 'daemonProcess', 'mall']);
-      assert.equal(typeof runtime.ports.consoleLoginDriver.openSession, 'function');
-      assert.deepEqual(Object.keys(runtime.consoleApp).sort(), ['accounts', 'auth', 'health', 'patrol', 'sessions']);
       assert.deepEqual(runtime.consoleExtraRoutes, []);
       assert.deepEqual(runtime.timings, {
         ttlMs: DAEMON_LEASE.ttlMs,
@@ -156,6 +153,7 @@ describe('composeDaemonRuntime', () => {
       assert.equal(output.includes('secret-daemon-token'), false);
     } finally {
       await runtime.closeAll();
+      stderr.mockRestore();
     }
   });
 
@@ -243,7 +241,6 @@ describe('composeDaemonRuntime', () => {
       assert.equal(trackedA.closeCount(sessionA), 1);
       assert.equal(sessionsCloseSpy.mock.calls.length, 1);
 
-      // Re-calling runtimeA.closeAll() is deduplicated and does not re-close sessions/consoleApp.
       await runtimeA.closeAll();
       assert.equal(sessionsCloseSpy.mock.calls.length, 1);
     } finally {

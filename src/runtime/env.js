@@ -52,10 +52,6 @@ function collectPrefixedEnv(sourceEnv) {
   return { testEntries, sourceProxyEntries };
 }
 
-/**
- * Resolve runtime mode and parse/freeze all whitelisted runtime, adapter and test env vars
- * strictly at the composition root boundary.
- */
 export function parseRuntimeEnv(env = process.env, { mode } = {}) {
   const sourceEnv = env && typeof env === 'object' ? env : {};
   const resolvedMode = resolveRuntimeMode(sourceEnv, mode);

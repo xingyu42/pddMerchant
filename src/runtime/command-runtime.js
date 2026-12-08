@@ -7,8 +7,8 @@ import { SCRAPE_COOLDOWN_PATH } from '../infra/paths.js';
 import { createScrapeCooldown } from '../infra/scrape-cooldown.js';
 import { registerCloseAllHook } from '../infra/runtime-cleanup.js';
 import { createCommandEndpointClient, createEndpointRuntimeState } from '../adapter/endpoint-client.js';
-import { daemonIsRunning as defaultDaemonIsRunning } from '../services/daemon.js';
 import { parseRuntimeEnv } from './env.js';
+import { loadRuntimeBundle } from './load-bundle.js';
 
 const DEFAULT_MAINTENANCE_ENDPOINT_CONFIG = Object.freeze({
   rateLimitQps: 1,
@@ -58,7 +58,7 @@ function createScopedBrowserPort(parentBrowser) {
   });
 }
 
-async function resolveCommandRuntimeConfig({ runtimeConfigPolicy, configOptions, overrides }) {
+function assertRuntimeConfigPolicy(runtimeConfigPolicy) {
   if (runtimeConfigPolicy !== 'required' && runtimeConfigPolicy !== 'maintenance') {
     throw new PddCliError({
       code: 'E_CONFIG_INVALID',
@@ -66,22 +66,16 @@ async function resolveCommandRuntimeConfig({ runtimeConfigPolicy, configOptions,
       exitCode: ExitCodes.GENERAL,
     });
   }
+}
 
+async function resolveCommandRuntimeConfig({ runtimeConfigPolicy, configOptions, overrides }) {
+  assertRuntimeConfigPolicy(runtimeConfigPolicy);
   if (runtimeConfigPolicy === 'maintenance') {
     return overrides.runtimeConfig ?? null;
   }
 
   const loaded = await loadRuntimeConfig(configOptions);
   return overrides.runtimeConfig ? { ...loaded, ...overrides.runtimeConfig } : loaded;
-}
-
-async function loadCommandBundle({ parsedEnv, seal, clock, env, overrides }) {
-  if (parsedEnv.mode === 'fixture') {
-    const { createFixtureBundle } = await import('./bundles/fixture-bundle.js');
-    return createFixtureBundle({ seal, clock, parsedEnv, env, overrides });
-  }
-  const { createLiveBundle } = await import('./bundles/live-bundle.js');
-  return createLiveBundle({ seal, clock, env, overrides });
 }
 
 function createCommandEndpointPort({ runtimeConfig, transport, clock, overrides }) {
@@ -99,12 +93,33 @@ function createCommandEndpointPort({ runtimeConfig, transport, clock, overrides 
   return { endpointState, endpointPort };
 }
 
+function createLazyScrapeCooldown(options) {
+  if (!Number.isInteger(options.threshold) || options.threshold <= 0) {
+    throw new TypeError('threshold must be a positive integer');
+  }
+  if (!Number.isFinite(options.cooldownMs) || options.cooldownMs <= 0) {
+    throw new TypeError('cooldownMs must be a positive number');
+  }
+  let instance = null;
+  const getInstance = () => {
+    if (!instance) instance = createScrapeCooldown(options);
+    return instance;
+  };
+  return Object.freeze({
+    check: () => getInstance().check(),
+    recordSoftBlock: (signal) => getInstance().recordSoftBlock(signal),
+    recordSuccess: () => getInstance().recordSuccess(),
+    status: () => getInstance().status(),
+    _reset: () => getInstance()._reset(),
+  });
+}
+
 function createCommandScrapeCooldown({ parsedEnv, runtimeConfig, clock, overrides }) {
   if (overrides.scrapeCooldown) return overrides.scrapeCooldown;
   const statePath = overrides.scrapeCooldownStatePath !== undefined
     ? overrides.scrapeCooldownStatePath
     : (parsedEnv.mode === 'fixture' ? null : SCRAPE_COOLDOWN_PATH);
-  return createScrapeCooldown({
+  return createLazyScrapeCooldown({
     now: clock.now,
     statePath,
     threshold: runtimeConfig?.scrapeSoftBlockThreshold ?? DEFAULT_MAINTENANCE_SCRAPE_COOLDOWN_CONFIG.scrapeSoftBlockThreshold,
@@ -151,10 +166,8 @@ function createRuntimeView(shared, viewState) {
     seal: shared.seal,
     endpointState: shared.endpointState,
     scrapeCooldown: shared.scrapeCooldown,
-    daemonIsRunning: shared.daemonIsRunning,
     passwordLogin: shared.bundle.passwordLogin,
     interactiveLogin: shared.bundle.interactiveLogin,
-    loadFixture: shared.bundle.loadFixture,
     fixture: shared.bundle.fixture,
     signal,
     deadlineAt,
@@ -194,13 +207,16 @@ export async function composeCommandRuntime({
   const clock = resolveClock(customClock);
   const seal = overrides.seal ?? createCandidateSeal();
   const outputSink = overrides.outputSink ?? createOutputSink({ streams, debugRaw: parsedEnv.debugRaw });
+  assertRuntimeConfigPolicy(runtimeConfigPolicy);
   const resolvedConfigOptions = { env, ...configOptions };
-  const runtimeConfig = await resolveCommandRuntimeConfig({
-    runtimeConfigPolicy,
-    configOptions: resolvedConfigOptions,
-    overrides,
-  });
-  const bundle = await loadCommandBundle({ parsedEnv, seal, clock, env, overrides });
+  const [runtimeConfig, bundle] = await Promise.all([
+    resolveCommandRuntimeConfig({
+      runtimeConfigPolicy,
+      configOptions: resolvedConfigOptions,
+      overrides,
+    }),
+    loadRuntimeBundle({ parsedEnv, seal, clock, env, overrides }),
+  ]);
   const { endpointState, endpointPort } = createCommandEndpointPort({
     runtimeConfig,
     transport: bundle.endpointTransport,
@@ -226,9 +242,6 @@ export async function composeCommandRuntime({
     endpoint: endpointPort,
     goodsPublish,
   });
-  const daemonIsRunning = typeof overrides.daemonIsRunning === 'function'
-    ? overrides.daemonIsRunning
-    : defaultDaemonIsRunning;
   const childClosers = new Set();
   const closeAll = registerRootCloser({ childClosers, rootBrowser, bundleBrowser: bundle.browser });
 
@@ -241,7 +254,6 @@ export async function composeCommandRuntime({
     seal,
     endpointState,
     scrapeCooldown,
-    daemonIsRunning,
     bundle,
     basePorts,
     childClosers,

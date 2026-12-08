@@ -5,15 +5,7 @@ import { routesForMode } from '../daemon/routes.js';
 import { createDaemonLogger, createDaemonLifecycleOps } from '../services/daemon-runtime.js';
 import { createConsoleApp } from '../services/console-login.js';
 import { parseRuntimeEnv } from './env.js';
-
-async function loadDaemonBundle({ parsedEnv, seal, clock, env, overrides }) {
-  if (parsedEnv.mode === 'fixture') {
-    const { createFixtureBundle } = await import('./bundles/fixture-bundle.js');
-    return createFixtureBundle({ seal, clock, parsedEnv, env, overrides, includeConsole: true });
-  }
-  const { createLiveBundle } = await import('./bundles/live-bundle.js');
-  return createLiveBundle({ seal, clock, env, overrides, includeConsole: true });
-}
+import { loadRuntimeBundle } from './load-bundle.js';
 
 export async function composeDaemonRuntime({
   mode,
@@ -27,7 +19,7 @@ export async function composeDaemonRuntime({
   const clock = resolveClock(customClock);
   const seal = overrides.seal ?? createCandidateSeal();
   const resolvedRuntimeConfig = runtimeConfig ?? overrides.runtimeConfig ?? null;
-  const bundle = await loadDaemonBundle({ parsedEnv, seal, clock, env, overrides });
+  const bundle = await loadRuntimeBundle({ parsedEnv, seal, clock, env, overrides, includeConsole: true });
 
   const ports = Object.freeze({
     browser: bundle.browser,
@@ -73,7 +65,6 @@ export async function composeDaemonRuntime({
     routes: routesForMode(parsedEnv.mode, consoleExtraRoutes),
     passwordLogin: bundle.passwordLogin,
     fixture: bundle.fixture,
-    loadFixture: bundle.loadFixture,
     ...lifecycle,
     closeAll,
   });

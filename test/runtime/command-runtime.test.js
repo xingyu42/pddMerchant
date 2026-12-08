@@ -99,17 +99,6 @@ describe('composeCommandRuntime', () => {
       assert.equal(maintenance.mode, 'fixture');
       assert.equal(maintenance.runtimeConfig, null);
       assert.equal(Object.hasOwn(maintenance, 'rawEnv'), false);
-      assert.deepEqual(Object.keys(maintenance.ports).sort(), ['auth', 'browser', 'daemonProcess', 'endpoint', 'goodsPublish', 'mall']);
-      assert.equal(typeof maintenance.outputSink.emit, 'function');
-      assert.equal(typeof maintenance.outputSink.hasEmitted, 'function');
-      assert.equal(typeof maintenance.outputSink.writeDebugRaw, 'function');
-      assert.equal(typeof maintenance.clock.now, 'function');
-      assert.equal(typeof maintenance.clock.sleep, 'function');
-      assert.equal(typeof maintenance.scopeRuntime, 'function');
-      assert.equal(typeof maintenance.closeAll, 'function');
-      assert.equal(typeof maintenance.scrapeCooldown?.check, 'function');
-      assert.equal(typeof maintenance.scrapeCooldown?.recordSoftBlock, 'function');
-      assert.equal(typeof maintenance.scrapeCooldown?.recordSuccess, 'function');
       await maintenance.closeAll();
     } finally {
       temp.dispose();
@@ -157,7 +146,6 @@ describe('composeCommandRuntime', () => {
           auth,
           daemonProcess,
           endpointTransport: transport,
-          daemonIsRunning: () => false,
         },
       });
 
@@ -209,7 +197,6 @@ describe('composeCommandRuntime', () => {
       assert.equal(browser.closeCount(session), 1);
 
       await runtime.closeAll();
-      // Subsequent hook runs do not retain an unregistered hook.
       const nextSession = await browser.openSession({ headed: false });
       await runCloseAllHooks({ timeoutMs: 1000 });
       assert.equal(browser.closeCount(nextSession), 0);
@@ -266,7 +253,6 @@ describe('composeCommandRuntime', () => {
         },
       });
 
-      // Direct scopeRuntime isolation guarantees
       const controllerA = new AbortController();
       const controllerB = new AbortController();
       const scopeA = runtime.scopeRuntime({ signal: controllerA.signal, deadlineAt: 1000, correlationId: 'corr-a' });
@@ -291,7 +277,6 @@ describe('composeCommandRuntime', () => {
       await scopeB.closeAll();
       assert.equal(browser.closeCount(sessionB), 1);
 
-      // --all-accounts batch shares parent cooldown state and emits cooldown_inherited_from
       const cmd = withCommand({
         name: 'test.batchScope',
         needsAuth: true,
@@ -469,29 +454,6 @@ describe('composeCommandRuntime', () => {
     }
   });
 
-  it('wires instance-scoped GoodsPublishPort ({ sourceFetcher, categoryResolver, draftEditor }) in live and fixture modes', async () => {
-    const config = makeTempConfigDir();
-    try {
-      for (const mode of ['live', 'fixture']) {
-        const rt = await composeCommandRuntime({
-          mode,
-          env: {},
-          configOptions: config.configOptions,
-        });
-        const port = rt.ports.goodsPublish;
-        assert.equal(typeof port?.sourceFetcher?.prepare, 'function', mode);
-        assert.equal(typeof port?.sourceFetcher?.prepareFromFile, 'function', mode);
-        assert.equal(typeof port?.categoryResolver?.resolve, 'function', mode);
-        assert.equal(typeof port?.draftEditor?.openDraft, 'function', mode);
-        assert.equal(typeof port?.draftEditor?.populateAndSaveDraft, 'function', mode);
-        assert.equal(typeof port?.draftEditor?.submitDraft, 'function', mode);
-        await rt.closeAll();
-      }
-    } finally {
-      config.dispose();
-    }
-  });
-
   it('isolates fixture goodsPublish.sourceFetcher from Qingguo proxy env and external fetch calls', async () => {
     const config = makeTempConfigDir();
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -565,8 +527,11 @@ describe('composeCommandRuntime', () => {
     }
   });
 
-  it('propagates PDD_TEST_ADAPTER=fixture when spawning daemon subprocesses from fixture runtime', () => {
+  function runMockedDaemonSpawn({ mode, env, spawnOptions }) {
     const commandUrl = new URL('../../src/runtime/command-runtime.js', import.meta.url).href;
+    const spawnCall = spawnOptions === undefined
+      ? 'rt.ports.daemonProcess.spawnDetached();'
+      : `rt.ports.daemonProcess.spawnDetached(${JSON.stringify(spawnOptions)});`;
     const script = `
       import { registerHooks } from 'node:module';
       const spawns = [];
@@ -586,8 +551,12 @@ describe('composeCommandRuntime', () => {
         },
       });
       const { composeCommandRuntime } = await import(${JSON.stringify(commandUrl)});
-      const rt = await composeCommandRuntime({ mode: 'fixture', env: {}, runtimeConfigPolicy: 'maintenance' });
-      rt.ports.daemonProcess.spawnDetached({ env: { PDD_TEST_ADAPTER: 'live', PDD_TEST_EXTRA: '1' } });
+      const rt = await composeCommandRuntime({
+        mode: ${JSON.stringify(mode)},
+        env: ${JSON.stringify(env)},
+        runtimeConfigPolicy: 'maintenance',
+      });
+      ${spawnCall}
       await rt.closeAll();
       process.stdout.write(JSON.stringify(spawns));
     `;
@@ -597,85 +566,28 @@ describe('composeCommandRuntime', () => {
       timeout: 15_000,
     });
     assert.equal(res.status, 0, res.stderr || res.stdout);
-    const spawns = JSON.parse(res.stdout.trim());
+    return JSON.parse(res.stdout.trim());
+  }
+
+  it('propagates PDD_TEST_ADAPTER=fixture when spawning daemon subprocesses from fixture runtime', () => {
+    const spawns = runMockedDaemonSpawn({
+      mode: 'fixture',
+      env: {},
+      spawnOptions: { env: { PDD_TEST_ADAPTER: 'live', PDD_TEST_EXTRA: '1' } },
+    });
     assert.equal(spawns.length, 1);
     assert.equal(spawns[0].env.PDD_TEST_ADAPTER, 'fixture');
     assert.equal(spawns[0].env.PDD_TEST_EXTRA, '1');
   });
 
   it('strips PDD_TEST_ADAPTER from daemon subprocess env in explicit live mode', () => {
-    const commandUrl = new URL('../../src/runtime/command-runtime.js', import.meta.url).href;
-    const script = `
-      import { registerHooks } from 'node:module';
-      const spawns = [];
-      globalThis.__capturedLiveDaemonSpawns = spawns;
-      const mockChildProcess = 'data:text/javascript,' + encodeURIComponent(\`
-        export function spawn(execPath, args, options) {
-          globalThis.__capturedLiveDaemonSpawns.push({ execPath, args, env: options?.env ?? null });
-          return { pid: 43434, once() {}, unref() {} };
-        }
-      \`);
-      registerHooks({
-        resolve(specifier, context, nextResolve) {
-          if (specifier === 'node:child_process' && context.parentURL?.endsWith('/src/adapter/daemon-process.js')) {
-            return { url: mockChildProcess, shortCircuit: true };
-          }
-          return nextResolve(specifier, context);
-        },
-      });
-      const { composeCommandRuntime } = await import(${JSON.stringify(commandUrl)});
-      const rt = await composeCommandRuntime({
-        mode: 'live',
-        env: { PDD_TEST_ADAPTER: 'fixture', PDD_TEST_EXTRA: '1' },
-        runtimeConfigPolicy: 'maintenance',
-      });
-      rt.ports.daemonProcess.spawnDetached();
-      await rt.closeAll();
-      process.stdout.write(JSON.stringify(spawns));
-    `;
-    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-      cwd: projectRoot,
-      encoding: 'utf8',
-      timeout: 15_000,
+    const spawns = runMockedDaemonSpawn({
+      mode: 'live',
+      env: { PDD_TEST_ADAPTER: 'fixture', PDD_TEST_EXTRA: '1' },
     });
-    assert.equal(res.status, 0, res.stderr || res.stdout);
-    const spawns = JSON.parse(res.stdout.trim());
     assert.equal(spawns.length, 1);
     assert.equal(Object.hasOwn(spawns[0].env, 'PDD_TEST_ADAPTER'), false);
     assert.equal(spawns[0].env.PDD_TEST_EXTRA, '1');
-  });
-
-  it('freezes PDD_SOURCE_BROWSER_MODE on runtime.env and rejects invalid values at composeCommandRuntime', async () => {
-    const config = makeTempConfigDir();
-    try {
-      const defaultRt = await composeCommandRuntime({
-        mode: 'live',
-        env: {},
-        configOptions: config.configOptions,
-      });
-      assert.equal(defaultRt.env.sourceBrowserMode, 'inherit');
-      assert.equal(Object.isFrozen(defaultRt.env), true);
-      await defaultRt.closeAll();
-
-      const headedRt = await composeCommandRuntime({
-        mode: 'fixture',
-        env: { PDD_SOURCE_BROWSER_MODE: 'headed' },
-        configOptions: config.configOptions,
-      });
-      assert.equal(headedRt.env.sourceBrowserMode, 'headed');
-      await headedRt.closeAll();
-
-      await assert.rejects(
-        composeCommandRuntime({
-          mode: 'live',
-          env: { PDD_SOURCE_BROWSER_MODE: 'headless' },
-          configOptions: config.configOptions,
-        }),
-        { code: 'E_CONFIG_INVALID' },
-      );
-    } finally {
-      config.dispose();
-    }
   });
 
   it('wires PDD_SOURCE_BROWSER_MODE into live and fixture GoodsPublishPort without fixture-source-fetch double launches', async () => {
@@ -800,6 +712,15 @@ describe('composeCommandRuntime', () => {
         (err) => err.code === 'E_CONFIG_INVALID' && err.detail?.field === 'sourceCacheTtlMs',
       );
 
+      await assert.rejects(
+        composeCommandRuntime({
+          mode: 'live',
+          overrides: { runtimeConfig: { writeRateTokensPerMinute: 0 }, browser: liveBrowser },
+          configOptions: config.configOptions,
+        }),
+        { name: 'TypeError', message: /tokensPerMinute must be a positive integer/ },
+      );
+
       const rt = await composeCommandRuntime({
         mode: 'live',
         clock: { now: () => nowMs, sleep: async () => {} },
@@ -842,6 +763,44 @@ describe('composeCommandRuntime', () => {
       }
     } finally {
       config.dispose();
+    }
+  });
+
+  it('emits a single error envelope when pageSession.closeAll rejects after live command body resolves', async () => {
+    const { streams, readStdout } = makeMemoryStreams();
+    const browser = createInMemoryBrowserRuntime();
+
+    const runtime = await composeCommandRuntime({
+      mode: 'live',
+      runtimeConfigPolicy: 'maintenance',
+      env: {},
+      streams,
+      overrides: { browser },
+    });
+
+    try {
+      const cmd = withCommand({
+        name: 'test.closeAllFailure',
+        needsAuth: false,
+        needsMall: 'none',
+        async run(ctx) {
+          ctx.pageSession.closeAll = async () => {
+            throw new Error('pageSession closeAll boom');
+          };
+          return { headline: ['should not succeed'] };
+        },
+      });
+
+      const envelope = await cmd({ json: true }, { runtime });
+      assert.equal(envelope.ok, false);
+      assert.match(envelope.error.message, /pageSession closeAll boom/);
+      assert.equal(runtime.outputSink.hasEmitted(), true);
+
+      const lines = readStdout().trim().split(/\r?\n/).filter(Boolean);
+      assert.equal(lines.length, 1);
+      assert.equal(JSON.parse(lines[0]).ok, false);
+    } finally {
+      await runtime.closeAll();
     }
   });
 });

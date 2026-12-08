@@ -1,51 +1,18 @@
 import { FixtureStore } from '../../adapter/fixtures/core.js';
 import { createFixtureBrowserRuntime } from '../../adapter/fixtures/browser.js';
-import { createFixtureMallPort, mockCurrentMall, mockListMalls } from '../../adapter/fixtures/mall.js';
+import { createFixtureMallPort } from '../../adapter/fixtures/mall.js';
 import {
   createFixtureAuthPort,
   createFixtureInteractiveLogin,
   verifyFixtureMerchantContext,
-  mockIsAuthValid,
-  mockIsAuthIndeterminate,
-  mockIsConsumerAuthValid,
   mockPasswordLogin,
-  hasFixtureRelogin,
-  createFixtureReloginContext,
 } from '../../adapter/fixtures/auth.js';
 import { createFixtureDaemonProcessPort } from '../../adapter/fixtures/daemon.js';
 import { createFixtureEndpointTransport, mockRunEndpoint } from '../../adapter/fixtures/endpoint.js';
-import {
-  createFixtureCategoryResolver,
-  createFixtureDraftSession,
-  createFixtureObserveSourcePage,
-  createFixtureOpenCategoryDraft,
-  createNullSourceGoodsCache,
-} from '../../adapter/fixtures/goods-publish.js';
-import { createLiveMerchantDraftEditor } from '../../adapter/goods-publish/merchant-draft-editor.js';
-import { FIXTURE_QR_IMAGE, openFixtureTakeover, createFixtureConsoleLoginDriver } from '../../adapter/console-login-fixture.js';
-import { invalidTakeoverInput } from '../../adapter/takeover.js';
-import { consoleRequestError } from '../../services/console-runtime.js';
-import { throwIfAborted } from '../../infra/abort.js';
-import {
-  createSourceProductFetcher,
-  resolveSourceSessionMode,
-} from '../../services/goods-publish/source-product-fetcher.js';
-import {
-  convergeDynamicProperties,
-  fullCountDiscountPayloadValue,
-} from '../../services/goods-publish/draft-planner.js';
-import { prepareEditPayload, verifyDraftDetail } from '../../services/goods-publish/draft-guard.js';
+import { createLazyAsyncPort } from './lazy-port.js';
 
-function createFixtureHelpers({ fixtureStore, loadFixture, parsedEnv, mall, clock, seal }) {
+function createFixtureHelpers({ parsedEnv, mall, clock, seal }) {
   return Object.freeze({
-    fixtureStore,
-    loadFixture,
-    mockCurrentMall: () => mockCurrentMall(fixtureStore),
-    mockListMalls: () => mockListMalls(fixtureStore),
-    mockIsAuthValid: () => mockIsAuthValid(parsedEnv),
-    mockIsAuthIndeterminate: () => mockIsAuthIndeterminate(parsedEnv),
-    mockIsConsumerAuthValid: () => mockIsConsumerAuthValid(parsedEnv),
-    mockPasswordLogin: (task) => mockPasswordLogin(task, parsedEnv),
     verifyFixtureMerchantContext: (sessionOrContext, options = {}) => verifyFixtureMerchantContext(sessionOrContext, {
       getCurrentMall: () => mall.detectCurrentMall(),
       isInvalid: () => Boolean(parsedEnv?.authInvalid),
@@ -54,10 +21,6 @@ function createFixtureHelpers({ fixtureStore, loadFixture, parsedEnv, mall, cloc
       ...options,
       seal: options.seal === undefined ? seal : options.seal,
     }),
-    hasFixtureRelogin,
-    createFixtureReloginContext,
-    FIXTURE_QR_IMAGE,
-    openFixtureTakeover,
   });
 }
 
@@ -77,7 +40,7 @@ function createFixturePasswordLogin(parsedEnv) {
   };
 }
 
-function createFixtureCompleteRoute(consoleLoginDriver) {
+function createFixtureCompleteRoute({ consoleLoginDriver, consoleRequestError, invalidTakeoverInput }) {
   return Object.freeze({
     method: 'POST',
     template: '/api/sessions/:id/fixture-complete',
@@ -100,7 +63,58 @@ function createFixtureCompleteRoute(consoleLoginDriver) {
   });
 }
 
-export function createFixtureBundle({ seal, clock, parsedEnv, env, overrides = {}, includeConsole = false } = {}) {
+async function createFixtureConsoleSurface({ auth, seal, clock, parsedEnv, overrides }) {
+  const [
+    { createFixtureConsoleLoginDriver },
+    { invalidTakeoverInput },
+    { consoleRequestError },
+  ] = await Promise.all([
+    import('../../adapter/console-login-fixture.js'),
+    import('../../adapter/takeover.js'),
+    import('../../services/console-runtime.js'),
+  ]);
+  const consoleLoginDriver = overrides.consoleLoginDriver ?? createFixtureConsoleLoginDriver({
+    authPort: auth,
+    seal,
+    clock,
+    parsedEnv,
+  });
+  const consoleExtraRoutes = overrides.consoleExtraRoutes ?? Object.freeze([
+    createFixtureCompleteRoute({ consoleLoginDriver, consoleRequestError, invalidTakeoverInput }),
+  ]);
+  return { consoleLoginDriver, consoleExtraRoutes };
+}
+
+function wrapFixtureSourceFetcher(baseFetcher, { browserPort, sourceBrowserMode, resolveSourceSessionMode, throwIfAborted }) {
+  return Object.freeze({
+    async prepare(goodsUrl, prepareOpts) {
+      const acquisition = await baseFetcher.prepare(goodsUrl, prepareOpts);
+      return Object.freeze({
+        goodsId: acquisition.goodsId,
+        cacheHit: acquisition.cacheHit,
+        get cached() {
+          return acquisition.cached;
+        },
+        warnings: acquisition.warnings,
+        clearCache: acquisition.clearCache,
+        async fetch(fetchOpts = {}) {
+          const effectiveMode = resolveSourceSessionMode(fetchOpts.sourceSessionMode, sourceBrowserMode);
+          if (acquisition.cacheHit || fetchOpts.browserSession || effectiveMode !== 'inherit') {
+            return acquisition.fetch(fetchOpts);
+          }
+          throwIfAborted(fetchOpts.signal);
+          return browserPort.withSession(
+            { ownerTag: 'fixture-source-fetch' },
+            (session) => acquisition.fetch({ ...fetchOpts, browserSession: session }),
+          );
+        },
+      });
+    },
+    prepareFromFile: (filePath, prepareOpts) => baseFetcher.prepareFromFile(filePath, prepareOpts),
+  });
+}
+
+export async function createFixtureBundle({ seal, clock, parsedEnv, env, overrides = {}, includeConsole = false } = {}) {
   const fixtureStore = overrides.fixtureStore ?? new FixtureStore({
     fixtureDir: parsedEnv?.fixtureDir,
     env: parsedEnv?.testEnv,
@@ -125,84 +139,74 @@ export function createFixtureBundle({ seal, clock, parsedEnv, env, overrides = {
     auth,
     seal,
   });
-  const consoleLoginDriver = includeConsole
-    ? (overrides.consoleLoginDriver ?? createFixtureConsoleLoginDriver({
-        authPort: auth,
-        seal,
-        clock,
-        parsedEnv,
-      }))
-    : null;
-  const consoleExtraRoutes = includeConsole
-    ? (overrides.consoleExtraRoutes ?? Object.freeze([createFixtureCompleteRoute(consoleLoginDriver)]))
-    : Object.freeze([]);
-  const loadFixture = (relPath) => fixtureStore.load(relPath);
-
-  function createFixtureSourceFetcher({ parsedEnv: envConfig, browserPort, scrapeCooldown }) {
-    const sourceBrowserMode = envConfig?.sourceBrowserMode ?? parsedEnv?.sourceBrowserMode ?? 'inherit';
-    const baseFetcher = createSourceProductFetcher({
-      sourceCache: createNullSourceGoodsCache(),
-      scrapeCooldown,
-      sourceProxyEnv: {},
-      scrapeSimulate: false,
-      sourceBrowserMode,
-      browserPort,
-      observePage: createFixtureObserveSourcePage({ fixtureStore }),
-      resolveConsumerAccount: async () => ({ accountId: 'fixture-consumer' }),
-      loadConsumerAuthState: () => ({ state: { cookies: [], origins: [] } }),
-      deleteConsumerAuthState: async () => ({ removed: false, existed: false }),
-      sleep: clock.sleep,
-      now: clock.now,
-    });
-    return Object.freeze({
-      async prepare(goodsUrl, prepareOpts) {
-        const acquisition = await baseFetcher.prepare(goodsUrl, prepareOpts);
-        return Object.freeze({
-          goodsId: acquisition.goodsId,
-          cacheHit: acquisition.cacheHit,
-          get cached() {
-            return acquisition.cached;
-          },
-          warnings: acquisition.warnings,
-          clearCache: acquisition.clearCache,
-          async fetch(fetchOpts = {}) {
-            const effectiveMode = resolveSourceSessionMode(fetchOpts.sourceSessionMode, sourceBrowserMode);
-            if (acquisition.cacheHit || fetchOpts.browserSession || effectiveMode !== 'inherit') {
-              return acquisition.fetch(fetchOpts);
-            }
-            throwIfAborted(fetchOpts.signal);
-            return browserPort.withSession(
-              { ownerTag: 'fixture-source-fetch' },
-              (session) => acquisition.fetch({ ...fetchOpts, browserSession: session }),
-            );
-          },
-        });
-      },
-      prepareFromFile: (filePath, prepareOpts) => baseFetcher.prepareFromFile(filePath, prepareOpts),
-    });
-  }
+  const { consoleLoginDriver, consoleExtraRoutes } = includeConsole
+    ? await createFixtureConsoleSurface({ auth, seal, clock, parsedEnv, overrides })
+    : { consoleLoginDriver: null, consoleExtraRoutes: Object.freeze([]) };
 
   function createGoodsPublishPort({ parsedEnv: envConfig, browserPort, endpointPort, scrapeCooldown }) {
-    const sourceFetcher = createFixtureSourceFetcher({
-      parsedEnv: envConfig,
-      browserPort,
-      scrapeCooldown,
+    const sourceBrowserMode = envConfig?.sourceBrowserMode ?? parsedEnv?.sourceBrowserMode ?? 'inherit';
+    const sourceFetcher = createLazyAsyncPort(['prepare', 'prepareFromFile'], async () => {
+      const [
+        { createFixtureObserveSourcePage, createNullSourceGoodsCache },
+        { createSourceProductFetcher, resolveSourceSessionMode },
+        { throwIfAborted },
+      ] = await Promise.all([
+        import('../../adapter/fixtures/goods-publish.js'),
+        import('../../services/goods-publish/source-product-fetcher.js'),
+        import('../../infra/abort.js'),
+      ]);
+      const baseFetcher = createSourceProductFetcher({
+        sourceCache: createNullSourceGoodsCache(),
+        scrapeCooldown,
+        sourceProxyEnv: {},
+        scrapeSimulate: false,
+        sourceBrowserMode,
+        browserPort,
+        observePage: createFixtureObserveSourcePage({ fixtureStore }),
+        resolveConsumerAccount: async () => ({ accountId: 'fixture-consumer' }),
+        loadConsumerAuthState: () => ({ state: { cookies: [], origins: [] } }),
+        deleteConsumerAuthState: async () => ({ removed: false, existed: false }),
+        sleep: clock.sleep,
+        now: clock.now,
+      });
+      return wrapFixtureSourceFetcher(baseFetcher, {
+        browserPort,
+        sourceBrowserMode,
+        resolveSourceSessionMode,
+        throwIfAborted,
+      });
     });
-    const categoryResolver = createFixtureCategoryResolver({ fixtureStore });
-    const draftEditor = createLiveMerchantDraftEditor({
-      endpoint: endpointPort,
-      mode: 'fixture',
-      clock,
-      openCategoryDraft: createFixtureOpenCategoryDraft({ fixtureStore }),
-      checkRisk: async () => {},
-      convergeDynamic: convergeDynamicProperties,
-      preparePayload: prepareEditPayload,
-      verifyDetail: verifyDraftDetail,
-      createDraftSession: ({ draft }) => createFixtureDraftSession({
-        draft,
-        fixtureStore,
-        fullCountDiscountPayload: fullCountDiscountPayloadValue,
-      }),
+    const categoryResolver = createLazyAsyncPort(['resolve'], async () => {
+      const { createFixtureCategoryResolver } = await import('../../adapter/fixtures/goods-publish.js');
+      return createFixtureCategoryResolver({ fixtureStore });
+    });
+    const draftEditor = createLazyAsyncPort(['openDraft', 'populateAndSaveDraft', 'submitDraft'], async () => {
+      const [
+        { createFixtureDraftSession, createFixtureOpenCategoryDraft },
+        { createLiveMerchantDraftEditor },
+        { convergeDynamicProperties, fullCountDiscountPayloadValue },
+        { prepareEditPayload, verifyDraftDetail },
+      ] = await Promise.all([
+        import('../../adapter/fixtures/goods-publish.js'),
+        import('../../adapter/goods-publish/merchant-draft-editor.js'),
+        import('../../services/goods-publish/draft-planner.js'),
+        import('../../services/goods-publish/draft-guard.js'),
+      ]);
+      return createLiveMerchantDraftEditor({
+        endpoint: endpointPort,
+        mode: 'fixture',
+        clock,
+        openCategoryDraft: createFixtureOpenCategoryDraft({ fixtureStore }),
+        checkRisk: async () => {},
+        convergeDynamic: convergeDynamicProperties,
+        preparePayload: prepareEditPayload,
+        verifyDetail: verifyDraftDetail,
+        createDraftSession: ({ draft }) => createFixtureDraftSession({
+          draft,
+          fixtureStore,
+          fullCountDiscountPayload: fullCountDiscountPayloadValue,
+        }),
+      });
     });
     return Object.freeze({ sourceFetcher, categoryResolver, draftEditor });
   }
@@ -219,7 +223,6 @@ export function createFixtureBundle({ seal, clock, parsedEnv, env, overrides = {
     consoleLoginDriver,
     createGoodsPublishPort,
     consoleExtraRoutes,
-    loadFixture,
-    fixture: createFixtureHelpers({ fixtureStore, loadFixture, parsedEnv, mall, clock, seal }),
+    fixture: createFixtureHelpers({ parsedEnv, mall, clock, seal }),
   });
 }

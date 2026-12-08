@@ -8,23 +8,41 @@ if (Number(process.versions.node.split('.')[0]) < 24) {
   process.exit(2);
 }
 
-const { Command } = await import('commander');
-// 版本号只以 package.json 为准，避免 --version 与发布版本漂移。
-const { default: { version: CLI_VERSION } } = await import('../package.json', { with: { type: 'json' } });
-const { emit, ENVELOPE_VERSION } = await import('../src/infra/output.js');
-const { ExitCodes, mapErrorToExit, errorToEnvelope } = await import('../src/infra/errors.js');
-const { createLogger, redactRecursive } = await import('../src/infra/logger.js');
-const { prepareCommandRuntime } = await import('../src/commands/runtime-options.js');
-const { runCloseAllHooks } = await import('../src/infra/runtime-cleanup.js');
-const { register: registerCore } = await import('../src/commands/registry/core.js');
-const { register: registerConfig } = await import('../src/commands/registry/config.js');
-const { register: registerShops } = await import('../src/commands/registry/shops.js');
-const { register: registerOrders } = await import('../src/commands/registry/orders.js');
-const { register: registerGoods } = await import('../src/commands/registry/goods.js');
-const { register: registerPromo } = await import('../src/commands/registry/promo.js');
-const { register: registerDiagnose } = await import('../src/commands/registry/diagnose.js');
-const { register: registerAccount } = await import('../src/commands/registry/account.js');
-const { register: registerDaemon } = await import('../src/commands/registry/daemon.js');
+const [
+  { Command },
+  { default: { version: CLI_VERSION } },
+  { emit },
+  { PddCliError, ExitCodes, mapErrorToExit, errorToEnvelope },
+  { createLogger },
+  { prepareCommandRuntime },
+  { runCloseAllHooks },
+  { register: registerCore },
+  { register: registerConfig },
+  { register: registerShops },
+  { register: registerOrders },
+  { register: registerGoods },
+  { register: registerPromo },
+  { register: registerDiagnose },
+  { register: registerAccount },
+  { register: registerDaemon },
+] = await Promise.all([
+  import('commander'),
+  import('../package.json', { with: { type: 'json' } }),
+  import('../src/infra/output.js'),
+  import('../src/infra/errors.js'),
+  import('../src/infra/logger.js'),
+  import('../src/commands/runtime-options.js'),
+  import('../src/infra/runtime-cleanup.js'),
+  import('../src/commands/registry/core.js'),
+  import('../src/commands/registry/config.js'),
+  import('../src/commands/registry/shops.js'),
+  import('../src/commands/registry/orders.js'),
+  import('../src/commands/registry/goods.js'),
+  import('../src/commands/registry/promo.js'),
+  import('../src/commands/registry/diagnose.js'),
+  import('../src/commands/registry/account.js'),
+  import('../src/commands/registry/daemon.js'),
+]);
 
 let shuttingDown = false;
 let daemonForeground = false;
@@ -69,7 +87,7 @@ program
   .version(CLI_VERSION)
   .option('--json', 'stdout 输出单行 JSON（便于 AI/脚本消费）')
   .option('--no-color', '禁用彩色输出')
-  .option('--timeout <ms>', '全局超时（毫秒）', (v) => Number(v))
+  .option('--timeout <ms>', '全局超时（毫秒）', (value) => Number(value))
   .option('--mall <id>', '指定店铺 ID（未指定则使用当前）')
   .option('--headed', '以有头浏览器运行（调试）')
   .option('--verbose', '启用 debug 日志')
@@ -78,20 +96,24 @@ program
   .option('--all-accounts', '对所有注册账号执行命令')
   .showHelpAfterError(false);
 
+function isCommanderHelpOrVersion(err) {
+  return err.code === 'commander.helpDisplayed'
+    || err.code === 'commander.help'
+    || err.code === 'commander.version';
+}
+
+function resolveEnvelopeExitCode(envelope) {
+  if (envelope && envelope.ok === false) {
+    return envelope.meta?.exit_code
+      ?? (envelope.error?.code ? mapErrorToExit({ code: envelope.error.code }) : ExitCodes.GENERAL);
+  }
+  const metaExit = envelope?.meta?.exit_code;
+  return (typeof metaExit === 'number' && metaExit !== 0) ? metaExit : ExitCodes.OK;
+}
+
 program.exitOverride((err) => {
-  if (err.code === 'commander.helpDisplayed' || err.code === 'commander.help' || err.code === 'commander.version') {
+  if (isCommanderHelpOrVersion(err)) {
     process.exitCode = ExitCodes.OK;
-  } else if (
-    err.code === 'commander.unknownCommand'
-    || err.code === 'commander.unknownOption'
-    || err.code === 'commander.missingArgument'
-    || err.code === 'commander.missingMandatoryOptionValue'
-    || err.code === 'commander.invalidArgument'
-    || err.code === 'commander.conflictingOption'
-  ) {
-    process.exitCode = ExitCodes.USAGE;
-  } else {
-    process.exitCode = typeof err.exitCode === 'number' ? err.exitCode : ExitCodes.GENERAL;
   }
   throw err;
 });
@@ -143,17 +165,8 @@ function wireAction(cmd, commandName, runFn, { runtimeConfigPolicy } = {}) {
       else createLogger({ level: 'silent' });
       opts.signal = shutdownController.signal;
       const envelope = await runFn(opts, { runtime, runtimeConfig });
-      if (shuttingDown) {
-        // onSignal 已写入 130/143 — preserve it
-      } else if (envelope && envelope.ok === false) {
-        const exitCode = envelope.meta?.exit_code
-          ?? (envelope.error?.code ? mapErrorToExit({ code: envelope.error.code }) : ExitCodes.GENERAL);
-        process.exitCode = exitCode;
-      } else {
-        const metaExit = envelope?.meta?.exit_code;
-        process.exitCode = (typeof metaExit === 'number' && metaExit !== 0)
-          ? metaExit
-          : ExitCodes.OK;
+      if (!shuttingDown) {
+        process.exitCode = resolveEnvelopeExitCode(envelope);
       }
     } catch (err) {
       if (!runtime?.outputSink?.hasEmitted()) {
@@ -184,32 +197,19 @@ async function main() {
     await program.parseAsync(process.argv);
   } catch (err) {
     if (err && err.code && String(err.code).startsWith('commander.')) {
-      const isHelpOrVersion = err.code === 'commander.helpDisplayed'
-        || err.code === 'commander.help'
-        || err.code === 'commander.version';
-      if (isHelpOrVersion) {
+      if (isCommanderHelpOrVersion(err)) {
         return;
       }
-      const envelope = {
-        ok: false,
-        command: err.commandName ?? 'pdd',
-        data: null,
-        error: {
-          code: 'E_USAGE',
-          message: err?.message ?? 'unknown command or argument',
-          hint: '',
-          detail: {
-            argv: redactRecursive(process.argv.slice(2)),
-            commander_code: err.code,
-          },
+      const envelope = errorToEnvelope(err.commandName ?? 'pdd', new PddCliError({
+        code: 'E_USAGE',
+        message: err?.message ?? 'unknown command or argument',
+        hint: '',
+        detail: {
+          argv: process.argv.slice(2),
+          commander_code: err.code,
         },
-        meta: {
-          v: ENVELOPE_VERSION,
-          exit_code: ExitCodes.USAGE,
-          latency_ms: 0,
-          warnings: [],
-        },
-      };
+        exitCode: ExitCodes.USAGE,
+      }));
       emit(envelope, { json: true, noColor: true });
       process.exitCode = ExitCodes.USAGE;
       return;

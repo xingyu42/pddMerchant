@@ -1,11 +1,10 @@
-// 批量执行器（design D-2）：--all-accounts 账号循环、jitter、SIGINT 中断与
-// batch envelope 终结。withCommand 同时分派 single/batch，依 DAG 只能住本模块。
-import { emit as defaultEmit, buildBatchEnvelope, batchRenderer } from '../../infra/output.js';
+import { buildBatchEnvelope, batchRenderer } from '../../infra/output.js';
 import { PddCliError, ExitCodes, errorToEnvelope, batchExitCode } from '../../infra/errors.js';
 import { throwIfAborted } from '../../infra/abort.js';
 import { listAccounts } from '../../infra/account-store.js';
+import { emitEnvelope, rawDebugOptions } from './envelope-finalizer.js';
 import { executeSingle } from './single-lifecycle.js';
-import { normalizeCommandSpec, resolveNoColor, runWithEnvelopeKernel } from './envelope-kernel.js';
+import { normalizeCommandSpec, runWithEnvelopeKernel } from './envelope-kernel.js';
 
 const BATCH_JITTER_MIN = 2000;
 const BATCH_JITTER_MAX = 5000;
@@ -156,23 +155,13 @@ function finalizeBatch(spec, opts, accountResults, batch, interruptedBySigint = 
       exit_code: interruptedBySigint ? 130 : batchExitCode(accountResults),
       warnings: [...new Set(batch.warnings)],
     },
-    {
-      debugRaw: Boolean(batch.runtime.env?.debugRaw),
-      onRawDebug: typeof batch.runtime.outputSink?.writeDebugRaw === 'function'
-        ? (entry) => batch.runtime.outputSink.writeDebugRaw(entry)
-        : undefined,
-    },
+    rawDebugOptions(batch.runtime),
   );
 
-  const emitFn = batch.runtime.outputSink?.emit ?? defaultEmit;
-  emitFn(batchEnvelope, {
-    json: Boolean(opts.json),
-    noColor: resolveNoColor(opts),
-    renderer: (env, renderOpts) => [
-      ...(env.data?.headline ?? []),
-      batchRenderer(accountResults, renderOpts),
-    ].join('\n'),
-  });
+  emitEnvelope(batchEnvelope, { ...batch.runtime, opts }, (env, renderOpts) => [
+    ...(env.data?.headline ?? []),
+    batchRenderer(accountResults, renderOpts),
+  ].join('\n'));
 
   if (interruptedBySigint) {
     process.exitCode = 130;
@@ -187,19 +176,16 @@ async function executeBatch(spec, opts, runtime) {
   throwIfAborted(runtime.signal);
   const accounts = listMerchantAccounts();
 
-  const abortController = new AbortController();
+  const sigintController = new AbortController();
   let interruptedBySigint = false;
   const parentSignal = runtime.signal;
-  const onParentAbort = () => abortController.abort(parentSignal.reason);
+  const batchSignal = parentSignal
+    ? AbortSignal.any([parentSignal, sigintController.signal])
+    : sigintController.signal;
   const onSigint = () => {
     interruptedBySigint = true;
-    abortController.abort();
+    sigintController.abort();
   };
-  if (parentSignal?.aborted) {
-    abortController.abort(parentSignal.reason);
-  } else {
-    parentSignal?.addEventListener('abort', onParentAbort, { once: true });
-  }
   process.prependListener('SIGINT', onSigint);
 
   const batch = {
@@ -207,7 +193,7 @@ async function executeBatch(spec, opts, runtime) {
     correlationId: runtime.correlationId,
     warnings: runtime.warnings,
     log: runtime.log,
-    signal: abortController.signal,
+    signal: batchSignal,
     runtime,
   };
   let accountResults;
@@ -215,7 +201,6 @@ async function executeBatch(spec, opts, runtime) {
     accountResults = await runAccountLoop(spec, opts, accounts, batch, runtime.runtimeConfig);
   } finally {
     process.removeListener('SIGINT', onSigint);
-    parentSignal?.removeEventListener('abort', onParentAbort);
   }
 
   if (!interruptedBySigint) throwIfAborted(parentSignal);

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it, vi } from 'vitest';
-import { withCommand } from '../../src/commands/_runner.js';
+import { executeSingle, withCommand } from '../../src/commands/_runner.js';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { createOutputSink } from '../../src/infra/output-sink.js';
 import { PddCliError, ExitCodes } from '../../src/infra/errors.js';
@@ -18,6 +18,7 @@ import { run as goodsCostList } from '../../src/commands/goods/cost/list.js';
 import { run as ordersList } from '../../src/commands/orders/list.js';
 import { runCli, createCliSandbox, spawnNode } from '../helpers/isolated-cli.js';
 import { assertEnvelopeShape } from '../helpers/envelope-assertions.js';
+import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
 
 const exampleConfig = fileURLToPath(new URL('../../config/config.example.json', import.meta.url));
 const tempDirs = [];
@@ -121,7 +122,6 @@ describe('envelope-kernel: dynamic command names, timing, noColor, timeout, sing
       assert.equal(emitCalls[0].options.json, true);
       assert.deepEqual(JSON.parse(readStdout().trim()), okEnv);
 
-      // Error path with separate runtime to verify error envelope + dynamic name + safe fallback
       const errStreams = makeMemoryStreams();
       const errRuntime = await composeCommandRuntime({
         mode: 'fixture',
@@ -535,7 +535,6 @@ describe('config.* maintenance mode under corrupted JSON configuration', () => {
     const configOptions = makeTempConfigDir({ corrupt: true });
     const damagedBefore = readFileSync(configOptions.configPath, 'utf8');
 
-    // Ordinary 'required' policy fails at composition root
     await assert.rejects(
       composeCommandRuntime({ mode: 'fixture', configOptions, runtimeConfigPolicy: 'required', env: {} }),
       { code: 'E_CONFIG_INVALID' },
@@ -685,6 +684,61 @@ describe('config.* maintenance mode under corrupted JSON configuration', () => {
       }
     } finally {
       await parentRuntime.closeAll();
+    }
+  });
+
+  it('keeps owned deadline armed until without-browser, fixture, and live branches settle in executeSingle', async () => {
+    const branches = [
+      {
+        label: 'withoutBrowser',
+        mode: 'live',
+        spec: { name: 'test.ownedDeadline.local', needsAuth: false, needsBrowser: false, needsMall: 'none' },
+      },
+      {
+        label: 'fixture',
+        mode: 'fixture',
+        spec: { name: 'test.ownedDeadline.fixture', needsAuth: false, needsBrowser: true, needsMall: 'none' },
+      },
+      {
+        label: 'live',
+        mode: 'live',
+        spec: { name: 'test.ownedDeadline.live', needsAuth: false, needsBrowser: true, needsMall: 'none' },
+        overrides: () => ({ browser: createInMemoryBrowserRuntime() }),
+      },
+    ];
+
+    for (const branch of branches) {
+      const { streams } = makeMemoryStreams();
+      const runtime = await composeCommandRuntime({
+        mode: branch.mode,
+        runtimeConfigPolicy: 'maintenance',
+        env: {},
+        streams,
+        overrides: branch.overrides ? branch.overrides() : {},
+      });
+      try {
+        let abortedInsideRun = false;
+        const envelope = await executeSingle(
+          {
+            ...branch.spec,
+            async run(ctx) {
+              try {
+                await abortableSleep(250, ctx.signal);
+              } finally {
+                abortedInsideRun = ctx.signal.aborted;
+              }
+              return { headline: ['unexpected'] };
+            },
+          },
+          { timeoutMs: 25, json: true },
+          { emitResult: false, runtime },
+        );
+        assert.equal(envelope.ok, false, branch.label);
+        assert.equal(envelope.error.code, 'E_TIMEOUT', branch.label);
+        assert.equal(abortedInsideRun, true, branch.label);
+      } finally {
+        await runtime.closeAll();
+      }
     }
   });
 });

@@ -1,4 +1,3 @@
-// envelope 终结点（design D-2）：成功/错误 envelope 的唯一组装出口 + emit-once 助手。
 import { emit as defaultEmit, buildEnvelope } from '../../infra/output.js';
 import { ExitCodes, errorToEnvelope } from '../../infra/errors.js';
 import { accountMetaForEnvelope } from '../../infra/account-resolver.js';
@@ -23,16 +22,28 @@ function nowMs(runtime) {
   return runtime.clock?.now ? runtime.clock.now() : Date.now();
 }
 
-// emit 受 runtime.emitResult 守门：每条终结路径恰好调用一次 finalize*，
-// exactly-once 语义（PROP-WC-1）由此集中保证。返回值始终是组装的 envelope 本体。
+export function rawDebugOptions(runtime) {
+  return {
+    debugRaw: Boolean(runtime.env?.debugRaw),
+    onRawDebug: typeof runtime.outputSink?.writeDebugRaw === 'function'
+      ? (entry) => runtime.outputSink.writeDebugRaw(entry)
+      : undefined,
+  };
+}
+
+export function emitEnvelope(envelope, runtime, renderer) {
+  const emitFn = runtime.outputSink?.emit ?? defaultEmit;
+  emitFn(envelope, {
+    json: Boolean(runtime.opts?.json),
+    noColor: resolveNoColor(runtime.opts),
+    renderer,
+  });
+  return envelope;
+}
+
 function emitOnce(envelope, runtime, renderer) {
   if (runtime.emitResult) {
-    const emitFn = runtime.outputSink?.emit ?? defaultEmit;
-    emitFn(envelope, {
-      json: Boolean(runtime.opts?.json),
-      noColor: resolveNoColor(runtime.opts),
-      renderer,
-    });
+    emitEnvelope(envelope, runtime, renderer);
   }
   return envelope;
 }
@@ -52,12 +63,7 @@ export function finalizeSuccess(spec, runtime, result) {
       ...accountMetaForEnvelope(runtime.accountCtx),
       ...extraMeta,
     },
-  }, {
-    debugRaw: Boolean(runtime.env?.debugRaw),
-    onRawDebug: typeof runtime.outputSink?.writeDebugRaw === 'function'
-      ? (entry) => runtime.outputSink.writeDebugRaw(entry)
-      : undefined,
-  });
+  }, rawDebugOptions(runtime));
   return emitOnce(envelope, runtime, spec.render);
 }
 
