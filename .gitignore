@@ -23,8 +23,10 @@ issue.md
 # Local issue tracker / plans (main checkout only, not tracked in Git)
 .scratch/
 
-# Trellis: track notes and specs only; research binaries/captures stay local
+# Trellis: track notes and specs only; personal journals, local manifest & research binaries/captures stay local
 .trellis/.runtime/
+.trellis/.mini-trellis-manifest.json
+.trellis/workspace/*/
 **/raw-sensitive/
 .trellis/research/**/research/**
 !.trellis/research/**/research/**/
