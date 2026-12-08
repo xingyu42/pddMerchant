@@ -8,7 +8,7 @@ export async function discoverRegisteredCommands() {
   const names = [];
   const program = new Command();
   const wireAction = (_cmd, commandName) => { names.push(commandName); };
-  const files = readdirSync(registryDir).filter((file) => file.endsWith('.js')).sort();
+  const files = readdirSync(registryDir).filter((file) => file.endsWith('.js') && file !== 'index.js').sort();
   for (const file of files) {
     const registrar = await import(new URL(file, registryDir).href);
     registrar.register(program, wireAction);
