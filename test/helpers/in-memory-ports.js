@@ -337,7 +337,29 @@ export function createInMemoryAuthPort({
     return Array.isArray(state?.cookies) && state.cookies.some((cookie) => cookie.name === 'PASS_ID' && cookie.value);
   }
 
+  function resolveScope(scope = 'login') {
+    if (scope !== 'login' && scope !== 'shop_read') {
+      throw new PddCliError({
+        code: 'E_CONFIG_INVALID',
+        message: `不支持的商家认证检查范围：${scope}`,
+        exitCode: ExitCodes.GENERAL,
+      });
+    }
+    return scope;
+  }
+
+  async function resolveShopReadResult(state, options, boundMallId) {
+    const identity = typeof merchantIdentity === 'function' ? await merchantIdentity(state, options) : merchantIdentity;
+    const resolvedExpectedMallId = options.expectedMallId ?? boundMallId;
+    if (resolvedExpectedMallId != null && String(resolvedExpectedMallId) !== String(identity.mallId)) {
+      return { verdict: 'failed', reason: 'identity_mismatch', http_status: 200, checked_at: checkedAt(), authoritative };
+    }
+    const normalizedIdentity = { mallId: String(identity.mallId), displayName: String(identity.displayName ?? '') };
+    return { verdict: 'verified', reason: 'shop_read', http_status: 200, checked_at: checkedAt(), identity: normalizedIdentity, authoritative };
+  }
+
   async function checkMerchant(state, options = {}) {
+    const scope = resolveScope(options.scope);
     if (options.signal?.aborted) {
       return { verdict: 'indeterminate', reason: 'cancelled', http_status: null, checked_at: checkedAt(), authoritative };
     }
@@ -347,7 +369,14 @@ export function createInMemoryAuthPort({
     if (!options.force && state?.merchant_auth?.last_check?.verdict === 'rejected') {
       return { verdict: 'rejected', reason: 'known_rejected', http_status: null, checked_at: checkedAt(), authoritative };
     }
+    const boundMallId = scope === 'shop_read' ? boundMerchantMallId(state) : null;
+    if (boundMallId && options.expectedMallId != null && String(options.expectedMallId) !== boundMallId) {
+      return { verdict: 'failed', reason: 'identity_mismatch', http_status: null, checked_at: checkedAt(), authoritative };
+    }
     if (requirePassId && !hasValidPassId(state)) {
+      if (scope === 'shop_read') {
+        return { verdict: 'rejected', reason: 'auth_missing', http_status: null, checked_at: checkedAt(), authoritative };
+      }
       throw new PddCliError({
         code: 'E_AUTH_CANDIDATE_INVALID',
         message: '候选登录材料无法用于协议核验',
@@ -357,13 +386,20 @@ export function createInMemoryAuthPort({
     }
     const resolved = typeof merchantVerdict === 'function' ? await merchantVerdict(state, options) : merchantVerdict;
     const verdict = typeof resolved === 'string' ? resolved : resolved.verdict;
+    const scopeField = resolved?.scope ? { scope: resolved.scope } : {};
     if (verdict === 'rejected') {
       return { verdict: 'rejected', reason: resolved?.reason ?? 'login_false', http_status: resolved?.http_status ?? 200, checked_at: checkedAt(), authoritative };
     }
-    if (verdict === 'indeterminate') {
-      return { verdict: 'indeterminate', reason: resolved?.reason ?? 'network_error', http_status: resolved?.http_status ?? null, checked_at: checkedAt(), authoritative };
+    if (verdict === 'failed') {
+      return { verdict: 'failed', reason: resolved?.reason ?? 'shop_read_rejected', http_status: resolved?.http_status ?? 200, checked_at: checkedAt(), ...scopeField, authoritative };
     }
-    return { verdict: 'verified', reason: 'login_true', http_status: 200, checked_at: checkedAt(), authoritative };
+    if (verdict !== 'verified') {
+      return { verdict: 'indeterminate', reason: resolved?.reason ?? 'network_error', http_status: resolved?.http_status ?? null, checked_at: checkedAt(), ...scopeField, authoritative };
+    }
+    if (scope === 'login') {
+      return { verdict: 'verified', reason: 'login_true', http_status: 200, checked_at: checkedAt(), authoritative };
+    }
+    return resolveShopReadResult(state, options, boundMallId);
   }
 
   async function verifyAndSeal(sessionOrContext, options = {}) {

@@ -96,6 +96,7 @@ function matchesNotFound(message) {
 export const ORDER_DETAIL = {
   name: 'orders.detail',
   strategy: 'page-api',
+  nav: { url: PDD_HOME },
   apiUrl: '/mangkhut/mms/orderDetail',
   buildPayload: (params = {}) => ({
     orderSn: params.order_sn,

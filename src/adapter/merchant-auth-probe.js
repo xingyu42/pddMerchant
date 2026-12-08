@@ -6,6 +6,11 @@ import { PddCliError, ExitCodes } from '../infra/errors.js';
 export const MERCHANT_CHECK_URL = 'https://mms.pinduoduo.com/janus/api/checkLogin';
 const MERCHANT_IDENTITY_URL = 'https://mms.pinduoduo.com/earth/api/mallInfo/querySimpleCredential';
 const MERCHANT_SHOP_READ_URL = 'https://mms.pinduoduo.com/earth/api/mallInfo/queryMallAuditInfo';
+export const MERCHANT_AUTH_URLS = Object.freeze([
+  MERCHANT_CHECK_URL,
+  MERCHANT_IDENTITY_URL,
+  MERCHANT_SHOP_READ_URL,
+]);
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const INVALID_VALUE = /[^\x21-\x7e]|["\\;]/;
 const TEMPORARY_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED']);
@@ -28,27 +33,37 @@ export async function collectCheckCookies(context) {
   return Object.freeze(cookies);
 }
 
-function matchesCheckCookie(cookie, target, now) {
+export function isPersistentCookie(cookie) {
+  return typeof cookie?.expires === 'number' && Number.isFinite(cookie.expires) && cookie.expires >= 0;
+}
+
+export function matchesUrlCookie(cookie, targetOrUrl, now = Date.now()) {
+  const target = targetOrUrl instanceof URL ? targetOrUrl : new URL(targetOrUrl);
   if (typeof cookie?.domain !== 'string') return false;
   const domain = cookie.domain.replace(/^\./, '').toLowerCase();
   if (!domain || (target.hostname !== domain && !target.hostname.endsWith(`.${domain}`))) return false;
-  if (cookie.expires > 0 && cookie.expires * 1000 <= now) return false;
+  if (cookie.secure === true && target.protocol !== 'https:') return false;
+  if (isPersistentCookie(cookie) && cookie.expires * 1000 <= now) return false;
   const path = cookie.path ?? '/';
-  return typeof path === 'string' && (path === target.pathname
+  return typeof path === 'string' && path.startsWith('/') && (path === target.pathname
     || (target.pathname.startsWith(path) && (path.endsWith('/') || target.pathname[path.length] === '/')));
 }
 
-export function selectCheckCookiesFromState(state, { now = Date.now() } = {}) {
-  const target = new URL(MERCHANT_CHECK_URL);
+export function selectCookiesForUrl(state, url, { now = Date.now() } = {}) {
+  const target = url instanceof URL ? url : new URL(url);
   const selected = new Map();
   for (const cookie of Array.isArray(state?.cookies) ? state.cookies : []) {
-    if (!matchesCheckCookie(cookie, target, now)) continue;
+    if (!matchesUrlCookie(cookie, target, now)) continue;
     const previous = selected.get(cookie.name);
     if (!previous || (cookie.path ?? '/').length > (previous.path ?? '/').length) selected.set(cookie.name, cookie);
   }
   const cookies = structuredClone([...selected.values()]);
   for (const cookie of cookies) Object.freeze(cookie);
   return Object.freeze(cookies);
+}
+
+export function selectCheckCookiesFromState(state, options = {}) {
+  return selectCookiesForUrl(state, MERCHANT_CHECK_URL, options);
 }
 
 export function buildCheckHeader(cookies) {
@@ -203,18 +218,33 @@ function classifyShopRead(status, body) {
     : outcome('indeterminate', 'shop_read_shape', status);
 }
 
-export async function probeMerchantShop(context, checkCookies, options = {}) {
-  const targets = [MERCHANT_IDENTITY_URL, MERCHANT_SHOP_READ_URL];
-  const selected = await Promise.all(targets.map(async (url) => structuredClone(await context.cookies([url]))));
+async function probeMerchantShopCookies(checkCookies, selected, options = {}) {
+  const expectedPassId = checkCookies.find((cookie) => cookie.name === 'PASS_ID')?.value;
   for (const cookies of selected) {
     buildCheckHeader(cookies);
-    if (cookies.find((cookie) => cookie.name === 'PASS_ID')?.value
-      !== checkCookies.find((cookie) => cookie.name === 'PASS_ID')?.value) {
+    if (cookies.find((cookie) => cookie.name === 'PASS_ID')?.value !== expectedPassId) {
       throw invalidCandidate('cross_target_pass_id_mismatch');
     }
   }
-  const identityCheck = await probeAtUrl(MERCHANT_IDENTITY_URL, classifyMerchantIdentity, selected[0], options);
+  const [identityCheck, readCheck] = await Promise.all([
+    probeAtUrl(MERCHANT_IDENTITY_URL, classifyMerchantIdentity, selected[0], options),
+    probeAtUrl(MERCHANT_SHOP_READ_URL, classifyShopRead, selected[1], options),
+  ]);
   if (identityCheck.verdict !== 'verified') return { ...identityCheck, scope: 'shop_identity' };
-  const readCheck = await probeAtUrl(MERCHANT_SHOP_READ_URL, classifyShopRead, selected[1], options);
   return { ...readCheck, identity: identityCheck.identity, scope: 'shop_read' };
+}
+
+export async function probeMerchantShop(context, checkCookies, options = {}) {
+  const targets = [MERCHANT_IDENTITY_URL, MERCHANT_SHOP_READ_URL];
+  const selected = await Promise.all(targets.map(async (url) => structuredClone(await context.cookies([url]))));
+  return probeMerchantShopCookies(checkCookies, selected, options);
+}
+
+export async function probeMerchantShopFromState(state, checkCookies, options = {}) {
+  const selectOpts = options.now !== undefined ? { now: options.now } : {};
+  const selected = [
+    selectCookiesForUrl(state, MERCHANT_IDENTITY_URL, selectOpts),
+    selectCookiesForUrl(state, MERCHANT_SHOP_READ_URL, selectOpts),
+  ];
+  return probeMerchantShopCookies(checkCookies, selected, options);
 }

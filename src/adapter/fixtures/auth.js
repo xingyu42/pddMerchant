@@ -103,6 +103,17 @@ export async function verifyFixtureMerchantContext(sessionOrContext, {
   return { verdict: 'verified', reason: 'shop_read', checked_at: time, http_status: 200, identity, candidate, authoritative: false };
 }
 
+function resolveFixtureCheckScope(scope = 'login') {
+  if (scope !== 'login' && scope !== 'shop_read') {
+    throw new PddCliError({
+      code: 'E_CONFIG_INVALID',
+      message: `不支持的商家认证检查范围：${scope}`,
+      exitCode: ExitCodes.GENERAL,
+    });
+  }
+  return scope;
+}
+
 /** Create the minimal 3-method Fixture AuthPort returning non-authoritative verdicts. */
 export function createFixtureAuthPort({
   seal = createCandidateSeal(),
@@ -119,6 +130,7 @@ export function createFixtureAuthPort({
   const checkedAt = () => new Date(now()).toISOString();
 
   async function checkMerchant(state, options = {}) {
+    const scope = resolveFixtureCheckScope(options.scope);
     if (options.signal?.aborted) {
       return { verdict: 'indeterminate', reason: 'cancelled', http_status: null, checked_at: checkedAt(), authoritative: false };
     }
@@ -128,13 +140,34 @@ export function createFixtureAuthPort({
     if (!options.force && state?.merchant_auth?.last_check?.verdict === 'rejected') {
       return { verdict: 'rejected', reason: 'known_rejected', http_status: null, checked_at: checkedAt(), authoritative: false };
     }
+    const boundMallId = scope === 'shop_read' ? boundMerchantMallId(state) : null;
+    if (boundMallId && options.expectedMallId != null && String(options.expectedMallId) !== boundMallId) {
+      return { verdict: 'failed', reason: 'identity_mismatch', http_status: null, checked_at: checkedAt(), authoritative: false };
+    }
     if (isIndeterminate()) {
       return { verdict: 'indeterminate', reason: 'network_error', http_status: null, checked_at: checkedAt(), authoritative: false };
     }
     if (isInvalid() && !hasFixtureRelogin(state)) {
       return { verdict: 'rejected', reason: 'login_false', http_status: 200, checked_at: checkedAt(), authoritative: false };
     }
-    return { verdict: 'verified', reason: 'login_true', http_status: 200, checked_at: checkedAt(), authoritative: false };
+    if (scope === 'login') {
+      return { verdict: 'verified', reason: 'login_true', http_status: 200, checked_at: checkedAt(), authoritative: false };
+    }
+    const mall = await getCurrentMall();
+    const mallId = mall?.activeId ?? mall?.id;
+    const mallName = mall?.activeName ?? mall?.name ?? '';
+    const resolvedExpectedMallId = options.expectedMallId ?? boundMallId;
+    if (resolvedExpectedMallId != null && String(resolvedExpectedMallId) !== String(mallId)) {
+      return { verdict: 'failed', reason: 'identity_mismatch', http_status: 200, checked_at: checkedAt(), authoritative: false };
+    }
+    return {
+      verdict: 'verified',
+      reason: 'shop_read',
+      http_status: 200,
+      checked_at: checkedAt(),
+      identity: { mallId: String(mallId), displayName: mallName },
+      authoritative: false,
+    };
   }
 
   async function verifyAndSeal(sessionOrContext, options = {}) {
