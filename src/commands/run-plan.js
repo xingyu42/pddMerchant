@@ -80,15 +80,15 @@ function assertRunEligible(commandName, spec, { allAccounts = false, index }) {
 
 function classifyRunCommand(commandName, spec) {
   if (spec.allowAllAccounts === false || commandName.startsWith('goods.update.')) {
-    return { category: RUN_SCHEDULE_CATEGORIES.WRITE, exclusive: true, weight: null, mutating: true };
+    return { category: RUN_SCHEDULE_CATEGORIES.WRITE, exclusive: true, mutating: true };
   }
   if (COMPOSITE_READ_COMMANDS.has(commandName)) {
-    return { category: RUN_SCHEDULE_CATEGORIES.COMPOSITE_READ, exclusive: true, weight: null, mutating: false };
+    return { category: RUN_SCHEDULE_CATEGORIES.COMPOSITE_READ, exclusive: true, mutating: false };
   }
   if (SHOPS_LIST_COMMANDS.has(commandName)) {
-    return { category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST, exclusive: true, weight: null, mutating: false };
+    return { category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST, exclusive: true, mutating: false };
   }
-  return { category: RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ, exclusive: false, weight: 1, mutating: false };
+  return { category: RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ, exclusive: false, mutating: false };
 }
 
 function validateConcurrency(value, source) {

@@ -4,13 +4,31 @@ import {
   RUN_RESULT_ITEM_FIELDS,
   RUN_SUMMARY_FIELDS,
   RUN_VIEW_FIELDS,
-  buildRunEnvelope,
   toRunResultItem,
   toRunView,
 } from '../../src/services/views/run.js';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
+import { buildEnvelope } from '../../src/infra/output.js';
 import { assertDataContractV2 } from '../helpers/data-contract.js';
 import { assertEnvelopeShape } from '../helpers/envelope-assertions.js';
+
+function toTestRunEnvelope(rawItems, { total, mallId, meta = {}, debugOptions } = {}) {
+  const view = toRunView(rawItems, { total, mallId });
+  return buildEnvelope(
+    {
+      ok: view.ok,
+      command: 'run',
+      data: view.data,
+      error: view.error,
+      meta: {
+        ...meta,
+        exit_code: view.exitCode,
+        xhr_count: view.xhrCount,
+      },
+    },
+    debugOptions,
+  );
+}
 
 describe('run v2 view and envelope aggregation', () => {
   it('builds a v2-compliant all-success envelope preserving input order and exact 9-key result items', () => {
@@ -35,7 +53,7 @@ describe('run v2 view and envelope aggregation', () => {
       }),
     ];
 
-    const envelope = buildRunEnvelope(items, {
+    const envelope = toTestRunEnvelope(items, {
       mallId: '900001',
       meta: { latency_ms: 800, correlation_id: 'corr-run-1', warnings: ['top_warn'] },
     });
@@ -84,7 +102,7 @@ describe('run v2 view and envelope aggregation', () => {
       }),
     ];
 
-    const envelope = buildRunEnvelope(items, { mallId: '900001', meta: { latency_ms: 400 } });
+    const envelope = toTestRunEnvelope(items, { mallId: '900001', meta: { latency_ms: 400 } });
 
     assertEnvelopeShape(envelope, { ok: false, command: 'run', exitCode: ExitCodes.PARTIAL, hasData: true, hasError: true });
     assert.equal(envelope.error.code, 'E_PARTIAL');
@@ -119,7 +137,7 @@ describe('run v2 view and envelope aggregation', () => {
     assert.deepEqual(partialBatchItem.data, { headline: ['成功 1 项，失败 1 项'], succeeded: 1, failed: 1, results: [] });
     assert.deepEqual(Object.keys(partialBatchItem).sort(), [...RUN_RESULT_ITEM_FIELDS].sort());
 
-    const singlePartialEnvelope = buildRunEnvelope([partialBatchItem], { mallId: '900001' });
+    const singlePartialEnvelope = toTestRunEnvelope([partialBatchItem], { mallId: '900001' });
     assertEnvelopeShape(singlePartialEnvelope, {
       ok: false,
       command: 'run',
@@ -144,7 +162,7 @@ describe('run v2 view and envelope aggregation', () => {
     assert.equal(bizFailItem.error.code, 'E_BUSINESS');
     assert.deepEqual(bizFailItem.data, { headline: ['成功 0 项，失败 2 项'], succeeded: 0, failed: 2, results: [] });
 
-    const singleBizEnvelope = buildRunEnvelope([bizFailItem], { mallId: '900001' });
+    const singleBizEnvelope = toTestRunEnvelope([bizFailItem], { mallId: '900001' });
     assertEnvelopeShape(singleBizEnvelope, {
       ok: false,
       command: 'run',
@@ -215,7 +233,7 @@ describe('run v2 view and envelope aggregation', () => {
     assert.equal(zeroAttempted.error.code, 'E_RUN_ALL_FAILED');
 
     const rawPayloads = [];
-    const envelope = buildRunEnvelope(
+    const envelope = toTestRunEnvelope(
       [
         toRunResultItem({
           id: 'q1',

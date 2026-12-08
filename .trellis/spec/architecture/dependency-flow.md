@@ -12,7 +12,7 @@
 bin/pdd.js               CLI entry：signal/fatal handlers、global options、wireAction、commander 用法错误 envelope
 src/runtime/             双顶层组合根（composeCommandRuntime / composeDaemonRuntime）、白名单 env 解析、Live/Fixture Bundle
 src/commands/            命令 handler：全部通过 withCommand() 薄封装（merchant / local / maintenance 预设）
-src/commands/registry/   domain registrar：register(program, wireAction)
+src/commands/registry/   domain registrar（register(program, wireAction)）与共享注册入口 index.js（registerCommands / mergeCommandOptions）
 src/commands/runner/     withCommand internals；_runner.js 是 facade
 src/commands/option-parsers.js  commander 解析期校验（integerArg、goodsIdListArg、withReportDays）
 src/daemon/              常驻控制台 HTTP 服务；src/console/ 是其静态前端
@@ -40,7 +40,7 @@ commands -> services -> adapter -> infra
 - `src/commands/**` MAY import `src/runtime/**`、`src/services/**`、runner facade、infra types/helpers；非 runner 命令 handler MUST NOT 直接 import `src/adapter/**`。
 - `src/commands/runner/**` MAY import `src/runtime/**` 与 `src/adapter/**`：只有 runner 拥有浏览器、鉴权、店铺与 fixture 生命周期；全部非 runner 命令 handler（含 `commands/doctor.js`、`commands/login.js`、`commands/account.js`、`commands/config.js`）经 services 访问 adapter 或由 runtime 注入端口，不存在命令层直连 adapter 的例外。
 - `src/commands/daemon.js` MAY import `src/daemon/run.js`；`src/daemon/**` MAY import `src/runtime/**`、`src/services/**` 与 infra，不直接 import adapter。
-- `src/services/views/**` MAY import infra（units、metrics）与 `services/operating-report.js`，不 import adapter。
+- `src/services/views/**` MAY import infra（`units`、`metrics`，以及 `views/run.js` 的 `errors.js`）与 `services/operating-report.js`，不 import adapter。
 - `src/services/**` MAY import `src/adapter/**` 与 `src/infra/**`。
 - `src/adapter/**` MAY import `src/infra/**`。
 - `src/infra/**` MUST NOT import `commands`、`services`、`adapter`、`bin`。

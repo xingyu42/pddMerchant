@@ -143,55 +143,39 @@ async function executeLoginAndVerify({ tx, target, task, credential, authPort, s
   return { ...result, candidate: verified.candidate, identity: verified.identity };
 }
 
-async function runInReloginContext({
-  tx,
-  runtime,
-  decision,
-  session,
-  authPort,
-  browserPort,
-  seal,
-  commit,
-  clock,
-  passwordLogin,
-  retainContext,
-  task,
-}) {
+async function buildRetainedReloginContext(target, attemptResult, task) {
+  const page = await target.context.newPage();
+  assertAuthTask(task);
+  return {
+    context: target.context,
+    page,
+    identity: attemptResult?.identity ?? null,
+    createSnapshotContext: target.createSnapshotContext,
+    ...(target.ownedSession ? { session: target.ownedSession, close: () => target.ownedSession.close() } : {}),
+  };
+}
+
+async function runInReloginContext(params) {
+  const { tx, runtime, decision, session, authPort, browserPort, seal, commit, clock, passwordLogin, retainContext, task } = params;
   let target = null;
   let retained = false;
   const onAbort = () => { void target?.closeResource().catch(() => {}); };
   task.signal.addEventListener('abort', onAbort, { once: true });
   try {
     const attemptResult = await runReloginAttempt({
-      tx,
-      decision,
-      seal,
-      commit,
-      clock,
-      task,
+      tx, decision, seal, commit, clock, task,
       attempt: async (credential) => {
         target = await acquireContext({
-          session,
-          browserPort,
-          tx,
-          ownerTag: runtime?.ownerTag,
-          headed: runtime?.opts?.headed,
+          session, browserPort, tx, ownerTag: runtime?.ownerTag, headed: runtime?.opts?.headed,
         });
         assertAuthTask(task);
         return executeLoginAndVerify({ tx, target, task, credential, authPort, seal, passwordLogin });
       },
     });
     if (!retainContext) return undefined;
-    const page = await target.context.newPage();
-    assertAuthTask(task);
+    const retainedCtx = await buildRetainedReloginContext(target, attemptResult, task);
     retained = true;
-    return {
-      context: target.context,
-      page,
-      identity: attemptResult?.identity ?? null,
-      createSnapshotContext: target.createSnapshotContext,
-      ...(target.ownedSession ? { session: target.ownedSession, close: () => target.ownedSession.close() } : {}),
-    };
+    return retainedCtx;
   } finally {
     task.signal.removeEventListener('abort', onAbort);
     if (!retained && target) {

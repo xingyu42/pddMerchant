@@ -102,14 +102,14 @@ src/services/<domain>.js           业务逻辑（被 handler 调用）
 
 ### Batch Execution Plan (`pdd run`)
 
-- `pdd run` 为单进程多查询商家命令入口（`lifecycle: 'merchant'`, `needsAuth: true`, `needsMall: 'current'`, `allowAllAccounts: true`），通过 `src/commands/run.js`（`prepareOpts` / `isReadOnly` / `runSession`）、`src/commands/run-plan.js` 与 `src/services/merchant-session.js` 在单个 `MerchantSession` 内共享 1 次浏览器冷启、1 次前置预检与 1 个 `EndpointClient` 限流器执行多条子查询（Live 与 Fixture 均统一走 `MerchantSession`）。
+- `pdd run` 为单进程多查询商家命令入口（`lifecycle: 'merchant'`, `needsAuth: true`, `needsMall: 'none'`, `allowAllAccounts: true`；顶层传 `--mall` 记 `unused_flag_mall` 告警），通过 `src/commands/run.js`（`prepareOpts` / `isReadOnly` / `runSession`）、`src/commands/run-plan.js` 与 `src/services/merchant-session.js` 在单个 `MerchantSession` 内共享 1 次浏览器冷启、1 次前置预检与 1 个 `EndpointClient` 限流器执行多条子查询（Live 与 Fixture 均统一走 `MerchantSession`）。
 - 支持两种互斥输入形式：
   - 简写模式：`pdd run <command...> [--concurrency <1..4>]`（使用点号命令名，如 `orders.list goods.list`）。
   - 结构化计划：`pdd run --plan <file|-> [--concurrency <1..4>]`（文件路径按当前工作目录解析，`-` 从 stdin 读取；接受 JSON 数组或 `{ concurrency?, queries }` 对象；1–50 条，UTF-8 ≤ 1 MiB；CLI `--concurrency` 优先于计划内 `concurrency`）。
 - 每条子查询支持 `{ id?, command, args?, mall? }` 或 `{ id?, argv, mall? }`（`mall` 与 `args` 内 `--mall` 互斥；缺省 `id` 在命令唯一时取命令名，重复时取 `<command>#<序号>`；显式 `id` 须非空且唯一）。
 - 零重复校验与前置全量拦截：解析器通过 `registerCommands(..., { includeRun: false })` 为每条子查询创建全新的静默隔离 Commander 实例（`exitOverride`、`from: 'user'`，子查询级仅开放 `--mall <id>`），防止累加型参数串味并完整复用各命令的 `argParser`、`.choices()`、`.conflicts()`、`.requiredOption()` 与 `preAction` 钩子。所有计划校验在 `prepareOpts` 阶段（早于账号解析、租约与浏览器启动）执行，以下输入统一返回 `E_USAGE`（退出码 `2`，`xhr_count: 0`）：空/超限/非法 JSON 计划、重复 `id`、嵌套 `run`、未知命令、非法子选项、排除命令（`goods.publish` 与全部 `local`/`maintenance` 命令）、顶层 `--headed`、子查询内禁用的全局标志（`--account`、`--all-accounts`、`--headed`、`--json`、`--timeout`），以及 `--all-accounts` 组合中包含任意 `allowAllAccounts === false` 的写命令（`goods.update.*`）。
 - 会话内调度与串行屏障（`RUN_SCHEDULE_CATEGORIES`）：
-  - `concurrent_read`（权重 `1`）：普通只读查询按 `concurrency`（`1..4`，默认 `2`）在独立标签页（`context.newPage()` + 独立 `createPageSession` + 独立 `warnings[]` + 子 `correlation_id: ${parent}:q${index}` + 共享 `EndpointClient` 计数包装）上有界并发，结束后在 `finally` 回收标签页与页面会话。
+  - `concurrent_read`：普通只读查询按 `concurrency`（`1..4`，默认 `2`）在独立标签页（`context.newPage()` + 独立 `createPageSession` + 独立 `warnings[]` + 子 `correlation_id: ${parent}:q${index}` + 共享 `EndpointClient` 计数包装）上有界并发，结束后在 `finally` 回收标签页与页面会话。
   - 独占串行屏障（排空在途并发后独占执行）：`composite_read`（`diagnose.shop`、`goods.segment`）、`shops_list`（`shops.list`）、`write`（`goods.update.*`），以及跨店 `--mall` 切换和后续缺省 `--mall` 查询恢复至 `verifiedMallId`。
 - 退出码与特殊子命令透传：无写命令时按只读租约预算（上限 60 s）获取租约，含写命令时按写租约预算（15 s）；对 `goods.update.batch` 等通过 `{ data, meta: { exit_code: 6 | 7 } }` 报告部分/业务失败而不抛错的子命令，按 `meta.exit_code` 标记 `ok: false`、保留 `data` 并映射为 `E_BUSINESS` / `E_PARTIAL`；顶层聚合退出码与 v2 `results[]` 信封见 [envelope-errors-output.md](../infra/envelope-errors-output.md)。
 - `skills/pdd-cli/SKILL.md` 的 ```` ```bash ```` 示例块中，`pdd run` 必须使用点号命令名（`pdd run orders.list goods.list --json`）或 `--plan <plan.json|->`，避免被 `command-docs.test.js` 误解析为未注册子命令。

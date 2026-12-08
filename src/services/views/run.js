@@ -1,5 +1,4 @@
 import { ExitCodes, batchExitCode, errorToEnvelope, mapErrorToExit } from '../../infra/errors.js';
-import { appendUniqueWarnings, buildEnvelope } from '../../infra/output.js';
 import { text } from './_shared.js';
 
 export const RUN_VIEW_FIELDS = Object.freeze(['headline', 'results', 'summary', 'mall_id']);
@@ -76,6 +75,17 @@ function resolveItemStatus(command, rawItem, unwrapped) {
   return { ok: true, exitCode: ExitCodes.OK, error: null };
 }
 
+function mergeWarnings(...lists) {
+  const warnings = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const warning of list) {
+      if (warning && !warnings.includes(warning)) warnings.push(warning);
+    }
+  }
+  return warnings;
+}
+
 export function toRunResultItem(rawItem) {
   const command = String(rawItem?.command ?? '');
   const id = String(rawItem?.id ?? command);
@@ -83,9 +93,7 @@ export function toRunResultItem(rawItem) {
     ? unwrapSubResult(rawItem.result)
     : { data: rawItem?.data ?? null, meta: null, warnings: [] };
 
-  const warnings = [];
-  appendUniqueWarnings(warnings, rawItem?.warnings);
-  appendUniqueWarnings(warnings, unwrapped.warnings);
+  const warnings = mergeWarnings(rawItem?.warnings, unwrapped.warnings);
 
   const status = resolveItemStatus(command, rawItem, unwrapped);
   return {
@@ -147,22 +155,4 @@ export function toRunView(rawItems, { total, mallId } = {}) {
     exitCode: outcome.exitCode,
     xhrCount,
   };
-}
-
-export function buildRunEnvelope(rawItems, { total, mallId, meta = {}, debugOptions } = {}) {
-  const view = toRunView(rawItems, { total, mallId });
-  return buildEnvelope(
-    {
-      ok: view.ok,
-      command: 'run',
-      data: view.data,
-      error: view.error,
-      meta: {
-        ...meta,
-        exit_code: view.exitCode,
-        xhr_count: view.xhrCount,
-      },
-    },
-    debugOptions,
-  );
 }

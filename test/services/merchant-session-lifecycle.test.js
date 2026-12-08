@@ -217,6 +217,33 @@ describe('MerchantSession deterministic fast-fail and fast-path relogin', () => 
     }
   });
 
+  it('fails fast with zero browser launches and zero HTTPS requests when PASS_ID is scoped to /janus only (missing on /earth URLs)', async () => {
+    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
+    saveAuthStateSnapshot({
+      cookies: [{ name: 'PASS_ID', value: 'janus-only', domain: 'mms.pinduoduo.com', path: '/janus' }],
+      origins: [],
+    }, account.id);
+    const httpsSpy = mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: true });
+    const browser = createTrackedLiveBrowser();
+    const runtime = await createLiveSessionRuntime({ account, browser });
+
+    try {
+      await assert.rejects(
+        MerchantSession.open(runtime),
+        (err) => {
+          assert.equal(err.code, 'E_AUTH_EXPIRED');
+          assert.deepEqual(err.detail, { reason: 'auth_missing', verdict: 'rejected', http_status: null });
+          return true;
+        },
+      );
+      assert.equal(browser.openCalls.length, 0);
+      assert.equal(httpsSpy.mock.calls.length, 0);
+      assert.equal(loadAuthState(account.id).metadata.last_check.reason, 'auth_missing');
+    } finally {
+      await runtime.closeAll();
+    }
+  });
+
   it.each([
     { state: { status: 'blocked', reason: 'wrong_password' }, expectedCode: 'E_AUTH_RELOGIN_BLOCKED' },
     { state: { status: 'awaiting_human', reason: 'sms' }, expectedCode: 'E_AUTH_HUMAN_REQUIRED' },
@@ -576,6 +603,113 @@ describe('MerchantSession authoritative mallCtx, lazy PDD_HOME, isolated tabs, a
       }
       assert.ok(runtime.warnings.includes('auth_state_identity_mismatch'));
       assert.equal(loadAuthState(account.id).revision, 1);
+    } finally {
+      await runtime.closeAll();
+    }
+  });
+
+  it('retains cross-shop activeMallId and writeback guard when detectCurrentMall returns null or activeId null after switchMall', async () => {
+    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
+    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
+    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
+
+    const browser = createTrackedLiveBrowser();
+    const baseMall = createInMemoryMallPort({
+      currentMall: { id: '900001', name: 'Shop A' },
+      malls: [{ id: '900001', name: 'Shop A' }, { id: '900002', name: 'Shop B' }],
+    });
+    const switchSpy = vi.fn((...args) => baseMall.switchMall(...args));
+    let detectCount = 0;
+    const detectSpy = vi.fn(async () => {
+      detectCount += 1;
+      if (detectCount === 1) return null;
+      return { activeId: null, activeName: '', malls: [], source: null };
+    });
+    const mall = { ...baseMall, switchMall: switchSpy, detectCurrentMall: detectSpy };
+    const runtime = await createLiveSessionRuntime({ account, browser, mall });
+
+    try {
+      const session = await MerchantSession.open(runtime);
+      try {
+        const switchedCtx = await session.run(
+          {
+            name: 'orders.list',
+            needsAuth: true,
+            needsMall: 'switch',
+            run: async (ctx) => {
+              await ctx.context.addCookies([{ name: 'pdd_auth_extra', value: 'cross-shop-cookie', domain: '.pinduoduo.com', path: '/' }]);
+              return ctx.mallCtx;
+            },
+          },
+          { mall: '900002' },
+        );
+        assert.equal(switchedCtx.activeId, '900002');
+        assert.equal(session.activeMallId, '900002');
+        assert.equal(session.crossShopSwitched, true);
+
+        const restoredCtx = await session.run(
+          { name: 'goods.list', needsAuth: true, needsMall: 'switch', run: async (ctx) => ctx.mallCtx },
+          {},
+        );
+        assert.equal(restoredCtx.activeId, '900001');
+        assert.equal(session.activeMallId, '900001');
+        assert.deepEqual(switchSpy.mock.calls.map((call) => call[1]), ['900002', '900001']);
+      } finally {
+        await session.close({ persist: true });
+      }
+      assert.equal(runtime.warnings.includes('auth_state_identity_mismatch'), true);
+      assert.equal(browser.snapshotCalls.length, 0);
+      assert.equal(loadAuthState(account.id).revision, 1);
+    } finally {
+      await runtime.closeAll();
+    }
+  });
+
+  it('preserves activeId and activeName across shops.list when detectCurrentMall misses so same-shop --mall still returns valid mallCtx', async () => {
+    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
+    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
+    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
+
+    const browser = createTrackedLiveBrowser();
+    const baseMall = createInMemoryMallPort({
+      currentMall: { id: '900001', name: 'Shop A' },
+      malls: [{ id: '900001', name: 'Shop A' }, { id: '900002', name: 'Shop B' }],
+    });
+    const switchSpy = vi.fn((...args) => baseMall.switchMall(...args));
+    const detectSpy = vi.fn(async () => ({
+      activeId: null,
+      activeName: '',
+      malls: [
+        { id: '900001', name: 'Shop A', is_current: false },
+        { id: '900002', name: 'Shop B', is_current: false },
+      ],
+      source: null,
+    }));
+    const mall = { ...baseMall, switchMall: switchSpy, detectCurrentMall: detectSpy };
+    const runtime = await createLiveSessionRuntime({ account, browser, mall });
+
+    try {
+      const session = await MerchantSession.open(runtime);
+      try {
+        const shopsCtx = await session.run(
+          { name: 'shops.list', needsAuth: true, needsMall: 'current', run: async (ctx) => ctx.mallCtx },
+          {},
+        );
+        assert.equal(shopsCtx.activeId, '900001');
+        assert.equal(shopsCtx.activeName, 'Shop A');
+        assert.equal(shopsCtx.malls.length, 2);
+
+        const sameMallCtx = await session.run(
+          { name: 'goods.list', needsAuth: true, needsMall: 'switch', run: async (ctx) => ctx.mallCtx },
+          { mall: '900001' },
+        );
+        assert.equal(sameMallCtx.activeId, '900001');
+        assert.equal(sameMallCtx.activeName, 'Shop A');
+        assert.equal(switchSpy.mock.calls.length, 0);
+        assert.deepEqual(browser.pageGotos, [PDD_HOME]);
+      } finally {
+        await session.close({ persist: true });
+      }
     } finally {
       await runtime.closeAll();
     }

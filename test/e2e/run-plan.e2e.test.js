@@ -232,6 +232,16 @@ describe('pdd run subprocess Fixture E2E', () => {
     assert.equal(res.envelope.data.results[1].data.mall_id, '900001');
   });
 
+  it('emits unused_flag_mall warning when top-level --mall is passed to pdd run', () => {
+    const res = runCli(['--mall', '900002', 'run', 'orders.list'], {
+      fixtures: createFactFixtures(),
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.envelope.ok, true);
+    assert.equal(res.envelope.meta.warnings.includes('unused_flag_mall'), true);
+    assert.equal(res.envelope.data.mall_id, '900001');
+  });
+
   it('supports --all-accounts with stdin plan read once and propagates exit 7 preserving partial sub-query data', async () => {
     const plan = JSON.stringify([
       { command: 'orders.list' },
