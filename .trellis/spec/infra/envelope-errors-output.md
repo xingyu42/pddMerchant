@@ -68,8 +68,14 @@ Exit codes：
 - List-like commands MUST use `{ headline, items, total, ...context }`; `data` is never a top-level array。
 - Upstream objects MUST NOT reach `data`; services project them through whitelist views in `src/services/views/`。
 - `data` MUST NOT use `data` / `meta` / `warnings` as top-level keys (reserved by `normalizeRunResult`); warnings travel via the `{ data, warnings }` return shape。
-- Batch envelopes (`--all-accounts`): `data = { headline, accounts: { <slug>: { ok, data | error, latency_ms } }, summary }`; each `accounts.<slug>.data` is that command's v2 data。
-- Error envelopes are outside the `data` contract: `data` is `null`, and `error.detail` MAY keep internal codes (e.g. doctor `logged_in.detail.verdict: 'indeterminate'`) for diagnosis。
+- Batch envelopes (`--all-accounts`, `buildBatchEnvelope` / `collectBatchRawEntries` / `batchRenderer`): `data = { headline, accounts: { <slug>: { ok, data?, error?, latency_ms } }, summary: { total_accounts, attempted, succeeded, failed } }`; pure success items keep `{ ok: true, data, latency_ms }` and pure failure items keep `{ ok: false, error, latency_ms }`, while partial account outcomes carrying both non-null `data` and non-null `error` (such as `pdd run` returning exit code `7`) preserve **both** `data` and `error` (both passed through `stripRaw` and `debugRaw` capture). `resolveBatchError` emits `E_PARTIAL` when `succeeded > 0` or any account reports `exit_code === 7` / `error.code === 'E_PARTIAL'`, and `E_BATCH_ALL_FAILED` when all accounts fail outright; `batchExitCode` honors non-zero `exit_code` (including `ExitCodes.PARTIAL = 7`) on both `ok: false` and non-throwing `ok: true` entries via the shared `SEVERITY` table `{ 3: 6, 4: 5, 5: 4, 6: 3, 1: 2, 2: 1, 0: 0, 7: 7 }`.
+- Multi-query execution plan envelopes (`pdd run`, `src/services/views/run.js` `toRunView` / `buildRunEnvelope`):
+  - `data = { headline, results, summary, mall_id }` (`RUN_VIEW_FIELDS`), with `summary = { total, attempted, succeeded, failed }` (`RUN_SUMMARY_FIELDS`).
+  - `results[]` preserves input order and every entry carries exact 9 `snake_case` keys (`RUN_RESULT_ITEM_FIELDS`): `{ id, command, ok, exit_code, data, error, warnings, latency_ms, xhr_count }`. Non-throwing commands with non-zero `meta.exit_code` (such as `goods.update.batch` returning `6` or `7`) are normalized as `ok: false` with `data` preserved and mapped `error` (`E_BUSINESS` / `E_PARTIAL`). `meta.xhr_count` equals the sum of all item `xhr_count` values.
+  - All succeeded (`attempted === total && failed === 0 && !anyPartial`): `ok: true`, `error: null`, `meta.exit_code: 0`.
+  - Partial outcome (`succeeded > 0 || anyPartial`, including interrupted plans with `attempted < total` or a single `goods.update.batch` exit `7`): `ok: false`, full `data` preserved, `error: { code: 'E_PARTIAL', message }`, `meta.exit_code: 7` (`ExitCodes.PARTIAL`).
+  - All failed (`succeeded === 0 && !anyPartial`): `ok: false`, full `data` preserved, `error: { code: 'E_RUN_ALL_FAILED', message }`, `meta.exit_code: batchExitCode(results)` (highest-severity exit code from `SEVERITY`, or `ExitCodes.GENERAL` when `attempted === 0`).
+- Standard single-command error envelopes are outside the `data` contract: `data` is `null`, and `error.detail` MAY keep internal codes (e.g. doctor `logged_in.detail.verdict: 'indeterminate'`) for diagnosis. Multi-result envelopes (`--all-accounts` and `pdd run`) retain structured v2 `data` alongside `error` when `ok: false`.
 - `--json` stdout MUST be one JSON line and parse as a single envelope。
 - Human diagnostics, raw debug and logs MUST NOT write to stdout in JSON mode。
 - Human (non-`--json`) rendering prints `data.headline` first, renders `data.items` as a row table (headers = union of row keys) and remaining keys as a key/value table; batch rendering prints the batch headline before per-account blocks。
@@ -88,7 +94,8 @@ Exit codes：
 | rate limit/cooldown       | `ok: false`, rate-limit error, exit code 4                          |
 | network/timeout           | `ok: false`, network error, exit code 5                             |
 | platform business failure | `ok: false`, business error, exit code 6                            |
-| partial batch             | partial envelope semantics, exit code 7, warnings/details preserved |
+| partial batch / partial `pdd run` | `ok: false`, full `data` preserved, `error.code: 'E_PARTIAL'`, exit code `7`, warnings/details preserved |
+| all-failed `pdd run` | `ok: false`, full `data` preserved, `error.code: 'E_RUN_ALL_FAILED'`, exit code = highest-severity sub-error via `SEVERITY` |
 
 Password relogin errors（`src/infra/errors.js`，全部 exit 3；场景见 [auth-mall-context.md](../adapter/auth-mall-context.md) 第 9 节）：
 
@@ -135,7 +142,7 @@ Warning `account_action_required`：`{ code: 'account_action_required', account:
 
 ## 6. Tests Required
 
-- Output unit tests for success/error envelope shape and exit code mapping。
+- Output unit tests for success/error/batch/`pdd run` envelope shape and exit code mapping (`test/infra/output-v2.test.js`, `test/infra/errors.test.js`, `test/services/run-view.test.js`).
 - Smoke/e2e tests that parse stdout as exactly one JSON object under `--json`。
 - Error tests for `PddCliError` and unknown thrown errors。
 - Regression tests for `PDD_DEBUG_RAW=1` ensuring stderr only and redacted payload.
