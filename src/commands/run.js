@@ -31,7 +31,7 @@ export const run = withCommand({
   name: 'run',
   lifecycle: 'merchant',
   needsAuth: true,
-  needsMall: 'current',
+  needsMall: 'none',
   allowAllAccounts: true,
   async prepareOpts(opts) {
     const plan = await parsePlanFromOpts(opts);

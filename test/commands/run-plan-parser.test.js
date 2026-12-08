@@ -408,7 +408,6 @@ describe('eligibility rejection and scheduling policy classification', () => {
       assert.deepEqual(byCommand.get(cmd), {
         category: RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ,
         exclusive: false,
-        weight: 1,
         mutating: false,
       }, cmd);
     }
@@ -417,7 +416,6 @@ describe('eligibility rejection and scheduling policy classification', () => {
       assert.deepEqual(byCommand.get(cmd), {
         category: RUN_SCHEDULE_CATEGORIES.COMPOSITE_READ,
         exclusive: true,
-        weight: null,
         mutating: false,
       }, cmd);
     }
@@ -425,7 +423,6 @@ describe('eligibility rejection and scheduling policy classification', () => {
     assert.deepEqual(byCommand.get('shops.list'), {
       category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST,
       exclusive: true,
-      weight: null,
       mutating: false,
     });
 
@@ -435,7 +432,6 @@ describe('eligibility rejection and scheduling policy classification', () => {
       assert.deepEqual(byCommand.get(cmd), {
         category: RUN_SCHEDULE_CATEGORIES.WRITE,
         exclusive: true,
-        weight: null,
         mutating: true,
       }, cmd);
     }

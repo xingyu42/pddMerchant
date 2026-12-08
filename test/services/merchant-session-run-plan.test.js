@@ -117,7 +117,7 @@ function makeQuery({
     spec: { name: command, needsAuth: true, needsMall, run },
     opts: mall !== undefined ? { ...opts, mall } : { ...opts },
     mall,
-    schedule: { category, exclusive, weight: exclusive ? null : 1, mutating },
+    schedule: { category, exclusive, mutating },
   };
 }
 
@@ -401,6 +401,100 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       assert.equal(runtime.warnings.includes('auth_state_identity_mismatch'), true);
       assert.equal(browser.snapshotCalls.length, 0);
       assert.equal(loadAuthState(account.id).revision, 1);
+    } finally {
+      await runtime.closeAll();
+    }
+  });
+
+  it('retains cross-shop state, restores verifiedMallId, and blocks writeback when detectCurrentMall throws after switchMall', async () => {
+    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
+    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
+    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
+
+    const baseMall = createInMemoryMallPort({
+      currentMall: { id: '900001', name: 'Shop A' },
+      malls: [{ id: '900001', name: 'Shop A' }, { id: '900002', name: 'Shop B' }],
+    });
+    const switchSpy = vi.fn((...args) => baseMall.switchMall(...args));
+    let detectCalls = 0;
+    const detectSpy = vi.fn(async (...args) => {
+      detectCalls += 1;
+      if (detectCalls === 1) {
+        throw new PddCliError({ code: 'E_NETWORK', message: 'detect failed after switch', exitCode: ExitCodes.NETWORK });
+      }
+      return baseMall.detectCurrentMall(...args);
+    });
+    const mall = { ...baseMall, switchMall: switchSpy, detectCurrentMall: detectSpy };
+    const browser = createTrackedLiveBrowser();
+    const runtime = await createLiveRuntime({ account, browser, mall });
+
+    const queries = [
+      makeQuery({
+        index: 0, id: 'cross_fail', command: 'orders.list', mall: '900002',
+        run: async (ctx) => ({ mall_id: ctx.mallId }),
+      }),
+      makeQuery({
+        index: 1, id: 'restored_default', command: 'goods.list',
+        run: async (ctx) => {
+          await ctx.context.addCookies([{ name: 'pdd_auth_extra', value: 'mutated', domain: '.pinduoduo.com', path: '/' }]);
+          return { headline: ['restored'], mall_id: ctx.mallId };
+        },
+      }),
+    ];
+
+    try {
+      const session = await MerchantSession.open(runtime);
+      const outcome = await session.runPlan({ concurrency: 2, hasWrites: false, queries });
+      await session.close({ persist: true });
+
+      assert.equal(outcome.items[0].ok, false);
+      assert.equal(outcome.items[0].error.code, 'E_NETWORK');
+      assert.equal(outcome.items[1].ok, true);
+      assert.equal(outcome.items[1].data.mall_id, '900001');
+      assert.deepEqual(switchSpy.mock.calls.map((call) => call[1]), ['900002', '900001']);
+      assert.equal(session.crossShopSwitched, true);
+      assert.equal(runtime.warnings.includes('auth_state_identity_mismatch'), true);
+      assert.equal(browser.snapshotCalls.length, 0);
+      assert.equal(loadAuthState(account.id).revision, 1);
+    } finally {
+      await runtime.closeAll();
+    }
+  });
+
+  it('restores verifiedMallId for shops.list after a cross-shop switch even when shops.list opts include --mall', async () => {
+    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
+    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
+    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
+
+    const baseMall = createInMemoryMallPort({
+      currentMall: { id: '900001', name: 'Shop A' },
+      malls: [{ id: '900001', name: 'Shop A' }, { id: '900002', name: 'Shop B' }],
+    });
+    const switchSpy = vi.fn((...args) => baseMall.switchMall(...args));
+    const mall = { ...baseMall, switchMall: switchSpy };
+    const browser = createTrackedLiveBrowser();
+    const runtime = await createLiveRuntime({ account, browser, mall });
+
+    const queries = [
+      makeQuery({
+        index: 0, id: 'cross', command: 'orders.list', mall: '900002',
+        run: async (ctx) => ({ headline: ['cross'], mall_id: ctx.mallId }),
+      }),
+      makeQuery({
+        index: 1, id: 'shops', command: 'shops.list', category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST,
+        needsMall: 'current', mall: '900002',
+        run: async (ctx) => ({ headline: ['shops'], mall_id: ctx.mallId }),
+      }),
+    ];
+
+    try {
+      const session = await MerchantSession.open(runtime);
+      const outcome = await session.runPlan({ concurrency: 2, hasWrites: false, queries });
+      await session.close({ persist: true });
+
+      assert.equal(outcome.items[0].data.mall_id, '900002');
+      assert.equal(outcome.items[1].data.mall_id, '900001');
+      assert.deepEqual(switchSpy.mock.calls.map((call) => call[1]), ['900002', '900001']);
     } finally {
       await runtime.closeAll();
     }

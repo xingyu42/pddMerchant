@@ -62,7 +62,7 @@ async function executeUnauthenticatedLive(spec, runtime) {
   });
 }
 
-async function executeAuthenticatedSession(spec, runtime) {
+async function executeWithMerchantSession(spec, runtime, { runInSession, resolvePersist = () => true }) {
   const readOnly = typeof spec.isReadOnly === 'function'
     ? spec.isReadOnly(runtime.opts)
     : spec.allowAllAccounts !== false;
@@ -72,11 +72,10 @@ async function executeAuthenticatedSession(spec, runtime) {
   });
   let closed = false;
   try {
-    const result = await spec.runSession(session, runtime);
+    const result = await runInSession(session);
     runtime.verifiedMallId = session.verifiedMallId;
     runtime.selectedMallId = session.activeMallId;
-    const persist = result?.persist !== undefined ? Boolean(result.persist) : true;
-    await session.close({ persist });
+    await session.close({ persist: resolvePersist(result) });
     closed = true;
     appendActionWarnings(spec, runtime);
     return finalizeSuccess(spec, runtime, result);
@@ -87,45 +86,28 @@ async function executeAuthenticatedSession(spec, runtime) {
   }
 }
 
-async function executeSessionCommand(spec, runtime) {
+async function runWithErrorEnvelope(spec, runtime, operation) {
   try {
-    return await executeAuthenticatedSession(spec, runtime);
+    return await operation();
   } catch (err) {
     appendActionWarnings(spec, runtime);
     return finalizeError(spec, runtime, err);
   }
 }
 
-async function executeAuthenticatedLive(spec, runtime) {
-  const session = await MerchantSession.open(runtime, {
-    readOnly: spec.allowAllAccounts !== false,
-    headed: Boolean(runtime.opts?.headed),
-  });
-  let succeeded = false;
-  try {
-    const result = await session.run(spec, runtime.opts);
-    succeeded = true;
-    runtime.verifiedMallId = session.verifiedMallId;
-    runtime.selectedMallId = session.activeMallId;
-    await session.close({ persist: true });
-    appendActionWarnings(spec, runtime);
-    return finalizeSuccess(spec, runtime, result);
-  } finally {
-    if (!succeeded) {
-      try { await session.close({ persist: false }); } catch { /* Preserve primary command error. */ }
-    }
-  }
+async function executeSessionCommand(spec, runtime) {
+  return runWithErrorEnvelope(spec, runtime, () => executeWithMerchantSession(spec, runtime, {
+    runInSession: (session) => spec.runSession(session, runtime),
+    resolvePersist: (result) => (result?.persist !== undefined ? Boolean(result.persist) : true),
+  }));
 }
 
 async function executeLive(spec, runtime) {
-  try {
-    return spec.needsAuth
-      ? await executeAuthenticatedLive(spec, runtime)
-      : await executeUnauthenticatedLive(spec, runtime);
-  } catch (err) {
-    appendActionWarnings(spec, runtime);
-    return finalizeError(spec, runtime, err);
-  }
+  return runWithErrorEnvelope(spec, runtime, () => (spec.needsAuth
+    ? executeWithMerchantSession(spec, runtime, {
+        runInSession: (session) => session.run(spec, runtime.opts),
+      })
+    : executeUnauthenticatedLive(spec, runtime)));
 }
 
 async function executeWithoutBrowser(spec, runtime) {
@@ -217,6 +199,39 @@ function prepareSingleState({ normSpec, opts, composedRuntime, parentSignal, par
   return { ownsDeadline, runtime };
 }
 
+async function resolveSingleRuntime(spec, { providedRuntime, runtimeConfig, endpointState }) {
+  if (providedRuntime) return providedRuntime;
+  return composeCommandRuntime({
+    env: process.env,
+    runtimeConfigPolicy: spec.runtimeConfigPolicy ?? 'maintenance',
+    overrides: {
+      ...(runtimeConfig !== undefined ? { runtimeConfig } : {}),
+      ...(endpointState ? { endpointState } : {}),
+    },
+  });
+}
+
+async function resolveSingleAccount(normSpec, runtime) {
+  const skipAccount = normSpec.lifecycle === 'maintenance'
+    || (normSpec.needsBrowser === false && !normSpec.needsAuth && normSpec.needsAccount === 'none');
+  if (skipAccount) return null;
+  return resolveAccount(runtime.opts, normSpec.needsAuth, runtime.warnings, normSpec.needsAccount);
+}
+
+async function dispatchSingleCommand(normSpec, runtime) {
+  if (normSpec.needsMall === 'none' && runtime.opts.mall) {
+    runtime.log.warn({ mall: runtime.opts.mall }, 'command does not use --mall flag');
+    runtime.warnings.push('unused_flag_mall');
+  }
+  if (normSpec.needsBrowser === false && !normSpec.needsAuth) return executeWithoutBrowser(normSpec, runtime);
+  if (typeof normSpec.runSession === 'function') return executeSessionCommand(normSpec, runtime);
+  if (runtime.mode === 'fixture') {
+    const { executeFixture } = await import('./fixture-runtime.js');
+    return executeFixture(normSpec, runtime);
+  }
+  return executeLive(normSpec, runtime);
+}
+
 export async function executeSingle(spec, opts = {}, {
   emitResult = true,
   parentSignal,
@@ -226,43 +241,20 @@ export async function executeSingle(spec, opts = {}, {
   runtime: providedRuntime = null,
 } = {}) {
   const selfComposed = !providedRuntime;
-  const composedRuntime = providedRuntime ?? await composeCommandRuntime({
-    env: process.env,
-    runtimeConfigPolicy: spec.runtimeConfigPolicy ?? 'maintenance',
-    overrides: {
-      ...(runtimeConfig !== undefined ? { runtimeConfig } : {}),
-      ...(endpointState ? { endpointState } : {}),
-    },
-  });
+  const composedRuntime = await resolveSingleRuntime(spec, { providedRuntime, runtimeConfig, endpointState });
   const normSpec = normalizeSingleSpec(spec, opts);
   const { ownsDeadline, runtime } = prepareSingleState({
     normSpec, opts, composedRuntime, parentSignal, parentDeadline, runtimeConfig, endpointState, emitResult,
   });
 
   try {
-    const skipAccount = normSpec.lifecycle === 'maintenance'
-      || (normSpec.needsBrowser === false && !normSpec.needsAuth && normSpec.needsAccount === 'none');
     try {
-      runtime.accountCtx = skipAccount
-        ? null
-        : await resolveAccount(runtime.opts, normSpec.needsAuth, runtime.warnings, normSpec.needsAccount);
+      runtime.accountCtx = await resolveSingleAccount(normSpec, runtime);
     } catch (err) {
       if (emitResult) return finalizeError(normSpec, runtime, err);
       throw err;
     }
-
-    if (normSpec.needsMall === 'none' && runtime.opts.mall) {
-      runtime.log.warn({ mall: runtime.opts.mall }, 'command does not use --mall flag');
-      runtime.warnings.push('unused_flag_mall');
-    }
-
-    if (normSpec.needsBrowser === false && !normSpec.needsAuth) return await executeWithoutBrowser(normSpec, runtime);
-    if (typeof normSpec.runSession === 'function') return await executeSessionCommand(normSpec, runtime);
-    if (runtime.mode === 'fixture') {
-      const { executeFixture } = await import('./fixture-runtime.js');
-      return await executeFixture(normSpec, runtime);
-    }
-    return await executeLive(normSpec, runtime);
+    return await dispatchSingleCommand(normSpec, runtime);
   } finally {
     if (ownsDeadline) runtime.deadline?.dispose();
     if (selfComposed) await composedRuntime.closeAll();

@@ -362,6 +362,28 @@ describe('AuthPort mode-specific safeguards', () => {
     }, { scope: 'shop_read' });
     assert.equal(expiredZeroRes.verdict, 'rejected');
     assert.equal(expiredZeroRes.reason, 'auth_missing');
+
+    const janusOnlyRes = await authPort.checkMerchant({
+      cookies: [{ name: 'PASS_ID', value: 'janus-only', domain: 'mms.pinduoduo.com', path: '/janus' }],
+      origins: [],
+    }, { scope: 'shop_read' });
+    assert.equal(janusOnlyRes.verdict, 'rejected');
+    assert.equal(janusOnlyRes.reason, 'auth_missing');
+    assert.equal(janusOnlyRes.http_status, null);
+    assert.equal(janusOnlyRes.authoritative, true);
+    assert.equal(Object.hasOwn(janusOnlyRes, 'candidate'), false);
+
+    const missingAuditRes = await authPort.checkMerchant({
+      cookies: [
+        { name: 'PASS_ID', value: 'scoped-pass', domain: 'mms.pinduoduo.com', path: '/janus' },
+        { name: 'PASS_ID', value: 'scoped-pass', domain: 'mms.pinduoduo.com', path: '/earth/api/mallInfo/querySimpleCredential' },
+      ],
+      origins: [],
+    }, { scope: 'shop_read' });
+    assert.equal(missingAuditRes.verdict, 'rejected');
+    assert.equal(missingAuditRes.reason, 'auth_missing');
+    assert.equal(missingAuditRes.http_status, null);
+    assert.equal(missingAuditRes.authoritative, true);
     assert.equal(httpsSpy.mock.calls.length, 0);
   });
 

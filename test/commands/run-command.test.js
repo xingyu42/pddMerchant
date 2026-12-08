@@ -156,6 +156,41 @@ describe('pdd run command: pre-auth validation, live session execution, and --al
     }
   });
 
+  it('emits unused_flag_mall warning when top-level --mall is passed to pdd run', async () => {
+    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
+    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
+    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
+
+    const browser = createInMemoryBrowserRuntime();
+    const transport = makeOrderGoodsTransport();
+    const { streams } = makeMemoryStreams();
+    const runtime = await composeCommandRuntime({
+      mode: 'live',
+      runtimeConfigPolicy: 'maintenance',
+      env: {},
+      streams,
+      overrides: {
+        browser,
+        mall: createInMemoryMallPort({ currentMall: { id: '900001', name: 'Shop A' } }),
+        endpointTransport: transport,
+        runtimeConfig: {
+          rateLimitQps: 100, rateLimitBurst: 100, cooldownThreshold: 3, cooldownMs: 60_000, mallIdStrictParse: true,
+        },
+      },
+    });
+
+    try {
+      assert.equal(runCommand.spec.needsMall, 'none');
+      const envelope = await runCommand({ commands: ['orders.list'], mall: '900002', json: true }, { runtime });
+      assertEnvelopeShape(envelope, { ok: true, command: 'run', exitCode: 0, hasData: true, hasError: false });
+      assert.equal(envelope.meta.warnings.includes('unused_flag_mall'), true);
+      assert.equal(envelope.data.mall_id, '900001');
+      assert.equal(envelope.data.results[0].data.mall_id, '900001');
+    } finally {
+      await runtime.closeAll();
+    }
+  });
+
   it('uses 15s write lease cap for write plans and 60s readonly lease cap for read-only plans', async () => {
     vi.useFakeTimers();
     try {

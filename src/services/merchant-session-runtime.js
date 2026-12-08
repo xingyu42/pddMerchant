@@ -311,13 +311,48 @@ function recordUnusedMallFlag(runtime, mallFlag, warnings) {
   warnings.push('unused_flag_mall');
 }
 
+function mergeDetectedMallCtx(detected, fallbackCtx) {
+  if (detected?.activeId) return detected;
+  if (!fallbackCtx) return detected ?? null;
+  const malls = Array.isArray(detected?.malls) && detected.malls.length > 0
+    ? detected.malls
+    : (fallbackCtx.malls ?? []);
+  return buildMallContext({
+    activeId: fallbackCtx.activeId,
+    activeName: detected?.activeName || fallbackCtx.activeName || '',
+    malls,
+    source: fallbackCtx.source ?? detected?.source ?? null,
+  });
+}
+
+function applySwitchedMallState(state, targetId, switchResult, fallbackSource) {
+  const targetMallId = String(targetId);
+  const fallbackCtx = targetMallId === state.verifiedMallId && state.defaultMallCtx
+    ? state.defaultMallCtx
+    : buildMallContext({
+        activeId: targetMallId,
+        activeName: switchResult?.name ?? '',
+        malls: [],
+        source: switchResult?.source ?? fallbackSource,
+      });
+  state.currentMallCtx = fallbackCtx;
+  state.activeMallId = targetMallId;
+  if (state.verifiedMallId != null && targetMallId !== state.verifiedMallId) {
+    state.crossShopSwitched = true;
+  }
+  return fallbackCtx;
+}
+
 async function switchLiveMall(state, page, targetId) {
   const { runtime } = state;
   await page.goto(PDD_HOME, { waitUntil: 'domcontentloaded', timeout: budgetMs(runtime, 60000) });
-  await runtime.ports.mall.switchMall(page, targetId, { strict: runtime.runtimeConfig?.mallIdStrictParse });
+  const switchResult = await runtime.ports.mall.switchMall(page, targetId, {
+    strict: runtime.runtimeConfig?.mallIdStrictParse,
+  });
+  const fallbackCtx = applySwitchedMallState(state, targetId, switchResult, 'switch');
   const detected = await runtime.ports.mall.detectCurrentMall(page);
-  state.currentMallCtx = detected ?? state.defaultMallCtx;
-  state.activeMallId = state.currentMallCtx?.activeId ?? targetId;
+  state.currentMallCtx = mergeDetectedMallCtx(detected, fallbackCtx);
+  state.activeMallId = state.currentMallCtx?.activeId ?? String(targetId);
   if (state.verifiedMallId != null && state.activeMallId !== state.verifiedMallId) {
     state.crossShopSwitched = true;
   }
@@ -330,22 +365,25 @@ async function resolveFixtureQueryMall(state, spec, subOpts) {
   if (!mallPort) return state.currentMallCtx;
 
   if (spec.name === 'shops.list') {
-    if (state.verifiedMallId != null && state.activeMallId !== state.verifiedMallId && !subOpts?.mall) {
+    if (state.verifiedMallId != null && state.activeMallId !== state.verifiedMallId) {
       await mallPort.switchMall(null, state.verifiedMallId, { strict: runtime.runtimeConfig?.mallIdStrictParse });
+      applySwitchedMallState(state, state.verifiedMallId, null, 'mock');
     }
-    const detected = await tryAsync(() => mallPort.detectCurrentMall(null), state.currentMallCtx);
-    state.currentMallCtx = detected;
-    state.activeMallId = detected?.activeId ?? state.activeMallId;
-    return detected;
+    const detected = await tryAsync(() => mallPort.detectCurrentMall(null), null);
+    const merged = mergeDetectedMallCtx(detected, state.currentMallCtx ?? state.defaultMallCtx);
+    state.currentMallCtx = merged;
+    state.activeMallId = merged?.activeId ?? state.activeMallId;
+    return merged;
   }
 
   if (spec.needsMall === 'switch' && subOpts?.mall) {
     const validatedId = requireMallId(subOpts.mall, { strict: runtime.runtimeConfig?.mallIdStrictParse });
     if (validatedId === state.activeMallId) return state.currentMallCtx;
-    await mallPort.switchMall(null, validatedId, { strict: runtime.runtimeConfig?.mallIdStrictParse });
+    const switchResult = await mallPort.switchMall(null, validatedId, { strict: runtime.runtimeConfig?.mallIdStrictParse });
+    const fallbackCtx = applySwitchedMallState(state, validatedId, switchResult, 'mock');
     const detected = await tryAsync(() => mallPort.detectCurrentMall(null), null);
-    state.currentMallCtx = detected ?? buildMallContext({ activeId: validatedId, activeName: '', malls: [], source: 'mock' });
-    state.activeMallId = state.currentMallCtx.activeId;
+    state.currentMallCtx = mergeDetectedMallCtx(detected, fallbackCtx);
+    state.activeMallId = state.currentMallCtx?.activeId ?? validatedId;
     if (state.verifiedMallId != null && state.activeMallId !== state.verifiedMallId) {
       state.crossShopSwitched = true;
     }
@@ -354,8 +392,9 @@ async function resolveFixtureQueryMall(state, spec, subOpts) {
 
   if (state.crossShopSwitched && state.verifiedMallId != null && state.activeMallId !== state.verifiedMallId) {
     await mallPort.switchMall(null, state.verifiedMallId, { strict: runtime.runtimeConfig?.mallIdStrictParse });
-    const restored = await tryAsync(() => mallPort.detectCurrentMall(null), state.defaultMallCtx);
-    state.currentMallCtx = restored ?? state.defaultMallCtx;
+    const fallbackCtx = applySwitchedMallState(state, state.verifiedMallId, null, 'mock');
+    const restored = await tryAsync(() => mallPort.detectCurrentMall(null), null);
+    state.currentMallCtx = mergeDetectedMallCtx(restored, fallbackCtx);
     state.activeMallId = state.currentMallCtx?.activeId ?? state.verifiedMallId;
   }
   return state.currentMallCtx;
@@ -364,14 +403,15 @@ async function resolveFixtureQueryMall(state, spec, subOpts) {
 async function resolveLiveQueryMall(state, spec, subOpts, page) {
   const { runtime } = state;
   if (spec.name === 'shops.list') {
-    if (state.verifiedMallId != null && state.activeMallId !== state.verifiedMallId && !subOpts?.mall) {
+    if (state.verifiedMallId != null && state.activeMallId !== state.verifiedMallId) {
       return switchLiveMall(state, page, state.verifiedMallId);
     }
     await page.goto(PDD_HOME, { waitUntil: 'domcontentloaded', timeout: budgetMs(runtime, 60000) });
     const detected = await runtime.ports.mall.detectCurrentMall(page);
-    state.currentMallCtx = detected;
-    state.activeMallId = detected?.activeId ?? state.activeMallId;
-    return detected;
+    const merged = mergeDetectedMallCtx(detected, state.currentMallCtx ?? state.defaultMallCtx);
+    state.currentMallCtx = merged;
+    state.activeMallId = merged?.activeId ?? state.activeMallId;
+    return merged;
   }
 
   if (spec.needsMall === 'switch' && subOpts?.mall) {
