@@ -62,6 +62,40 @@ async function executeUnauthenticatedLive(spec, runtime) {
   });
 }
 
+async function executeAuthenticatedSession(spec, runtime) {
+  const readOnly = typeof spec.isReadOnly === 'function'
+    ? spec.isReadOnly(runtime.opts)
+    : spec.allowAllAccounts !== false;
+  const session = await MerchantSession.open(runtime, {
+    readOnly,
+    headed: Boolean(runtime.opts?.headed),
+  });
+  let closed = false;
+  try {
+    const result = await spec.runSession(session, runtime);
+    runtime.verifiedMallId = session.verifiedMallId;
+    runtime.selectedMallId = session.activeMallId;
+    const persist = result?.persist !== undefined ? Boolean(result.persist) : true;
+    await session.close({ persist });
+    closed = true;
+    appendActionWarnings(spec, runtime);
+    return finalizeSuccess(spec, runtime, result);
+  } finally {
+    if (!closed) {
+      try { await session.close({ persist: false }); } catch { /* Preserve primary command error. */ }
+    }
+  }
+}
+
+async function executeSessionCommand(spec, runtime) {
+  try {
+    return await executeAuthenticatedSession(spec, runtime);
+  } catch (err) {
+    appendActionWarnings(spec, runtime);
+    return finalizeError(spec, runtime, err);
+  }
+}
+
 async function executeAuthenticatedLive(spec, runtime) {
   const session = await MerchantSession.open(runtime, {
     readOnly: spec.allowAllAccounts !== false,
@@ -223,6 +257,7 @@ export async function executeSingle(spec, opts = {}, {
     }
 
     if (normSpec.needsBrowser === false && !normSpec.needsAuth) return await executeWithoutBrowser(normSpec, runtime);
+    if (typeof normSpec.runSession === 'function') return await executeSessionCommand(normSpec, runtime);
     if (runtime.mode === 'fixture') {
       const { executeFixture } = await import('./fixture-runtime.js');
       return await executeFixture(normSpec, runtime);

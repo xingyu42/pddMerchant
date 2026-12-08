@@ -81,9 +81,15 @@ function parseCliResult(result) {
 
 export function runCli(args, options) {
   const sandbox = seededSandbox(options);
+  const env = options?.env ? { ...sandbox.env, ...options.env } : sandbox.env;
   try {
     return parseCliResult(spawnSync(process.execPath, cliArgs(args), {
-      cwd: options?.cwd ?? projectRoot, env: sandbox.env, encoding: 'utf8', timeout: CLI_TIMEOUT_MS, maxBuffer: CLI_MAX_BUFFER,
+      cwd: options?.cwd ?? projectRoot,
+      env,
+      encoding: 'utf8',
+      timeout: CLI_TIMEOUT_MS,
+      maxBuffer: CLI_MAX_BUFFER,
+      ...(options?.input !== undefined ? { input: options.input } : {}),
     }));
   } finally {
     sandbox.dispose();
@@ -92,9 +98,10 @@ export function runCli(args, options) {
 
 // 异步启动 node 子进程并收集输出，结果形状与 spawnSync 一致（stdout / stderr / status / signal / error）。
 // 等待期间事件循环保持空闲，it.concurrent 用例的子进程因此能分摊到多核。
-export function spawnNode(args, { cwd = projectRoot, env, timeoutMs = CLI_TIMEOUT_MS } = {}) {
+export function spawnNode(args, { cwd = projectRoot, env, timeoutMs = CLI_TIMEOUT_MS, input } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, args, { cwd, env, windowsHide: true });
+    if (input !== undefined) child.stdin.end(input);
     const output = { stdout: '', stderr: '' };
     let error;
     for (const stream of ['stdout', 'stderr']) {
@@ -116,8 +123,13 @@ export function spawnNode(args, { cwd = projectRoot, env, timeoutMs = CLI_TIMEOU
 // 与 runCli 同一沙箱、同一断言，子进程异步等待。
 export async function runCliAsync(args, options) {
   const sandbox = seededSandbox(options);
+  const env = options?.env ? { ...sandbox.env, ...options.env } : sandbox.env;
   try {
-    return parseCliResult(await spawnNode(cliArgs(args), { cwd: options?.cwd ?? projectRoot, env: sandbox.env }));
+    return parseCliResult(await spawnNode(cliArgs(args), {
+      cwd: options?.cwd ?? projectRoot,
+      env,
+      input: options?.input,
+    }));
   } finally {
     sandbox.dispose();
   }

@@ -10,7 +10,9 @@ function normalizeRunResult(result) {
   const hasReservedShape = 'data' in result || 'meta' in result || 'warnings' in result;
   if (hasReservedShape) {
     return {
+      ok: result.ok,
       data: result.data ?? null,
+      error: result.error,
       meta: result.meta,
       warnings: result.warnings,
     };
@@ -49,12 +51,13 @@ function emitOnce(envelope, runtime, renderer) {
 }
 
 export function finalizeSuccess(spec, runtime, result) {
-  const { data, meta: extraMeta, warnings: resultWarnings } = normalizeRunResult(result);
+  const { ok, data, error, meta: extraMeta, warnings: resultWarnings } = normalizeRunResult(result);
   const commandName = resolveCommandName(spec, runtime.opts);
   const envelope = buildEnvelope({
-    ok: true,
+    ok: ok === undefined ? true : Boolean(ok),
     command: commandName,
     data,
+    ...(error !== undefined ? { error } : {}),
     meta: {
       latency_ms: Math.max(0, nowMs(runtime) - runtime.startedAt),
       warnings: [...runtime.warnings, ...(resultWarnings ?? [])],
