@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'vitest';
 import { authHumanRequired, reloginBlocked, reloginFailed, passwordLoginFormChanged, errorToEnvelope } from '../../src/infra/errors.js';
-import { daemonNotRunning, daemonStartTimeout, daemonStopTimeout, consolePortInUse, PddCliError, mapErrorToExit } from '../../src/infra/errors.js';
+import { daemonNotRunning, daemonStartTimeout, daemonStopTimeout, consolePortInUse, PddCliError, mapErrorToExit, batchExitCode, ExitCodes } from '../../src/infra/errors.js';
 
 it.each([
   [authHumanRequired, 'E_AUTH_HUMAN_REQUIRED', '账号登录需要人工完成验证', '执行 pdd daemon link 获取控制台链接并转给用户；不要在聊天中索要密码'],
@@ -47,4 +47,26 @@ it.each([daemonStopTimeout, consolePortInUse])('whitelists numeric and fixed-rea
   assert.deepEqual(error.detail, {});
   assert.equal(JSON.stringify(errorToEnvelope('daemon.test', error)).includes('private'), false);
   assert.deepEqual(factory({ pid: -1, port: 1.5 }).detail, {});
+});
+
+it('computes batchExitCode across all-ok, mixed, partial-only, non-throwing partial, and all-failed outcomes', () => {
+  assert.equal(batchExitCode({ a: { ok: true }, b: { ok: true, exit_code: 0 } }), ExitCodes.OK);
+  assert.equal(batchExitCode({ a: { ok: true }, b: { ok: false, exit_code: ExitCodes.NETWORK } }), ExitCodes.PARTIAL);
+  assert.equal(batchExitCode({ a: { ok: false, exit_code: ExitCodes.PARTIAL } }), ExitCodes.PARTIAL);
+  assert.equal(batchExitCode({ a: { ok: true, exit_code: ExitCodes.PARTIAL } }), ExitCodes.PARTIAL);
+  assert.equal(
+    batchExitCode({
+      a: { ok: false, exit_code: ExitCodes.PARTIAL },
+      b: { ok: false, exit_code: ExitCodes.AUTH },
+    }),
+    ExitCodes.PARTIAL,
+  );
+  assert.equal(
+    batchExitCode({
+      a: { ok: false, exit_code: ExitCodes.BUSINESS },
+      b: { ok: false, exit_code: ExitCodes.AUTH },
+      c: { ok: false, exit_code: ExitCodes.NETWORK },
+    }),
+    ExitCodes.AUTH,
+  );
 });

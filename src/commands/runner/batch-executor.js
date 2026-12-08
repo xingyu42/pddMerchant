@@ -224,5 +224,11 @@ export function withCommand(rawSpec) {
   }
   executeCommand.runtimeConfigPolicy = spec.runtimeConfigPolicy;
   executeCommand.lifecycle = spec.lifecycle;
+  Object.defineProperty(executeCommand, 'spec', {
+    value: spec,
+    enumerable: true,
+    writable: false,
+    configurable: false,
+  });
   return executeCommand;
 }

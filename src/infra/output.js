@@ -199,9 +199,9 @@ function buildBatchMeta(batchMeta) {
 
 function collectBatchRawEntries(entries) {
   const rawEntries = [];
-  for (const [slug, r] of entries) {
-    if (r.ok) collectRawEntries(r.data, `accounts.${slug}`, rawEntries, new WeakSet());
-    else collectRawEntries(r.error, `accounts.${slug}.error`, rawEntries, new WeakSet());
+  for (const [slug, result] of entries) {
+    if (result.ok || result.data != null) collectRawEntries(result.data, `accounts.${slug}`, rawEntries, new WeakSet());
+    if (!result.ok || result.error != null) collectRawEntries(result.error, `accounts.${slug}.error`, rawEntries, new WeakSet());
   }
   return rawEntries;
 }
@@ -367,9 +367,20 @@ function batchHeadline(total, succeeded, failed) {
   return [`${total} 个账号：成功 ${succeeded}，失败 ${failed}`];
 }
 
+function resolveBatchError(entries, succeeded, failed) {
+  if (failed === 0) return null;
+  const anyPartial = entries.some(([, result]) => (
+    result.exit_code === 7 || result.meta?.exit_code === 7 || result.error?.code === 'E_PARTIAL'
+  ));
+  if (succeeded > 0 || anyPartial) {
+    return { code: 'E_PARTIAL', message: `${failed}/${entries.length} accounts failed` };
+  }
+  return { code: 'E_BATCH_ALL_FAILED', message: 'all accounts failed' };
+}
+
 function buildBatchEnvelope(name, accountResults, batchMeta = {}, options = {}) {
   const entries = Object.entries(accountResults);
-  const succeeded = entries.filter(([, r]) => r.ok).length;
+  const succeeded = entries.filter(([, result]) => result.ok).length;
   const failed = entries.length - succeeded;
   const meta = buildBatchMeta(batchMeta);
 
@@ -378,25 +389,20 @@ function buildBatchEnvelope(name, accountResults, batchMeta = {}, options = {}) 
   }
 
   const accounts = {};
-  for (const [slug, r] of entries) {
+  for (const [slug, result] of entries) {
+    const includeData = result.ok || result.data != null;
+    const includeError = !result.ok || result.error != null;
     accounts[slug] = {
-      ok: r.ok,
+      ok: result.ok,
       // 失败侧 error 同样过 stripRaw：本函数返回值即 envelope 边界（emit 的二次剥离只兜底 stdout）
-      ...(r.ok ? { data: stripRaw(r.data) } : { error: stripRaw(r.error) }),
-      latency_ms: r.latency_ms ?? r.meta?.latency_ms ?? 0,
+      ...(includeData ? { data: stripRaw(result.data) } : {}),
+      ...(includeError ? { error: stripRaw(result.error) } : {}),
+      latency_ms: result.latency_ms ?? result.meta?.latency_ms ?? 0,
     };
   }
 
-  const allOk = failed === 0;
-  let error = null;
-  if (failed > 0 && succeeded > 0) {
-    error = { code: 'E_PARTIAL', message: `${failed}/${entries.length} accounts failed` };
-  } else if (failed > 0 && succeeded === 0) {
-    error = { code: 'E_BATCH_ALL_FAILED', message: 'all accounts failed' };
-  }
-
   return {
-    ok: allOk,
+    ok: failed === 0,
     command: name,
     data: {
       headline: batchHeadline(entries.length, succeeded, failed),
@@ -408,7 +414,7 @@ function buildBatchEnvelope(name, accountResults, batchMeta = {}, options = {}) 
         failed,
       },
     },
-    error,
+    error: resolveBatchError(entries, succeeded, failed),
     meta,
   };
 }
@@ -426,7 +432,7 @@ function batchRenderer(accountEnvelopes, { useColor }) {
       : statusLabel;
     lines.push(`${statusText}  ${env.command || ''}`.trim());
 
-    if (env.ok && env.data != null) lines.push(...renderDataLines(env.data));
+    if (env.data != null) lines.push(...renderDataLines(env.data));
 
     if (env.error) {
       lines.push(renderError(env, { useColor }));
