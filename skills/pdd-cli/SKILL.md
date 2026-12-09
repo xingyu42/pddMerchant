@@ -72,7 +72,7 @@ pdd run --plan <plan.json|-> [--concurrency 3] --json                  # 从文�
 }
 ```
 
-- **调度方式**：普通只读查询按 `--concurrency 1..4`（默认 `3`，CLI 参数优先于计划内 `concurrency`）有界并发；复合报表（`diagnose.shop`、`goods.segment`）、`shops.list`、写命令（`goods.update.*`）与跨店 `--mall` 切换经独占串行屏障执行。
+- **调度方式**：全部常规只读查询（含 `diagnose.shop`、`goods.segment`）按 `--concurrency 1..4`（默认 `3`，CLI 参数优先于计划内 `concurrency`）有界并发并共享主标签页，同会话内重叠的只读请求自动 singleflight 去重缓存；`shops.list`、写命令（`goods.update.*`）与跨店 `--mall` 切换经独占串行屏障执行并清空读缓存。
 - **计划写法与前置校验**：`--plan <file|->` 与位置命令互斥（文件按当前工作目录解析，`-` 从 stdin 读取）；每条子查询支持 `command + args?` 或 `argv`，可选 `id`（省略时唯一取命令名、重复取 `<command>#<序号>`）与 `mall`（与 `args` 内 `--mall` 互斥）。全部子查询在启动浏览器前完成参数校验，非法计划直接返回 `E_USAGE`（退出码 `2`、`xhr_count: 0`）。
 - **适用范围**：支持常规商家命令；排除 `goods.publish`、嵌套 `run`、顶层 `--headed`、子查询内全局标志（`--account`/`--all-accounts`/`--headed`/`--json`/`--timeout`）以及本地/维护命令（`login`、`doctor`、`account.*`、`config.*`、`daemon.*`、`goods.cost.*`、`goods.source.fetch`）。配合 `--all-accounts` 时仅允许只读计划。
 

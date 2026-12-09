@@ -20,6 +20,7 @@ function normalizeSkuList(list) {
 
 export const GOODS_LIST = {
   name: 'goods.list',
+  readOnly: true,
   fixtureListKey: 'result.goods_list',
   strategy: 'page-api',
   nav: { url: PDD_HOME },
@@ -168,6 +169,7 @@ export const GOODS_UPDATE_TITLE = {
 
 export const GOODS_AD_STRATEGY = {
   name: 'goods.adStrategy',
+  readOnly: true,
   strategy: 'page-api',
   nav: { url: PDD_HOME },
   apiUrl: '/mms-gateway/mms/home/goods/queryMmsGoodsListAdStrategy',

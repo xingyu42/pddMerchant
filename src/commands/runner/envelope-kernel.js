@@ -70,6 +70,12 @@ function normalizeMaintenanceSpec(rawSpec, parsedAccount) {
   if (rawSpec.allowAllAccounts === true) {
     throw invalidSpecError('maintenance lifecycle cannot allow --all-accounts');
   }
+  if (rawSpec.allowInRun === true) {
+    throw invalidSpecError('maintenance lifecycle cannot allow execution inside pdd run');
+  }
+  if (rawSpec.runExclusive !== undefined || rawSpec.runSharedPage !== undefined) {
+    throw invalidSpecError('maintenance lifecycle cannot declare pdd run scheduling flags');
+  }
   return {
     runtimeConfigPolicy: 'maintenance',
     needsBrowser: false,
@@ -77,6 +83,9 @@ function normalizeMaintenanceSpec(rawSpec, parsedAccount) {
     needsAccount: 'none',
     needsMall: 'none',
     allowAllAccounts: false,
+    allowInRun: false,
+    runExclusive: false,
+    runSharedPage: false,
   };
 }
 
@@ -85,6 +94,12 @@ function normalizeLocalSpec(rawSpec, parsedAccount) {
   if (rawSpec.needsAuth === true) throw invalidSpecError('local lifecycle cannot set needsAuth: true');
   if (rawSpec.allowAllAccounts === true) {
     throw invalidSpecError('local lifecycle cannot allow --all-accounts');
+  }
+  if (rawSpec.allowInRun === true) {
+    throw invalidSpecError('local lifecycle cannot allow execution inside pdd run');
+  }
+  if (rawSpec.runExclusive !== undefined || rawSpec.runSharedPage !== undefined) {
+    throw invalidSpecError('local lifecycle cannot declare pdd run scheduling flags');
   }
   const needsMall = rawSpec.needsMall ?? 'none';
   if (!VALID_LOCAL_MALL.has(needsMall)) {
@@ -101,7 +116,18 @@ function normalizeLocalSpec(rawSpec, parsedAccount) {
     needsAccount,
     needsMall,
     allowAllAccounts: false,
+    allowInRun: false,
+    runExclusive: false,
+    runSharedPage: false,
   };
+}
+
+function normalizeBooleanSpecField(rawSpec, fieldName) {
+  const value = rawSpec[fieldName];
+  if (value !== undefined && typeof value !== 'boolean') {
+    throw invalidSpecError(`${fieldName} must be a boolean`);
+  }
+  return value;
 }
 
 function normalizeMerchantSpec(rawSpec, parsedAccount) {
@@ -116,13 +142,43 @@ function normalizeMerchantSpec(rawSpec, parsedAccount) {
   if (!VALID_MERCHANT_MALL.has(needsMall)) {
     throw invalidSpecError(`merchant lifecycle does not support needsMall: ${String(needsMall)}`);
   }
+  const allowAllAccounts = rawSpec.allowAllAccounts ?? true;
+  const declaredAllowInRun = normalizeBooleanSpecField(rawSpec, 'allowInRun');
+  const declaredRunExclusive = normalizeBooleanSpecField(rawSpec, 'runExclusive');
+  const declaredRunSharedPage = normalizeBooleanSpecField(rawSpec, 'runSharedPage');
+  const hasRunSession = typeof rawSpec.runSession === 'function';
+
+  if (declaredAllowInRun === true && !needsAuth) {
+    throw invalidSpecError('needsAuth: false cannot set allowInRun: true');
+  }
+  if (declaredAllowInRun === true && hasRunSession) {
+    throw invalidSpecError('runSession command cannot set allowInRun: true');
+  }
+
+  const allowInRun = declaredAllowInRun ?? (needsAuth && !hasRunSession);
+  if (!allowInRun && (declaredRunExclusive !== undefined || declaredRunSharedPage !== undefined)) {
+    throw invalidSpecError('allowInRun: false cannot declare runExclusive or runSharedPage');
+  }
+  if (allowInRun && allowAllAccounts === false && (declaredRunExclusive === false || declaredRunSharedPage === true)) {
+    throw invalidSpecError('write commands must remain exclusive and cannot share the primary page in pdd run');
+  }
+  if (declaredRunExclusive === true && declaredRunSharedPage === true) {
+    throw invalidSpecError('runExclusive: true cannot be combined with runSharedPage: true');
+  }
+
+  const runExclusive = allowInRun ? (declaredRunExclusive ?? (allowAllAccounts === false)) : false;
+  const runSharedPage = allowInRun ? (declaredRunSharedPage ?? !runExclusive) : false;
+
   return {
     runtimeConfigPolicy: 'required',
     needsBrowser: true,
     needsAuth,
     needsAccount: parsedAccount ?? (needsAuth ? 'required' : 'optional'),
     needsMall,
-    allowAllAccounts: rawSpec.allowAllAccounts ?? true,
+    allowAllAccounts,
+    allowInRun,
+    runExclusive,
+    runSharedPage,
   };
 }
 

@@ -112,7 +112,7 @@ function buildListPayload({ page = 1, size = GOODS_PRICE_MAX_PAGE_SIZE, goodsIds
 
 // 列表与补全接口同在价格管理页面，共用页面 API 传输与上游成功码 / 业务原文规则。
 const PRICE_PAGE_API = {
-  strategy: 'page-api', nav: { url: PDD_HOME },
+  readOnly: true, strategy: 'page-api', nav: { url: PDD_HOME },
   successRule: { mode: 'flag-or-code', codeField: 'error_code', codes: [1000000] }, errorMap: 'upstream',
 };
 

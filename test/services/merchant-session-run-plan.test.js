@@ -247,7 +247,7 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
     }
   });
 
-  it('enforces exclusive serial barriers for composite_read, shops_list, and write queries', async () => {
+  it('enforces exclusive serial barriers for exclusive_read and write queries while running diagnose.shop and goods.segment concurrently', async () => {
     const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
     saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
     mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
@@ -263,6 +263,7 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       id,
       command,
       category,
+      sharedPage: category === RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ,
       needsMall: command === 'shops.list' ? 'current' : 'switch',
       run: async () => {
         active += 1;
@@ -277,9 +278,9 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
 
     const queries = [
       makeTimedQuery(0, 'r0', 'orders.list', RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ, 25),
-      makeTimedQuery(1, 'r1', 'goods.list', RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ, 25),
-      makeTimedQuery(2, 'comp', 'diagnose.shop', RUN_SCHEDULE_CATEGORIES.COMPOSITE_READ, 20),
-      makeTimedQuery(3, 'shops', 'shops.list', RUN_SCHEDULE_CATEGORIES.SHOPS_LIST, 15),
+      makeTimedQuery(1, 'seg', 'goods.segment', RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ, 25),
+      makeTimedQuery(2, 'shop', 'diagnose.shop', RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ, 25),
+      makeTimedQuery(3, 'shops', 'shops.list', RUN_SCHEDULE_CATEGORIES.EXCLUSIVE_READ, 15),
       makeTimedQuery(4, 'write', 'goods.update.price', RUN_SCHEDULE_CATEGORIES.WRITE, 15),
       makeTimedQuery(5, 'r2', 'promo.roi', RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ, 15),
       makeTimedQuery(6, 'r3', 'orders.stats', RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ, 15),
@@ -287,18 +288,18 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
 
     try {
       const session = await MerchantSession.open(runtime);
-      const outcome = await session.runPlan({ concurrency: 2, hasWrites: true, queries });
+      const outcome = await session.runPlan({ concurrency: 3, hasWrites: true, queries });
       await session.close({ persist: true });
 
       assert.equal(outcome.items.length, 7);
       assert.equal(outcome.items.every((item) => item.ok), true);
 
-      assert.equal(concurrentAtStart.comp, 1);
       assert.equal(concurrentAtStart.shops, 1);
       assert.equal(concurrentAtStart.write, 1);
-      assert.ok(events.indexOf('end:r0') < events.indexOf('start:comp'));
-      assert.ok(events.indexOf('end:r1') < events.indexOf('start:comp'));
-      assert.ok(events.indexOf('end:comp') < events.indexOf('start:shops'));
+      assert.ok(events.indexOf('start:shop') < events.indexOf('end:r0'));
+      assert.ok(events.indexOf('end:r0') < events.indexOf('start:shops'));
+      assert.ok(events.indexOf('end:seg') < events.indexOf('start:shops'));
+      assert.ok(events.indexOf('end:shop') < events.indexOf('start:shops'));
       assert.ok(events.indexOf('end:shops') < events.indexOf('start:write'));
       assert.ok(events.indexOf('end:write') < events.indexOf('start:r2'));
       assert.ok(events.indexOf('end:write') < events.indexOf('start:r3'));
@@ -473,7 +474,7 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
         run: async (ctx) => ({ headline: ['cross'], mall_id: ctx.mallId }),
       }),
       makeQuery({
-        index: 1, id: 'shops', command: 'shops.list', category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST,
+        index: 1, id: 'shops', command: 'shops.list', category: RUN_SCHEDULE_CATEGORIES.EXCLUSIVE_READ,
         needsMall: 'current', mall: '900002',
         run: async (ctx) => ({ headline: ['shops'], mall_id: ctx.mallId }),
       }),
@@ -652,7 +653,7 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
 
     const queries = [
       makeQuery({ index: 0, id: 'cross', command: 'orders.list', mall: '900002', run: async (ctx) => ({ mall_id: ctx.mallId }) }),
-      makeQuery({ index: 1, id: 'shops', command: 'shops.list', category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST, needsMall: 'current', run: async (ctx) => ({ mall_id: ctx.mallId }) }),
+      makeQuery({ index: 1, id: 'shops', command: 'shops.list', category: RUN_SCHEDULE_CATEGORIES.EXCLUSIVE_READ, needsMall: 'current', run: async (ctx) => ({ mall_id: ctx.mallId }) }),
       makeQuery({ index: 2, id: 'after', command: 'goods.list', run: async (ctx) => ({ mall_id: ctx.mallId }) }),
     ];
 
@@ -779,6 +780,118 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       assert.equal(outcome.items.every((item) => item.ok), true);
       assert.equal(browser.createdPages.length, 2);
       assert.equal(browser.createdPages.find((p) => p.id === promoPageId).closed, true);
+    } finally {
+      await runtime.closeAll();
+    }
+  });
+
+  it('deduplicates overlapping readOnly requests via singleflight cache and invalidates on write or cross-shop switch', async () => {
+    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
+    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
+    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
+
+    let goodsFetchCount = 0;
+    const readOnlyGoodsEndpoint = {
+      name: 'goods.list',
+      readOnly: true,
+      strategy: 'page-api',
+      nav: { url: PDD_HOME },
+      apiUrl: '/vodka/v2/mms/query/display/mall/goodsList',
+      buildPayload: (params = {}) => ({ page: params.page ?? 1, size: params.size ?? 50 }),
+      successRule: { mode: 'flag' },
+      normalize: (raw) => raw.result,
+    };
+    const writePriceEndpoint = {
+      name: 'goods.update.price',
+      strategy: 'page-api',
+      nav: { url: PDD_HOME },
+      apiUrl: '/guide-api/mms/sync/edit/price',
+      buildPayload: (params = {}) => ({ goods_id: params.goods_id, price: params.price }),
+      successRule: { mode: 'flag' },
+      normalize: (raw) => raw.result,
+    };
+
+    const gate = createDeferred();
+    const transport = createMemoryEndpointTransport(async (spec) => {
+      if (spec.name === 'goods.list') {
+        goodsFetchCount += 1;
+        if (goodsFetchCount === 1) await gate.promise;
+        return { status: 200, raw: { success: true, result: { fetchNo: goodsFetchCount, items: [{ id: 1 }] } } };
+      }
+      return { status: 200, raw: { success: true, result: { updated: true } } };
+    });
+
+    const browser = createTrackedLiveBrowser();
+    const runtime = await createLiveRuntime({ account, browser, transport });
+
+    const queries = [
+      makeQuery({
+        index: 0, id: 'concurrent_a', command: 'goods.list', sharedPage: true,
+        run: async (ctx) => {
+          const res = await runEndpoint(ctx.page, readOnlyGoodsEndpoint, { page: 1, size: 50 }, ctx);
+          res.items.push({ id: 999 });
+          return { data: { headline: ['a'], fetchNo: res.fetchNo, count: res.items.length }, meta: { xhr_count: 1 } };
+        },
+      }),
+      makeQuery({
+        index: 1, id: 'concurrent_b', command: 'goods.segment', sharedPage: true,
+        run: async (ctx) => {
+          const res = await runEndpoint(ctx.page, readOnlyGoodsEndpoint, { size: 50, page: 1 }, ctx);
+          return { headline: ['b'], fetchNo: res.fetchNo, count: res.items.length };
+        },
+      }),
+      makeQuery({
+        index: 2, id: 'write_price', command: 'goods.update.price', category: RUN_SCHEDULE_CATEGORIES.WRITE,
+        run: async (ctx) => {
+          await runEndpoint(ctx.page, writePriceEndpoint, { goods_id: 1, price: 1990 }, ctx);
+          return { headline: ['written'] };
+        },
+      }),
+      makeQuery({
+        index: 3, id: 'after_write', command: 'goods.list', sharedPage: true,
+        run: async (ctx) => {
+          const res = await runEndpoint(ctx.page, readOnlyGoodsEndpoint, { page: 1, size: 50 }, ctx);
+          return { data: { headline: ['after_write'], fetchNo: res.fetchNo }, meta: { xhr_count: 1 } };
+        },
+      }),
+      makeQuery({
+        index: 4, id: 'cross_shop', command: 'goods.list', mall: '900002', sharedPage: true,
+        run: async (ctx) => {
+          const res = await runEndpoint(ctx.page, readOnlyGoodsEndpoint, { page: 1, size: 50 }, ctx);
+          return { headline: ['cross'], fetchNo: res.fetchNo };
+        },
+      }),
+      makeQuery({
+        index: 5, id: 'back_default', command: 'goods.list', sharedPage: true,
+        run: async (ctx) => {
+          const res = await runEndpoint(ctx.page, readOnlyGoodsEndpoint, { page: 1, size: 50 }, ctx);
+          return { headline: ['back'], fetchNo: res.fetchNo };
+        },
+      }),
+    ];
+
+    try {
+      const session = await MerchantSession.open(runtime);
+      const running = session.runPlan({ concurrency: 2, hasWrites: true, queries });
+      await vi.waitFor(() => assert.equal(goodsFetchCount, 1));
+      gate.resolve();
+      const outcome = await running;
+      await session.close({ persist: false });
+
+      assert.equal(outcome.items.every((item) => item.ok), true);
+      // Query 0 and 1 coalesced to fetchNo 1; mutation in query 0 did not leak to query 1
+      assert.equal(outcome.items[0].data.fetchNo, 1);
+      assert.equal(outcome.items[0].xhr_count, 1);
+      assert.equal(outcome.items[1].data.fetchNo, 1);
+      assert.equal(outcome.items[1].data.count, 1);
+      assert.equal(outcome.items[1].xhr_count, 0);
+      // After write, cache was cleared -> fetchNo 2
+      assert.equal(outcome.items[3].data.fetchNo, 2);
+      assert.equal(outcome.items[3].xhr_count, 1);
+      // Cross-shop switch cleared cache -> fetchNo 3; restoring default cleared cache -> fetchNo 4
+      assert.equal(outcome.items[4].data.fetchNo, 3);
+      assert.equal(outcome.items[5].data.fetchNo, 4);
+      assert.equal(goodsFetchCount, 4);
     } finally {
       await runtime.closeAll();
     }

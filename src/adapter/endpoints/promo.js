@@ -133,6 +133,7 @@ function readReport(raw, endpoint, totalsField, listField) {
 
 export const PROMO_ENTITY_REPORT = {
   name: 'promo.entityReport',
+  readOnly: true,
   strategy: 'yingxiao-api',
   fixtureListKey: 'result.entityReportList',
   apiUrl: '/mms-gateway/poseidon/api/report/queryEntityReport',
@@ -173,6 +174,7 @@ export const PROMO_ENTITY_REPORT = {
 
 export const PROMO_HOURLY_REPORT = {
   name: 'promo.hourlyReport',
+  readOnly: true,
   urlPattern: /mms-gateway\/poseidon\/api\/report\/queryHourlyRangeReport/,
   apiUrl: '/mms-gateway/poseidon/api/report/queryHourlyRangeReport',
   nav: PROMO_NAV,

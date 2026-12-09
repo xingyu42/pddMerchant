@@ -114,4 +114,6 @@ it('requests distinct comparison windows and computes their nonzero differences'
   });
   // inventory 仅有当前快照，上期跳过全店 goods.list 扫描（全过程仅查本期一次）
   assert.equal(requests.filter(({ name }) => name === 'goods.list').length, 1);
+  // orders.stats 在同一 MerchantSession 并发单飞去重（全过程仅发 1 次上游请求）
+  assert.equal(requests.filter(({ name }) => name === 'orders.stats').length, 1);
 });

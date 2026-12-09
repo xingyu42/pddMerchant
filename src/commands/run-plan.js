@@ -12,15 +12,11 @@ const MAX_PLAN_QUERIES = 50;
 
 export const RUN_SCHEDULE_CATEGORIES = Object.freeze({
   CONCURRENT_READ: 'concurrent_read',
-  COMPOSITE_READ: 'composite_read',
-  SHOPS_LIST: 'shops_list',
+  EXCLUSIVE_READ: 'exclusive_read',
   WRITE: 'write',
 });
 
 const MAX_PLAN_BYTES = 1024 * 1024;
-const EXCLUDED_MERCHANT_COMMANDS = new Set(['goods.publish']);
-const COMPOSITE_READ_COMMANDS = new Set(['diagnose.shop', 'goods.segment']);
-const SHOPS_LIST_COMMANDS = new Set(['shops.list']);
 
 let cachedCommandCatalog = null;
 
@@ -61,10 +57,10 @@ function getCommandCatalog() {
 }
 
 function assertRunEligible(commandName, spec, { allAccounts = false, index }) {
-  if (commandName === 'run') {
-    throw usageError('pdd run 不支持嵌套调用 run', { query_index: index, command: 'run' });
+  if (commandName === 'run' || typeof spec?.runSession === 'function') {
+    throw usageError('pdd run 不支持嵌套调用 run', { query_index: index, command: commandName });
   }
-  if (!spec || spec.lifecycle !== 'merchant' || spec.needsAuth !== true || EXCLUDED_MERCHANT_COMMANDS.has(commandName)) {
+  if (!spec || spec.lifecycle !== 'merchant' || spec.needsAuth !== true || spec.allowInRun === false) {
     throw usageError(`命令 ${commandName} 不支持在 pdd run 中执行`, {
       query_index: index,
       command: commandName,
@@ -79,21 +75,18 @@ function assertRunEligible(commandName, spec, { allAccounts = false, index }) {
   }
 }
 
-function classifyRunCommand(commandName, spec) {
-  if (spec.allowAllAccounts === false || commandName.startsWith('goods.update.')) {
+function classifyRunCommand(spec) {
+  if (spec.allowAllAccounts === false) {
     return { category: RUN_SCHEDULE_CATEGORIES.WRITE, exclusive: true, mutating: true, sharedPage: false };
   }
-  if (COMPOSITE_READ_COMMANDS.has(commandName)) {
-    return { category: RUN_SCHEDULE_CATEGORIES.COMPOSITE_READ, exclusive: true, mutating: false, sharedPage: false };
-  }
-  if (SHOPS_LIST_COMMANDS.has(commandName)) {
-    return { category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST, exclusive: true, mutating: false, sharedPage: false };
+  if (spec.runExclusive === true) {
+    return { category: RUN_SCHEDULE_CATEGORIES.EXCLUSIVE_READ, exclusive: true, mutating: false, sharedPage: false };
   }
   return {
     category: RUN_SCHEDULE_CATEGORIES.CONCURRENT_READ,
     exclusive: false,
     mutating: false,
-    sharedPage: true,
+    sharedPage: spec.runSharedPage !== false,
   };
 }
 
@@ -365,7 +358,7 @@ async function parseQueryEntry(entry, index, commandCatalog, allAccounts) {
     spec,
     opts: finalOpts,
     mall,
-    schedule: classifyRunCommand(commandName, spec),
+    schedule: classifyRunCommand(spec),
   };
 }
 

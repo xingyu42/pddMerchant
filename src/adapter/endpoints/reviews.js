@@ -36,7 +36,7 @@ function review(item) {
 
 function endpoint(name, suffix, normalize) {
   return {
-    name: `reviews.${name}`, strategy: 'page-api',
+    name: `reviews.${name}`, readOnly: true, strategy: 'page-api',
     nav: { url: PDD_HOME },
     apiUrl: `/saturn/reviews/${suffix}`,
     buildPayload: ({ startTime, endTime, rangeType }) => ({ startTime, endTime, rangeType }),
@@ -94,7 +94,7 @@ function goodsScore(row) {
 }
 
 export const REVIEWS_GOODS_SCORES = {
-  name: 'reviews.goodsScores', strategy: 'page-api',
+  name: 'reviews.goodsScores', readOnly: true, strategy: 'page-api',
   nav: { url: PDD_HOME },
   apiUrl: '/sydney/api/saleQuality/queryGoodsEvaluateVO',
   buildPayload: ({ pageNo = 1 }) => ({ pageSize: GOODS_SCORES_PAGE_SIZE, pageNo, sortCol: 5, sortType: 1 }),

@@ -152,6 +152,7 @@ export const GOODS_PUBLISH_SUBMIT = {
 
 export const GOODS_PUBLISH_COST_TEMPLATE_LIST = {
   name: 'goods.publish.cost_template_list',
+  readOnly: true,
   strategy: 'page-api',
   method: 'POST',
   nav: { url: PDD_HOME },

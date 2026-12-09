@@ -340,4 +340,25 @@ describe('pdd run subprocess Fixture E2E', () => {
     assert.equal(debugPaths.some((p) => p.includes('results[1].error.detail.raw')), true);
     assertRedacted(res.stderr, ['SYNTHETIC-RUN-AUTH', 'SYNTHETIC-ERR-AUTH']);
   });
+
+  it('deduplicates overlapping readOnly requests across goods.list, goods.segment, and diagnose.shop in one session', () => {
+    const plan = JSON.stringify([
+      { id: 'g_list', command: 'goods.list', args: ['--size', '50'] },
+      { id: 'g_seg', command: 'goods.segment' },
+      { id: 'd_shop', command: 'diagnose.shop' },
+    ]);
+    const res = runCli(['run', '--plan', '-', '--concurrency', '3'], {
+      input: plan,
+      fixtures: createFactFixtures(),
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.envelope.ok, true);
+    assert.deepEqual(res.envelope.data.summary, { total: 3, attempted: 3, succeeded: 3, failed: 0 });
+    // Unique upstream endpoints across all 3 commands: goods.list(size=50), promo.entityReport, orders.stats, orders.list -> 4 total (instead of 7)
+    assert.equal(res.envelope.meta.xhr_count, 4);
+    assert.deepEqual(
+      res.envelope.data.results.map((item) => item.id),
+      ['g_list', 'g_seg', 'd_shop'],
+    );
+  });
 });

@@ -86,7 +86,7 @@ run.js       → run（单次 MerchantSession 并发/串行执行多条查询计
 
 ### 3.2 命令层与 Runner (`src/commands/`)
 
-- 全部命令 handler（含 `login`、`doctor`、`account`、`config`）都是 `withCommand({ name | command, lifecycle, needsAuth, needsMall, needsBrowser, needsAccount, allowAllAccounts, defaultTimeoutMs, run, render })` 的薄封装，经统一 `envelope-kernel` 完成预设校验（`merchant` / `local` / `maintenance`）、超时预算与单次发射。
+- 全部命令 handler（含 `login`、`doctor`、`account`、`config`）都是 `withCommand({ name | command, lifecycle, needsAuth, needsMall, needsBrowser, needsAccount, allowAllAccounts, allowInRun, runExclusive, runSharedPage, defaultTimeoutMs, run, render })` 的薄封装，经统一 `envelope-kernel` 完成预设校验（`merchant` / `local` / `maintenance`）、调度属性校验、超时预算与单次发射。
 - `_runner.js` 是 facade，实现在 `runner/`：
 
 | 文件 | 职责 |
@@ -117,7 +117,7 @@ run.js       → run（单次 MerchantSession 并发/串行执行多条查询计
 | 经营报表 | `operating-report.js`（报表声明与 days 规则）、`report-windows.js`、`traffic.js`、`goods-traffic*.js`、`customer-service.js`、`reviews.js`、`experience.js`、`sale-quality.js` |
 | 成本与利润 | `goods-cost*.js`（本地 SQLite 成本）、`goods-profit.js`（唯一公开视图入口 `getGoodsProfitView`，私有计算/保险/推广子模块内部化，ADR 0004） |
 | 预估实收 | `goods-receipt.js`（价格管理页的平台估算值，口径见 GLOSSARY） |
-| 鉴权与会话 | `auth.js`（登录流程）、`auth-account-storage.js`（登录态保存）、`merchant-session.js` + `merchant-session-runtime.js`（`MerchantSession` 深模块 `open` / `run` / `runPlan` / `close` 及 `checkMerchantSession` / `probeMerchantSession`）、`relogin-policy.js`、`auto-relogin.js` |
+| 鉴权与会话 | `auth.js`（登录流程）、`auth-account-storage.js`（登录态保存）、`merchant-session.js` + `merchant-session-runtime.js` + `session-read-cache.js`（`MerchantSession` 深模块 `open` / `run` / `runPlan` / `close`、会话级只读 singleflight 去重缓存及 `checkMerchantSession` / `probeMerchantSession`）、`relogin-policy.js`、`auto-relogin.js` |
 | 店铺、账号、配置与诊断 | `shops.js`、`account.js`（含预演/级联移除）、`config.js`（受管配置校验与读写）、`doctor.js`（`diagnoseEnvironment`，单次按需浏览器核验） |
 | 常驻控制台 | `daemon.js`、`daemon-runtime.js`、`patrol.js`、`console-*.js` |
 
@@ -146,7 +146,7 @@ runEndpoint(page, SPEC, params, ctx)                  run-endpoint.js（共享 c
 ```
 
 - 策略由 `endpoint-strategy-resolver.js` 决定；`page-session.js` 的 `createPageSession()` 在同一规范化 URL 1 秒内重复导航时自动开 sibling page。
-- **endpoint spec**（`adapter/endpoints/*.js`）常用字段：`name`（同时是 fixture 文件名）、`strategy`、`nav.url`、`apiUrl`、`buildPayload(params, ctx)`、`normalize(raw, params)`、`successRule`、`errorMap` / `errorMapper`、`fixtureListKey`、`fixtureVariantKey`。
+- **endpoint spec**（`adapter/endpoints/*.js`）常用字段：`name`（同时是 fixture 文件名）、`readOnly`（显式只读标记，供会话级 singleflight 缓存按白名单启用）、`strategy`、`nav.url`、`apiUrl`、`buildPayload(params, ctx)`、`normalize(raw, params)`、`successRule`、`errorMap` / `errorMapper`、`fixtureListKey`、`fixtureVariantKey`。
 
 ```javascript
 export const ORDER_LIST = {
@@ -201,7 +201,7 @@ export const ORDER_LIST = {
 | `goods-cost-store.js` | 商品成本表 |
 | `units.js` / `metrics.js` | 分转元、百分比、时间格式与指标投影 |
 | `scrape-cooldown.js` | 源抓取软封冷却（实例级注入，消费端抓包与消费端登录共用） |
-| `timeouts.js` / `abort.js` / `clock.js` / `candidate-seal.js` / `auth-task.js` | 超时预算、`AbortController`、可注入时钟、候选密封与鉴权任务校验 |
+| `timeouts.js` / `abort.js` / `clock.js` / `candidate-seal.js` / `auth-task.js` | 超时预算、`AbortController`、`settleAll` / `mapBounded` 有界并发原语、可注入时钟、候选密封与鉴权任务校验 |
 
 ---
 

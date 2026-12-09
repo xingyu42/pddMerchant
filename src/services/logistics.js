@@ -1,6 +1,6 @@
 import { ORDER_FORWARD_TRACK, AFTER_SALES_REVERSE_TRACK } from '../adapter/endpoints/logistics.js';
 import { runEndpoint } from '../adapter/run-endpoint.js';
-import { throwIfAborted } from '../infra/abort.js';
+import { mapBounded, throwIfAborted } from '../infra/abort.js';
 import { PddCliError } from '../infra/errors.js';
 import { toFiniteNumber } from '../infra/units.js';
 import { createReport, isDegradableReportError, reportHints } from './operating-report.js';
@@ -13,6 +13,8 @@ import {
   toOrderDetailTrackView,
 } from './views/logistics.js';
 import { AFTER_SALES_DEFAULT_MAX_TRACK_FETCHES } from './views/after-sales.js';
+
+const REVERSE_TRACK_CONCURRENCY = 3;
 
 function emptyDeliveryRecord(source) {
   return {
@@ -100,12 +102,19 @@ export async function collectOrderTrack(ctx, { orderSn, caseEntries = [] } = {})
     report.hint('forward_no_carrier_trace');
   }
 
+  const entries = Array.isArray(caseEntries) ? caseEntries : [];
+  const reverseResults = await mapBounded(
+    entries,
+    REVERSE_TRACK_CONCURRENCY,
+    (entry) => collectSingleReverseTrack(ctx, entry?.rawCase),
+    ctx?.signal,
+  );
   const cases = [];
   let warnedMissingId = false;
   let warnedEmptyReverse = false;
   let warnedReverseFailed = false;
-  for (const entry of Array.isArray(caseEntries) ? caseEntries : []) {
-    const result = await collectSingleReverseTrack(ctx, entry?.rawCase);
+  entries.forEach((entry, index) => {
+    const result = reverseResults[index];
     xhrCount += result.requestCount;
     if (result.missingId) warnedMissingId = true;
     if (result.empty) warnedEmptyReverse = true;
@@ -116,7 +125,7 @@ export async function collectOrderTrack(ctx, { orderSn, caseEntries = [] } = {})
       reverseTrack: result.reverseTrack,
       reverseMilestones: result.reverseMilestones,
     });
-  }
+  });
 
   if (warnedMissingId) report.hint('reverse_track_missing_id');
   if (warnedEmptyReverse) report.hint('reverse_track_empty');

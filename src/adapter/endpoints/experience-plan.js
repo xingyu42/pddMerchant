@@ -19,7 +19,7 @@ function orderInsuranceList(raw) {
 
 function endpoint(name, path, normalize, buildPayload = () => ({})) {
   return {
-    name: `experiencePlan.${name}`, strategy: 'page-api',
+    name: `experiencePlan.${name}`, readOnly: true, strategy: 'page-api',
     nav: { url: PDD_HOME },
     apiUrl: `/mms-gateway/rfreight/${path}`,
     buildPayload, normalize,

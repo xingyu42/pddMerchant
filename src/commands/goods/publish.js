@@ -6,6 +6,7 @@ export const run = withCommand({
   needsAuth: true,
   needsMall: 'switch',
   allowAllAccounts: false,
+  allowInRun: false,
   async run(ctx) {
     const { url, sourceFile, sourceHeaded, confirm, costTemplate } = ctx.config;
 

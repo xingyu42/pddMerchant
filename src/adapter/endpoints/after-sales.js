@@ -16,6 +16,7 @@ export const AFTER_SALES_TYPE_FILTERS = { all: null, refund: 1, return_refund: 2
 
 export const AFTER_SALES_LIST = {
   name: 'after_sales.list',
+  readOnly: true,
   fixtureListKey: 'result.list',
   strategy: 'page-api',
   nav: { url: PDD_HOME },
@@ -48,6 +49,7 @@ function isPlainObject(value) {
 
 export const AFTER_SALES_PARAMS = {
   name: 'after_sales.params',
+  readOnly: true,
   strategy: 'page-api',
   nav: { url: PDD_HOME },
   apiUrl: '/mercury/mms/afterSales/queryParams',

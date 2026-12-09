@@ -22,6 +22,7 @@ function project(result, fields, endpoint) {
 }
 
 const COMMON = {
+  readOnly: true,
   nav: NAV,
   errorMap: 'upstream',
 };

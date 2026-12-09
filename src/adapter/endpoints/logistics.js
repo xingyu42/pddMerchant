@@ -159,6 +159,7 @@ function normalizeReverseTrack(raw) {
 
 export const ORDER_FORWARD_TRACK = {
   name: 'logistics.forwardTrack',
+  readOnly: true,
   strategy: 'page-api',
   nav: { url: PDD_HOME },
   apiUrl: '/artascope/express/track/query',
@@ -177,6 +178,7 @@ export const ORDER_FORWARD_TRACK = {
 
 export const AFTER_SALES_REVERSE_TRACK = {
   name: 'logistics.reverseTrack',
+  readOnly: true,
   strategy: 'page-api',
   nav: { url: PDD_HOME },
   method: 'GET',

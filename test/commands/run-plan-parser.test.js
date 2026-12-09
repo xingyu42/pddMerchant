@@ -45,6 +45,9 @@ describe('unified command registry and spec exposure', () => {
     assert.equal(handler.spec.needsAuth, true);
     assert.equal(handler.spec.needsMall, 'switch');
     assert.equal(handler.spec.allowAllAccounts, false);
+    assert.equal(handler.spec.allowInRun, true);
+    assert.equal(handler.spec.runExclusive, true);
+    assert.equal(handler.spec.runSharedPage, false);
     assert.equal(typeof handler.spec.run, 'function');
     assert.equal(Object.isFrozen(handler.spec), true);
 
@@ -52,6 +55,41 @@ describe('unified command registry and spec exposure', () => {
     assert.equal(descriptor.writable, false);
     assert.equal(descriptor.configurable, false);
     assert.throws(() => { handler.spec = {}; }, TypeError);
+  });
+
+  it('validates and normalizes pdd run scheduling flags directly on withCommand specs', () => {
+    const defaultRead = withCommand({ name: 'sample.read', needsAuth: true, async run() { return {}; } });
+    assert.equal(defaultRead.spec.allowInRun, true);
+    assert.equal(defaultRead.spec.runExclusive, false);
+    assert.equal(defaultRead.spec.runSharedPage, true);
+
+    const isolatedRead = withCommand({ name: 'sample.isolated', needsAuth: true, runSharedPage: false, async run() { return {}; } });
+    assert.equal(isolatedRead.spec.runExclusive, false);
+    assert.equal(isolatedRead.spec.runSharedPage, false);
+
+    const exclusiveRead = withCommand({ name: 'sample.exclusive', needsAuth: true, runExclusive: true, async run() { return {}; } });
+    assert.equal(exclusiveRead.spec.runExclusive, true);
+    assert.equal(exclusiveRead.spec.runSharedPage, false);
+
+    const excluded = withCommand({ name: 'sample.excluded', needsAuth: true, allowInRun: false, async run() { return {}; } });
+    assert.equal(excluded.spec.allowInRun, false);
+    assert.equal(excluded.spec.runExclusive, false);
+    assert.equal(excluded.spec.runSharedPage, false);
+
+    const invalidSpecs = [
+      { name: 'bad.local', lifecycle: 'local', allowInRun: true, run() {} },
+      { name: 'bad.local.flag', lifecycle: 'local', runExclusive: true, run() {} },
+      { name: 'bad.maint', lifecycle: 'maintenance', allowInRun: true, run() {} },
+      { name: 'bad.unauth', needsAuth: false, allowInRun: true, run() {} },
+      { name: 'bad.conflict', needsAuth: true, runExclusive: true, runSharedPage: true, run() {} },
+      { name: 'bad.write.conc', needsAuth: true, allowAllAccounts: false, runExclusive: false, run() {} },
+      { name: 'bad.write.share', needsAuth: true, allowAllAccounts: false, runSharedPage: true, run() {} },
+      { name: 'bad.excl.flag', needsAuth: true, allowInRun: false, runExclusive: true, run() {} },
+      { name: 'bad.type', needsAuth: true, runExclusive: 'yes', run() {} },
+    ];
+    for (const bad of invalidSpecs) {
+      assert.throws(() => withCommand(bad), { code: 'E_CONFIG_INVALID' }, bad.name);
+    }
   });
 
   it('registers the exact command set discovered from domain registrars with specs attached', async () => {
@@ -399,8 +437,8 @@ describe('eligibility rejection and scheduling policy classification', () => {
     const sharedConcurrentReads = [
       'orders.list', 'orders.detail', 'orders.stats', 'orders.after-sales',
       'goods.list', 'goods.receipt', 'goods.reviews', 'goods.templates',
-      'goods.profit', 'goods.traffic', 'promo.roi',
-      'diagnose.traffic', 'diagnose.customer-service', 'diagnose.reviews', 'diagnose.experience', 'diagnose.after-sales',
+      'goods.profit', 'goods.traffic', 'goods.segment', 'promo.roi',
+      'diagnose.shop', 'diagnose.traffic', 'diagnose.customer-service', 'diagnose.reviews', 'diagnose.experience', 'diagnose.after-sales',
     ];
     for (const cmd of sharedConcurrentReads) {
       assert.deepEqual(byCommand.get(cmd), {
@@ -411,17 +449,8 @@ describe('eligibility rejection and scheduling policy classification', () => {
       }, cmd);
     }
 
-    for (const cmd of ['diagnose.shop', 'goods.segment']) {
-      assert.deepEqual(byCommand.get(cmd), {
-        category: RUN_SCHEDULE_CATEGORIES.COMPOSITE_READ,
-        exclusive: true,
-        mutating: false,
-        sharedPage: false,
-      }, cmd);
-    }
-
     assert.deepEqual(byCommand.get('shops.list'), {
-      category: RUN_SCHEDULE_CATEGORIES.SHOPS_LIST,
+      category: RUN_SCHEDULE_CATEGORIES.EXCLUSIVE_READ,
       exclusive: true,
       mutating: false,
       sharedPage: false,

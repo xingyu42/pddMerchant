@@ -48,6 +48,7 @@ function project(row, fields, numericFields, endpoint) {
 function endpoint(name, apiUrl, normalize, buildPayload = () => ({})) {
   return {
     name: `saleQuality.${name}`,
+    readOnly: true,
     strategy: 'page-api',
     nav: { url: PDD_HOME },
     apiUrl: `/sydney/api/saleQuality/${apiUrl}`,

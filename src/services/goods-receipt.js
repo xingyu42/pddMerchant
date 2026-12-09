@@ -1,6 +1,6 @@
 import { runEndpoint } from '../adapter/run-endpoint.js';
 import { GOODS_PRICE_EXPAND, GOODS_PRICE_LIST, GOODS_PRICE_MAX_PAGE_SIZE } from '../adapter/endpoints/goods-price.js';
-import { settleAll, throwIfAborted } from '../infra/abort.js';
+import { mapBounded } from '../infra/abort.js';
 import { usageError } from './goods.js';
 import {
   DEFAULT_RECEIPT_CALIBER, RECEIPT_CALIBERS, describeReceiptCalibers, toGoodsReceiptView,
@@ -47,29 +47,6 @@ async function expandSkus(ctx, item, caliber, warnings) {
   const skus = [...item.sku_promo_list, ...extra];
   warnIncomplete(item, skus, warnings);
   return skus;
-}
-
-async function mapBounded(items, concurrency, worker, signal) {
-  if (items.length === 0) return [];
-  const results = new Array(items.length);
-  let nextIndex = 0;
-  let failed = false;
-  const runWorker = async () => {
-    while (!failed) {
-      throwIfAborted(signal);
-      const index = nextIndex;
-      if (index >= items.length) return;
-      nextIndex += 1;
-      try {
-        results[index] = await worker(items[index], index);
-      } catch (err) {
-        failed = true;
-        throw err;
-      }
-    }
-  };
-  await settleAll(Array.from({ length: Math.min(concurrency, items.length) }, () => runWorker()));
-  return results;
 }
 
 export async function getGoodsReceiptView(ctx, { goodsIds = [], page = 1, size = GOODS_PRICE_MAX_PAGE_SIZE,

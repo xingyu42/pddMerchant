@@ -3,6 +3,7 @@ import { verifyStoredMerchant, recordMerchantCheck, withMerchantAuthUpdate } fro
 import { assertAuthTask } from '../infra/auth-task.js';
 import { probeCheckLogin, selectCheckCookiesFromState } from '../adapter/merchant-auth-probe.js';
 import { recover } from './auto-relogin.js';
+import { createSessionReadCache } from './session-read-cache.js';
 import {
   READONLY_LEASE_TIMEOUT_MS,
   WRITE_LEASE_TIMEOUT_MS,
@@ -43,6 +44,7 @@ function buildSessionState(runtime, tx, mode, resources) {
     hasSucceededQuery: false,
     pageClosed: false,
     closed: false,
+    readCache: createSessionReadCache(),
   };
 }
 

@@ -19,7 +19,7 @@ src/commands/runner/batch-executor.js      batch command execution, pre-auth pre
 src/services/merchant-session.js           MerchantSession deep module (open / run / runPlan / close) + checkMerchantSession / probeMerchantSession
 ```
 
-`withCommand(spec)` 的声明形态（`name` 或动态 `command(opts)`、`lifecycle: 'merchant' | 'local' | 'maintenance'`、可选 `defaultTimeoutMs` / `render` / `prepareOpts` / `isReadOnly` / `runSession`，并在返回函数上挂载 `.runtimeConfigPolicy`、`.lifecycle` 与只读不可配置的冻结 `.spec` 属性供 `pdd run` 计划解析器自省）：
+`withCommand(spec)` 的声明形态（`name` 或动态 `command(opts)`、`lifecycle: 'merchant' | 'local' | 'maintenance'`、可选 `allowInRun` / `runExclusive` / `runSharedPage` / `defaultTimeoutMs` / `render` / `prepareOpts` / `isReadOnly` / `runSession`，并在返回函数上挂载 `.runtimeConfigPolicy`、`.lifecycle` 与只读不可配置的冻结 `.spec` 属性供 `pdd run` 计划解析器自省）：
 
 ```js
 export const run = withCommand({
@@ -38,10 +38,10 @@ export const run = withCommand({
 - 全命令（含 `init`、`login`、`login.consumer`、`doctor`、`account.*`、`config.*`）均纳入 `withCommand()` + `envelope-kernel` 统一收敛，不再存在绕开 runner 直接 `emit()` 的命令或直连 `adapter/` 的非 runner 例外。
 - `envelope-kernel` 直接消费 `composeCommandRuntime` 与 `OutputSink`（`emit`、`hasEmitted()`、`streams`），统一生成 `correlation_id`、计算 `latency_ms`、归一化 `noColor`、继承有限父级 `composedRuntime.deadlineAt`（已过期在进入处理器前即按超时中止，否则裁剪为 `min(timeoutBudget, parentRemainingMs)`）并装载协作式超时预算（`timeoutMs ?? defaultTimeoutMs`），保留组合根注入的 `env` 至 `runtime.configOptions`（含 `maintenance` 模式），同时保证进入 `withCommand` 后结果恰好发射一次。
 - 三种互斥 `lifecycle` 预设与加载期校验：
-  - `merchant`（缺省）：`runtimeConfigPolicy: 'required'`、`needsBrowser: true`、`needsAuth` 默认 `true`、`needsAccount` 默认 `'required'`、`allowAllAccounts` 默认 `true`。
-  - `local`：`runtimeConfigPolicy: 'required'`、`needsBrowser: false`、`needsAuth: false`、`needsAccount: 'none' | 'optional' | 'required'`、`needsMall: 'none' | 'stored'`（`'stored'` 须配 `'required'`）、`allowAllAccounts: false`（传入 `--all-accounts` 抛 `E_USAGE`）。兼容规则：`needsAccount: true` 等价 `'required'`；未显式声明 `lifecycle` 时 `needsBrowser: false` 自动归入 `local`。
-  - `maintenance`：`runtimeConfigPolicy: 'maintenance'`、`needsBrowser: false`、`needsAuth: false`、`needsAccount: 'none'`、`needsMall: 'none'`、`allowAllAccounts: false`；`config.*` 在配置损坏时仍可进入并经统一信封返回错误或结果。
-  - 加载期立即拒绝非法组合（如 `needsBrowser: false` + `needsAuth: true`、`local` + `needsMall: 'switch'`、`maintenance` 声明鉴权/浏览器/账号/店铺/批量）并抛出 `E_CONFIG_INVALID`。
+  - `merchant`（缺省）：`runtimeConfigPolicy: 'required'`、`needsBrowser: true`、`needsAuth` 默认 `true`、`needsAccount` 默认 `'required'`、`allowAllAccounts` 默认 `true`、`allowInRun` 默认 `needsAuth && !runSession`（如 `goods.publish` 显式设 `allowInRun: false`）、`runExclusive` 默认 `allowAllAccounts === false`（`shops.list` 显式设 `runExclusive: true`）、`runSharedPage` 默认 `!runExclusive`。
+  - `local`：`runtimeConfigPolicy: 'required'`、`needsBrowser: false`、`needsAuth: false`、`needsAccount: 'none' | 'optional' | 'required'`、`needsMall: 'none' | 'stored'`（`'stored'` 须配 `'required'`）、`allowAllAccounts: false`、`allowInRun: false`（传入 `--all-accounts` 抛 `E_USAGE`）。兼容规则：`needsAccount: true` 等价 `'required'`；未显式声明 `lifecycle` 时 `needsBrowser: false` 自动归入 `local`。
+  - `maintenance`：`runtimeConfigPolicy: 'maintenance'`、`needsBrowser: false`、`needsAuth: false`、`needsAccount: 'none'`、`needsMall: 'none'`、`allowAllAccounts: false`、`allowInRun: false`；`config.*` 在配置损坏时仍可进入并经统一信封返回错误或结果。
+  - 加载期立即拒绝非法组合（如 `needsBrowser: false` + `needsAuth: true`、`local` + `needsMall: 'switch'`、`maintenance` 声明鉴权/浏览器/账号/店铺/批量、非 `merchant` 或 `allowInRun: false` 声明 `runExclusive`/`runSharedPage`、`runExclusive: true` 与 `runSharedPage: true` 同时设置、写命令设 `runExclusive: false` 或 `runSharedPage: true`）并抛出 `E_CONFIG_INVALID`。
 - `doctor` 固定为 `lifecycle: 'local'`、`needsAccount: 'optional'`、`needsMall: 'none'`（跳过 runner 预启动浏览器，由 `services/doctor.js` 先检查 Chromium 可用性，仅在本地存储可读时打开**单次** `BrowserSession` 并以 `deriveConsumerContext` 串联检查双端；无 `--probe` 选项且不重复返回 `resolvedAccount`）。
 - Runner owns exactly-once envelope finalization。
 - Runner owns auth state resolution, account context, mall switching, timeout, abort signal, fixture adapter branching。

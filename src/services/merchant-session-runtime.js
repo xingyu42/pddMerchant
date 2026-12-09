@@ -327,6 +327,9 @@ function mergeDetectedMallCtx(detected, fallbackCtx) {
 
 function applySwitchedMallState(state, targetId, switchResult, fallbackSource) {
   const targetMallId = String(targetId);
+  if (state.activeMallId !== targetMallId) {
+    state.readCache?.clear?.();
+  }
   const fallbackCtx = targetMallId === state.verifiedMallId && state.defaultMallCtx
     ? state.defaultMallCtx
     : buildMallContext({
@@ -479,23 +482,35 @@ export async function executeSessionQuery(state, spec, subOpts = {}, runOptions 
     ? createPageSession(state.context, { now: state.runtime.clock?.now })
     : null;
 
+  const isMutatingQuery = spec?.allowAllAccounts === false;
   let succeeded = false;
   try {
+    if (isMutatingQuery) state.readCache?.clear?.();
     const mallCtx = await resolveQueryMall(state, spec, subOpts, queryWarnings, queryPage);
+    const baseClient = runOptions.client ?? state.runtime.ports?.endpoint ?? null;
+    const effectiveClient = state.readCache
+      ? state.readCache.wrapClient(baseClient, {
+          getMallId: () => mallCtx?.activeId ?? state.activeMallId,
+          onUpstreamCall: runOptions.onUpstreamCall,
+          onCacheHit: runOptions.onCacheHit,
+        })
+      : baseClient;
     const ctx = buildQueryCtx(state, subOpts, {
       page: queryPage,
       pageSession,
       mallCtx,
       warnings: queryWarnings,
       correlationId,
-      client: runOptions.client,
+      client: effectiveClient,
     });
     const result = await spec.run(ctx);
+    if (isMutatingQuery) state.readCache?.clear?.();
     succeeded = true;
     if (pageSession) await pageSession.closeAll();
     state.hasSucceededQuery = true;
     return result;
   } catch (err) {
+    if (isMutatingQuery) state.readCache?.clear?.();
     if (!succeeded && pageSession) {
       await tryAsync(() => pageSession.closeAll());
     }
@@ -505,27 +520,6 @@ export async function executeSessionQuery(state, spec, subOpts = {}, runOptions 
       await tryAsync(() => queryPage.close?.());
     }
   }
-}
-
-function createCountingClient(client, onCall) {
-  if (!client) return null;
-  return {
-    ...(typeof client.call === 'function' ? {
-      call: (spec, params, ctx) => {
-        onCall();
-        return client.call(spec, params, ctx);
-      },
-    } : {}),
-    ...(typeof client.execute === 'function' ? {
-      execute: (spec, params, ctx) => {
-        onCall();
-        return client.execute(spec, params, ctx);
-      },
-    } : {}),
-    ...(typeof client.send === 'function' ? {
-      send: (spec, params, ctx) => client.send(spec, params, ctx),
-    } : {}),
-  };
 }
 
 function isBudgetExhausted(runtime, signal) {
@@ -565,24 +559,28 @@ async function runOnePlanQuery(state, query, { isolatedPage, position }) {
   const queryIndex = query.index ?? position;
   const correlationId = `${runtime.correlationId}:q${queryIndex}`;
   let countedXhr = 0;
-  const countingClient = createCountingClient(runtime.ports?.endpoint, () => {
-    countedXhr += 1;
-  });
+  let cacheHits = 0;
 
   try {
     const result = await executeSessionQuery(state, query.spec, query.opts, {
       isolatedPage,
       warnings: queryWarnings,
       correlationId,
-      client: countingClient,
+      onUpstreamCall: () => {
+        countedXhr += 1;
+      },
+      onCacheHit: () => {
+        cacheHits += 1;
+      },
     });
+    const useExplicitXhr = cacheHits === 0 && hasExplicitXhrCount(result);
     return toRunResultItem({
       id: query.id,
       command: query.command,
       result,
       warnings: queryWarnings,
       latencyMs: Math.max(0, nowMs(runtime) - startedAt),
-      ...(hasExplicitXhrCount(result) ? {} : { xhrCount: countedXhr }),
+      ...(useExplicitXhr ? {} : { xhrCount: countedXhr }),
     });
   } catch (error) {
     return toRunResultItem({
@@ -711,6 +709,7 @@ async function persistLiveSessionIfDirty(state) {
 
 export async function closeSessionResources(state, { persist } = {}) {
   state.closed = true;
+  state.readCache?.clear?.();
   if (state.mode !== 'live') return;
 
   const shouldPersist = persist === undefined ? state.hasSucceededQuery : Boolean(persist);

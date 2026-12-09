@@ -96,3 +96,31 @@ export async function settleAll(promises) {
   if (failed) throw failed.reason;
   return outcomes.map((outcome) => outcome.value);
 }
+
+export async function mapBounded(items, concurrency, worker, signal) {
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new RangeError('mapBounded: concurrency must be a positive integer');
+  }
+  throwIfAborted(signal);
+  const list = Array.isArray(items) ? items : Array.from(items ?? []);
+  if (list.length === 0) return [];
+  const results = new Array(list.length);
+  let nextIndex = 0;
+  let failed = false;
+  const runWorker = async () => {
+    while (!failed) {
+      throwIfAborted(signal);
+      const index = nextIndex;
+      if (index >= list.length) return;
+      nextIndex += 1;
+      try {
+        results[index] = await worker(list[index], index);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await settleAll(Array.from({ length: Math.min(concurrency, list.length) }, () => runWorker()));
+  return results;
+}

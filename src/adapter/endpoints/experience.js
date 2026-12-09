@@ -31,7 +31,7 @@ function readyDate(raw) {
 
 function endpoint(name, suffix, normalize, buildPayload = () => ({})) {
   return {
-    name: `experience.${name}`, strategy: 'page-api',
+    name: `experience.${name}`, readOnly: true, strategy: 'page-api',
     nav: { url: PDD_HOME },
     apiUrl: `/sydney/api/mallNavigator/queryUpgradeMallNavigator${suffix}`,
     buildPayload, normalize,

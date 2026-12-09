@@ -29,7 +29,7 @@ function project(row, fields, numericFields, endpoint) {
 }
 
 function endpoint(name, apiUrl, normalize, buildPayload) {
-  return { name, apiUrl, nav: { url: PDD_HOME }, strategy: 'page-api',
+  return { name, readOnly: true, apiUrl, nav: { url: PDD_HOME }, strategy: 'page-api',
     normalize, buildPayload,
     errorMap: 'upstream' };
 }

@@ -36,7 +36,7 @@ function promotion(row, unknownUnits) {
 }
 
 export const GOODS_PROMOTION_LIST = {
-  name: 'promo.goodsPromotionList', strategy: 'yingxiao-api', fixtureListKey: 'result.adInfos',
+  name: 'promo.goodsPromotionList', readOnly: true, strategy: 'yingxiao-api', fixtureListKey: 'result.adInfos',
   nav: { url: PDD_HOME },
   apiUrl: '/mms-gateway/venus/api/goods/promotion/v3/list',
   buildPayload: ({ beginDate, endDate, page = 1, goodsIds, scenesMode }) => ({

@@ -287,4 +287,38 @@ describe('orders detail --with-track service', () => {
     assert.equal(multiCaseMismatch.data.headline[3].includes('退回签收'), false);
     assert.equal(multiCaseMismatch.data.headline[3].includes('退回到达'), false);
   });
+
+  it('fetches multiple reverse tracks with bounded concurrency while preserving case order', async () => {
+    const orderSn = 'SYN-MULTI-REVERSE';
+    let inFlight = 0;
+    let peak = 0;
+    const delays = new Map([['TN-1', 30], ['TN-2', 5], ['TN-3', 20], ['TN-4', 10], ['TN-5', 15]]);
+    const { ctx } = mockTrackCtx({ orderSn }, {
+      'after_sales.list': afterSalesList(orderSn, [
+        { id: 1, createdAt: unixTime('2026-11-21T15:00:00+08:00'), reverseShippingId: 85, reverseTrackingNumber: 'TN-1' },
+        { id: 2, createdAt: unixTime('2026-11-21T14:00:00+08:00'), reverseShippingId: 85, reverseTrackingNumber: 'TN-2' },
+        { id: 3, createdAt: unixTime('2026-11-21T13:00:00+08:00'), reverseShippingId: 85, reverseTrackingNumber: 'TN-3' },
+        { id: 4, createdAt: unixTime('2026-11-21T12:00:00+08:00'), reverseShippingId: 85, reverseTrackingNumber: 'TN-4' },
+        { id: 5, createdAt: unixTime('2026-11-21T11:00:00+08:00'), reverseShippingId: 85, reverseTrackingNumber: 'TN-5' },
+      ]),
+      'logistics.reverseTrack': async ({ trackingNumber }) => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, delays.get(trackingNumber) ?? 5));
+          return createUpstreamReverseTrack({ trackingNumber });
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    });
+
+    const result = await getOrderDetailResult(ctx, orderSn, { withTrack: true });
+    assert.equal(peak, 3);
+    assert.equal(result.data.track.returns.length, 5);
+    assert.deepEqual(
+      result.data.track.returns.map((item) => item.after_sales_id),
+      ['1', '2', '3', '4', '5'],
+    );
+  });
 });
