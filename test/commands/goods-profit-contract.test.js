@@ -9,9 +9,6 @@ import { createCliSandbox, runtimeConfig } from '../helpers/isolated-cli.js';
 import { seedDb, DEFAULT_ACCOUNT } from '../helpers/seed-db.js';
 import { createProfitFixtures, createProfitOrders, createUpstreamOrderInsurance } from '../fixtures/test-data.js';
 
-// 进程内跑 goods cost set / goods profit 的完整命令链（withCommand → fixture transport → 服务 → 视图），
-// 利润计算的各分支在这里断言。单行 JSON、退出码与参数解析由 test/e2e/goods-profit.e2e.test.js 以子进程守卫。
-
 const COSTS = { goodsId: '101', purchaseYuan: '8.2', packagingYuan: '0.5', courierYuan: '3' };
 const sandboxes = [];
 let activeSandbox = null;
@@ -33,7 +30,6 @@ function makeMemoryStreams() {
   };
 }
 
-// 每次调用一个独立沙箱：自己的 fixture 目录和已登记默认账号的临时库。
 function useShop(fixtures) {
   const sandbox = createCliSandbox(fixtures);
   sandboxes.push(sandbox);
@@ -61,7 +57,7 @@ async function invoke(run, opts) {
   }
   const lines = readStdout().trim().split(/\r?\n/);
   assert.equal(lines.length, 1);
-  return JSON.parse(lines[0]); // 与 stdout 上的 JSON 同形
+  return JSON.parse(lines[0]);
 }
 
 async function setCost(overrides = {}) {
@@ -85,11 +81,11 @@ async function report(fixtures, options) {
   return (await profit(fixtures, options)).data;
 }
 
-// 收费记录按创建时间从窗口起点前 1 天查起：days=29 时恰为一段 30 天的请求，fixture 不会被第二段重复读取。
+const SINGLE_INSURANCE_SPAN_DAYS = 29;
 const fee = (orderSn, value, overrides = {}) => createUpstreamOrderInsurance({ orderSn, sn: `${orderSn}-MI`,
   serviceAmountVO: { unit: 'YUAN', value, unitCode: 1 }, ...overrides });
 const insuranceReport = (insurance, { orders = createProfitOrders(), extraCosts = {} } = {}) =>
-  profit(createProfitFixtures({ orders, insurance }), { extraCosts, opts: { days: 29 } });
+  profit(createProfitFixtures({ orders, insurance }), { extraCosts, opts: { days: SINGLE_INSURANCE_SPAN_DAYS } });
 
 it('takes insurance from the platform fee records of each order', async () => {
   const { data } = await insuranceReport([fee('SYN-PROFIT-0', '1.11'), fee('SYN-OTHER', '5.00')]);
@@ -178,7 +174,6 @@ it.each([0, 1700000000, null])('applies all per-order refund costs using shippin
     { extraCosts: { technicalServiceYuan: '0.2' } });
   assert.equal(data.items[0].revenue_yuan, 0);
   assert.equal(data.items[0].purchase_yuan, 0);
-  // 运费险取收费记录（此处无记录为 0）
   assert.equal(data.items[0].merchant_cost_yuan, shippingTime === null ? null : shippingTime === 0 ? 0 : 3.7);
 });
 
@@ -264,7 +259,6 @@ it('excludes unpaid cancelled orders without a confirm_time and keeps empty wind
 });
 
 it('marks orders carrying only group_time incomplete with a hint', async () => {
-  // JSON fixture 会丢掉 undefined 字段：第二单只有成团时间（订单详情形态），没有成交时间
   const orders = createProfitOrders([{}, { confirm_time: undefined, group_time: Math.floor(Date.now() / 1000) - 86400 }]);
   const data = await report(createProfitFixtures({ orders }));
   assert.equal(data.summary.data_quality.orders_complete, false);

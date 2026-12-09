@@ -1,4 +1,3 @@
-// 订单范围（scope）贯通测试：各调用方传给 orders.list 的范围（design D5），以及退款字段缺失时的 null 传播。
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'vitest';
 import { collectGoodsInput, collectOrdersInput } from '../../src/services/diagnose/collectors.js';

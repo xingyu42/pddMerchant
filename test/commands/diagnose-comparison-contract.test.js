@@ -14,7 +14,10 @@ import {
 } from '../helpers/in-memory-ports.js';
 import { createMemoryEndpointTransport } from '../helpers/test-ctx.js';
 
-const FIXED_NOW_MS = 1700000000000;
+const FIXED_NOW_MS = Date.parse('2023-11-15T06:13:20+08:00');
+const FIXED_NOW_SEC = FIXED_NOW_MS / 1000;
+const CURRENT_WINDOW_START_SEC = FIXED_NOW_SEC - 7 * 86400;
+const PREVIOUS_WINDOW_START_SEC = FIXED_NOW_SEC - 14 * 86400;
 
 function makeMemoryStreams() {
   const stdoutChunks = [];
@@ -48,7 +51,7 @@ it('requests distinct comparison windows and computes their nonzero differences'
         raw.result.entityReportList[0].reportInfo.gmv.value = '100';
       }
     }
-    if (spec.name === 'orders.list' && payload.groupStartTime === 1698790400) {
+    if (spec.name === 'orders.list' && payload.groupStartTime === PREVIOUS_WINDOW_START_SEC) {
       raw.result.pageItems.push({ ...raw.result.pageItems[0], order_sn: 'SYN-PREVIOUS-2' });
       raw.result.totalItemNum = 2;
     }
@@ -90,7 +93,6 @@ it('requests distinct comparison windows and computes their nonzero differences'
   assert.deepEqual(JSON.parse(lines[0]), envelope);
   const comparison = envelope.data.compare;
   assert.equal(comparison.status, '数据完整');
-  // 1699395200 = 2023-11-08 06:13:20 +08:00；1700000000 = 2023-11-15 06:13:20 +08:00
   assert.deepEqual(comparison.current_window, { start_date: '2023-11-08', end_date: '2023-11-15', days: 7 });
   assert.deepEqual(comparison.previous_window, { start_date: '2023-11-01', end_date: '2023-11-08', days: 7 });
   assert.deepEqual(requests.filter(({ name }) => name === 'promo.entityReport')
@@ -100,7 +102,7 @@ it('requests distinct comparison windows and computes their nonzero differences'
   assert.deepEqual(requests.filter(({ name, payload }) => name === 'orders.list'
     && payload.groupEndTime - payload.groupStartTime === 7 * 86400)
     .map(({ payload }) => [payload.groupStartTime, payload.groupEndTime]).sort(), [
-    [1698790400, 1699395200], [1699395200, 1700000000],
+    [PREVIOUS_WINDOW_START_SEC, CURRENT_WINDOW_START_SEC], [CURRENT_WINDOW_START_SEC, FIXED_NOW_SEC],
   ]);
   assert.deepEqual(comparison.dimensions.promo.metrics.spend_yuan, { current: 100, previous: 50, delta: 50, delta_pct: 100 });
   assert.deepEqual(comparison.dimensions.after_sales.metrics.total_orders, { current: 1, previous: 2, delta: -1, delta_pct: -50 });
@@ -112,8 +114,6 @@ it('requests distinct comparison windows and computes their nonzero differences'
   assert.deepEqual(comparison.dimensions.inventory.metrics.total, {
     current: 1, previous: null, delta: null, delta_pct: null, note: '仅有当前快照，无上期数据',
   });
-  // inventory 仅有当前快照，上期跳过全店 goods.list 扫描（全过程仅查本期一次）
   assert.equal(requests.filter(({ name }) => name === 'goods.list').length, 1);
-  // orders.stats 在同一 MerchantSession 并发单飞去重（全过程仅发 1 次上游请求）
   assert.equal(requests.filter(({ name }) => name === 'orders.stats').length, 1);
 });

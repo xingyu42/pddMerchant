@@ -14,7 +14,6 @@ describe('experience plan charge list page-api contract', () => {
   });
 
   it('builds the page default request body with a 100-row page and optional orderSnList', () => {
-    // 页面默认：收费状态 1 待收费 + 2 收费成功，按创建时间筛选（毫秒）；pageSize 100 经真实账号实测可用
     assert.deepEqual(PLAN_ORDER_INSURANCE_LIST.buildPayload({
       page: 3, createBeginTime: 1762444800000, createEndTime: 1763049599999, noise: 1,
     }), { pageSize: 100, pageNumber: 2, queryFeeStatusList: [1, 2], clientType: 1,
@@ -35,7 +34,6 @@ describe('experience plan charge list page-api contract', () => {
     const context = (raw) => ({ raw, response: null, status: 200, params: {} });
     const result = { total: 0, orderInsurances: [] };
     assert.deepEqual(interpretResponse(PLAN_ORDER_INSURANCE_LIST, context(ok(result))), { total: 0, items: [] });
-    // 真实账号经 page-api 返回 errorCode 0（浏览器抓包为 1000），两者都是成功
     assert.deepEqual(interpretResponse(PLAN_ORDER_INSURANCE_LIST, context({ success: true, errorCode: 0, result })),
       { total: 0, items: [] });
     assert.throws(() => interpretResponse(PLAN_ORDER_INSURANCE_LIST,

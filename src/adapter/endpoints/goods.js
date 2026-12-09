@@ -111,10 +111,24 @@ export const GOODS_UPDATE_STATUS = {
   errorMapper: mapWriteBusinessError,
 };
 
-export const GOODS_UPDATE_PRICE = {
-  name: 'goods.update.price',
+const PAGE_API_WRITE_ENDPOINT = {
   strategy: 'page-api',
   nav: { url: PDD_HOME },
+  successRule: WRITE_SUCCESS_RULE,
+  errorMapper: mapWriteBusinessError,
+};
+
+function normalizeBatchWriteResult(raw) {
+  return {
+    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
+    fail_goods_num: raw?.fail_goods_num ?? raw?.result?.fail_goods_num ?? 0,
+    raw,
+  };
+}
+
+export const GOODS_UPDATE_PRICE = {
+  ...PAGE_API_WRITE_ENDPOINT,
+  name: 'goods.update.price',
   apiUrl: '/guide-api/mms/sync/edit/price',
   buildPayload: (params) => ({
     goods_list: [{
@@ -122,19 +136,12 @@ export const GOODS_UPDATE_PRICE = {
       sku_info_list: [{ sku_id: params.sku_id ?? null, price: params.price, multi_price: params.price }],
     }],
   }),
-  normalize: (raw) => ({
-    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    fail_goods_num: raw?.fail_goods_num ?? raw?.result?.fail_goods_num ?? 0,
-    raw,
-  }),
-  successRule: WRITE_SUCCESS_RULE,
-  errorMapper: mapWriteBusinessError,
+  normalize: normalizeBatchWriteResult,
 };
 
 export const GOODS_UPDATE_STOCK = {
+  ...PAGE_API_WRITE_ENDPOINT,
   name: 'goods.update.stock',
-  strategy: 'page-api',
-  nav: { url: PDD_HOME },
   apiUrl: '/guide-api/mms/sync/edit/quantity',
   buildPayload: (params) => ({
     goods_list: [{
@@ -142,19 +149,12 @@ export const GOODS_UPDATE_STOCK = {
       sku_info_list: [{ sku_id: params.sku_id ?? null, quantity: params.quantity }],
     }],
   }),
-  normalize: (raw) => ({
-    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    fail_goods_num: raw?.fail_goods_num ?? raw?.result?.fail_goods_num ?? 0,
-    raw,
-  }),
-  successRule: WRITE_SUCCESS_RULE,
-  errorMapper: mapWriteBusinessError,
+  normalize: normalizeBatchWriteResult,
 };
 
 export const GOODS_UPDATE_TITLE = {
+  ...PAGE_API_WRITE_ENDPOINT,
   name: 'goods.update.title',
-  strategy: 'page-api',
-  nav: { url: PDD_HOME },
   apiUrl: '/guide-api/mms/goodsName/batch_edit',
   buildPayload: (params) => ({
     goods_id2_name: { [String(params.goods_id)]: params.title },
@@ -163,8 +163,6 @@ export const GOODS_UPDATE_TITLE = {
     success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
     raw,
   }),
-  successRule: WRITE_SUCCESS_RULE,
-  errorMapper: mapWriteBusinessError,
 };
 
 export const GOODS_AD_STRATEGY = {

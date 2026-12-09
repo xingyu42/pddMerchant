@@ -504,18 +504,17 @@ export async function executeSessionQuery(state, spec, subOpts = {}, runOptions 
       client: effectiveClient,
     });
     const result = await spec.run(ctx);
-    if (isMutatingQuery) state.readCache?.clear?.();
     succeeded = true;
     if (pageSession) await pageSession.closeAll();
     state.hasSucceededQuery = true;
     return result;
   } catch (err) {
-    if (isMutatingQuery) state.readCache?.clear?.();
     if (!succeeded && pageSession) {
       await tryAsync(() => pageSession.closeAll());
     }
     throw err;
   } finally {
+    if (isMutatingQuery) state.readCache?.clear?.();
     if (isolatedPage && queryPage && queryPage !== state.page) {
       await tryAsync(() => queryPage.close?.());
     }

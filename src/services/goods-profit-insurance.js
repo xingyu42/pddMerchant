@@ -77,25 +77,26 @@ function chunkOrderSns(orderSns) {
   return chunks;
 }
 
-// 体验提升计划收费记录（待收费 + 收费成功）按订单号汇总；拉取失败或截断时 complete:false，由计算层置 null。
-// 传入 orderSns 时仅按订单号分批（单批 100 单，保留 ≤30 天创建时间跨度）精准查询；空列表直接 0 XHR 返回。
+async function scanInsuranceQueries(page, ctx, { window, chunks, maxPages, delayMs }, state) {
+  for (const span of createSpans(window)) {
+    for (const chunk of chunks) {
+      const query = chunk === null ? span : { ...span, orderSnList: chunk };
+      await scanSpan(page, ctx, query, { maxPages, delayMs }, state);
+      if (state.result.truncated) return state.result;
+    }
+  }
+  return state.result;
+}
+
 export async function collectProfitInsurance(page, ctx, { window, orderSns = null, maxPages = 50, delayMs = 200 }) {
   const result = { byOrder: new Map(), complete: true, truncated: false, warnings: [], hints: [], request_count: 0 };
   const chunks = orderSns === null ? [null] : chunkOrderSns(orderSns);
   if (chunks.length === 0) return result;
   const state = { result, money: planMoneyReader(), unknownStatuses: new Set() };
   const report = createReport(ctx, GOODS_PROFIT_REPORT, { window, hints: result.hints });
-  const collected = await report.optional('insurance_unavailable', async () => {
-    for (const span of createSpans(window)) {
-      for (const chunk of chunks) {
-        const query = chunk === null ? span : { ...span, orderSnList: chunk };
-        await scanSpan(page, ctx, query, { maxPages, delayMs }, state);
-        if (result.truncated) break;
-      }
-      if (result.truncated) break;
-    }
-    return result;
-  }, () => ({ ...result, complete: false }));
+  const collected = await report.optional('insurance_unavailable', () =>
+    scanInsuranceQueries(page, ctx, { window, chunks, maxPages, delayMs }, state),
+  () => ({ ...result, complete: false }));
   if (collected.complete === false && !result.hints.includes('insurance_unavailable')) report.hint('insurance_incomplete');
   collected.warnings = [...state.money.warnings(),
     ...[...state.unknownStatuses].map((status) => `运费险收费状态未知（${status}），对应订单运费险输出为 null`)];

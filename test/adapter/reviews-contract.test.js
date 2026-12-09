@@ -13,7 +13,6 @@ it('sends exact signed POST payloads with page size forty and caller-supplied st
     assert.equal(spec.nav.url, PDD_HOME);
     assert.equal(spec.apiUrl, `/saturn/reviews/${path}`);
   }
-  // 缺省不带 descScore / goodsId：上游返回全店全部星级。
   assert.deepEqual(REVIEWS_LIST.buildPayload(params), { startTime: 100, endTime: 200, pageNo: 2, pageSize: 40 });
   assert.deepEqual(REVIEWS_LIST.buildPayload({ ...params, descScore: ['1', '2', '3'], goodsId: '101' }),
     { startTime: 100, endTime: 200, pageNo: 2, pageSize: 40, descScore: ['1', '2', '3'], goodsId: '101' });
@@ -63,7 +62,6 @@ it('rejects missing collections and totals while accepting explicit empty result
   assert.deepEqual(REVIEWS_LIST.normalize({ result: { totalRows: 0, data: [] } }), { totalRows: 0, data: [] });
 });
 
-// 真实账号实测：没有不满意标签的店铺 negativeKeywordList 为 null，满意标签照常返回。
 it('reads an explicit null keyword list as empty while still rejecting a missing one', () => {
   const positiveKeywordList = [{ keywordName: '好', num: 2 }];
   assert.deepEqual(REVIEWS_KEYWORD_AGG.normalize({ result: { positiveKeywordList, negativeKeywordList: null } }),

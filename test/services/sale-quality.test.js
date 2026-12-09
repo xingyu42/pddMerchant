@@ -28,7 +28,6 @@ describe('sale-quality service', () => {
     assert.equal(data.snapshot.refund_only_self_duration_30d_days, 0.04);
     assert.equal(data.snapshot.peer_refund_duration_rank_30d_pct, 82);
 
-    // 2026-10-20 落在 7 天窗口（2026-10-24..2026-10-30）之外，应被过滤，仅保留 2 天并升序排列
     assert.equal(data.trend.start_date, '2026-10-24');
     assert.equal(data.trend.end_date, '2026-10-30');
     assert.deepEqual(data.trend.items.map((item) => item.date), ['2026-10-29', '2026-10-30']);

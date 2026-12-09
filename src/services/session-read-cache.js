@@ -1,4 +1,5 @@
-import { throwIfAborted, timeoutError } from '../infra/abort.js';
+import { raceWithAbort } from '../adapter/endpoint-attempt.js';
+import { throwIfAborted } from '../infra/abort.js';
 
 function canonicalJson(value) {
   if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
@@ -52,23 +53,105 @@ function cloneCachedValue(value) {
   }
 }
 
-async function waitWithSignal(promise, signal) {
-  throwIfAborted(signal);
-  if (!signal) return promise;
-  let onAbort;
-  const aborted = new Promise((_resolve, reject) => {
-    onAbort = () => reject(timeoutError());
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([promise, aborted]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
-}
-
 function isReadOnlyEndpoint(spec) {
   return spec?.readOnly === true && typeof spec.name === 'string' && spec.name.length > 0;
+}
+
+async function invokeUpstream(client, hasExecute, spec, params, ctx) {
+  if (hasExecute) {
+    return client.execute(spec, params, ctx);
+  }
+  const data = await client.call(spec, params, ctx);
+  return { data, meta: null };
+}
+
+function buildCachedResponse(resolved, { includeMeta, cacheHit, correlationId }) {
+  const data = cloneCachedValue(resolved.data);
+  if (!includeMeta) return { data };
+  if (cacheHit) {
+    const clonedMeta = resolved.meta ? cloneCachedValue(resolved.meta) : {};
+    return {
+      data,
+      meta: {
+        ...clonedMeta,
+        cache_hit: true,
+        ...(correlationId ? { correlation_id: correlationId } : {}),
+      },
+    };
+  }
+  return {
+    data,
+    meta: resolved.meta ? cloneCachedValue(resolved.meta) : resolved.meta,
+  };
+}
+
+async function awaitCachedEntry(existing, signal) {
+  let resolved;
+  if (existing.settled) {
+    throwIfAborted(signal);
+    resolved = await existing.promise;
+  } else {
+    resolved = await raceWithAbort(existing.promise, { signal });
+  }
+  throwIfAborted(signal);
+  return resolved;
+}
+
+async function runCachedRequest({
+  entries,
+  client,
+  hasExecute,
+  getMallId,
+  onUpstreamCall,
+  onCacheHit,
+  spec,
+  params,
+  ctx,
+  includeMeta,
+}) {
+  throwIfAborted(ctx?.signal);
+  if (!isReadOnlyEndpoint(spec)) {
+    entries.clear();
+    onUpstreamCall?.();
+    return invokeUpstream(client, hasExecute, spec, params, ctx);
+  }
+
+  const fallbackMallId = typeof getMallId === 'function' ? getMallId() : undefined;
+  const key = buildCacheKey(spec, params, ctx, fallbackMallId);
+  if (key === null) {
+    onUpstreamCall?.();
+    return invokeUpstream(client, hasExecute, spec, params, ctx);
+  }
+
+  const existing = entries.get(key);
+  if (existing) {
+    onCacheHit?.();
+    const resolved = await awaitCachedEntry(existing, ctx?.signal);
+    return buildCachedResponse(resolved, {
+      includeMeta,
+      cacheHit: true,
+      correlationId: ctx?.correlation_id,
+    });
+  }
+
+  onUpstreamCall?.();
+  const entry = { promise: null, settled: false };
+  const tracked = (async () => {
+    try {
+      return await invokeUpstream(client, hasExecute, spec, params, ctx);
+    } catch (err) {
+      if (entries.get(key) === entry) entries.delete(key);
+      throw err;
+    } finally {
+      entry.settled = true;
+    }
+  })();
+  tracked.catch(() => {});
+  entry.promise = tracked;
+  entries.set(key, entry);
+
+  const resolved = await tracked;
+  return buildCachedResponse(resolved, { includeMeta, cacheHit: false });
 }
 
 export function createSessionReadCache() {
@@ -84,75 +167,28 @@ export function createSessionReadCache() {
     const hasCall = typeof client.call === 'function';
     if (!hasExecute && !hasCall) return client;
 
-    async function invokeUpstream(spec, params, ctx) {
-      if (hasExecute) {
-        return client.execute(spec, params, ctx);
-      }
-      const data = await client.call(spec, params, ctx);
-      return { data, meta: null };
-    }
-
-    async function runRequest(spec, params, ctx) {
-      throwIfAborted(ctx?.signal);
-      if (!isReadOnlyEndpoint(spec)) {
-        clear();
-        onUpstreamCall?.();
-        return invokeUpstream(spec, params, ctx);
-      }
-
-      const fallbackMallId = typeof getMallId === 'function' ? getMallId() : undefined;
-      const key = buildCacheKey(spec, params, ctx, fallbackMallId);
-      if (key === null) {
-        onUpstreamCall?.();
-        return invokeUpstream(spec, params, ctx);
-      }
-
-      const existing = entries.get(key);
-      if (existing) {
-        onCacheHit?.();
-        const resolved = await waitWithSignal(existing.promise, ctx?.signal);
-        throwIfAborted(ctx?.signal);
-        const clonedMeta = resolved.meta ? cloneCachedValue(resolved.meta) : {};
-        return {
-          data: cloneCachedValue(resolved.data),
-          meta: {
-            ...clonedMeta,
-            cache_hit: true,
-            ...(ctx?.correlation_id ? { correlation_id: ctx.correlation_id } : {}),
-          },
-        };
-      }
-
-      onUpstreamCall?.();
-      const entry = { promise: null };
-      const tracked = (async () => {
-        try {
-          return await invokeUpstream(spec, params, ctx);
-        } catch (err) {
-          if (entries.get(key) === entry) entries.delete(key);
-          throw err;
-        }
-      })();
-      tracked.catch(() => {});
-      entry.promise = tracked;
-      entries.set(key, entry);
-
-      const resolved = await tracked;
-      return {
-        data: cloneCachedValue(resolved.data),
-        meta: resolved.meta ? cloneCachedValue(resolved.meta) : resolved.meta,
-      };
-    }
+    const run = (spec, params, ctx, includeMeta) => runCachedRequest({
+      entries,
+      client,
+      hasExecute,
+      getMallId,
+      onUpstreamCall,
+      onCacheHit,
+      spec,
+      params,
+      ctx,
+      includeMeta,
+    });
 
     return {
       ...(hasCall ? {
         call: async (spec, params = {}, ctx = {}) => {
-          const res = await runRequest(spec, params, ctx);
+          const res = await run(spec, params, ctx, false);
           return res.data;
         },
       } : {}),
       ...(hasExecute ? {
-        execute: (spec, params = {}, ctx = {}) => runRequest(spec, params, ctx),
+        execute: (spec, params = {}, ctx = {}) => run(spec, params, ctx, true),
       } : {}),
       ...(typeof client.send === 'function' ? {
         send: (spec, params = {}, ctx = {}) => client.send(spec, params, ctx),

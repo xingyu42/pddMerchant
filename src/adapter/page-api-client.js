@@ -5,7 +5,7 @@ import { validatePageApiMethod, validatePageApiPayload } from './endpoint-strate
 const DEFAULT_DISCOVERY_ATTEMPTS = 18;
 const DEFAULT_DISCOVERY_BACKOFF_MS = Object.freeze([25, 50, 100, 200]);
 
-function normalizeDiscovery(discovery = {}) {
+export function normalizeDiscovery(discovery = {}) {
   const hasExplicitInterval = Number.isFinite(discovery.intervalMs) && discovery.intervalMs >= 0;
   return {
     attempts: Number.isInteger(discovery.attempts) && discovery.attempts > 0

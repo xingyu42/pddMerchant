@@ -55,7 +55,6 @@ export function goodsScanQuality(input = {}) {
   };
 }
 
-// 统一库存分档统计：缺货（<= 0）与低库存（1..threshold）；任一商品库存缺失时两项均返回 null
 export function summarizeStockCounts(goods, threshold = DEFAULT_LOW_STOCK_THRESHOLD) {
   const quantities = goods.map((item) => toFiniteNumber(item?.quantity));
   if (quantities.includes(null)) {
@@ -79,7 +78,6 @@ function toOnSale(value) {
   return null;
 }
 
-// 规格库存已由 GOODS_LIST.normalize 校验为非负有限数或 null，此处只做改名与在售语义转换
 function toSkuRecord(sku) {
   return {
     sku_id: sku?.skuId ?? null,
@@ -154,7 +152,6 @@ function validateStatus(value) {
   return value;
 }
 
-// 元 → 分：字符串精确解析（不做浮点乘法），必须 > 0 且最多 2 位小数
 function validatePriceYuan(value) {
   const fen = parseYuanToFen(value);
   if (fen === null || fen <= 0) {
@@ -179,7 +176,6 @@ function validateTitle(value) {
   return s;
 }
 
-// 写入字段 → 校验器；price_yuan 返回分（上游单位），其余返回归一值
 const WRITE_VALIDATORS = {
   status: validateStatus,
   price_yuan: validatePriceYuan,
@@ -199,7 +195,6 @@ export async function updateGoodsStatus(page, goodsId, status, ctx = {}) {
   return runEndpoint(page, GOODS_UPDATE_STATUS, { goods_id: id, status }, ctx);
 }
 
-// priceYuan 单位为元；上游接口仍以分提交
 export async function updateGoodsPrice(page, goodsId, priceYuan, ctx = {}) {
   const id = validateGoodsId(goodsId);
   const fen = validateWriteValue('price_yuan', priceYuan);
@@ -217,8 +212,6 @@ export async function updateGoodsTitle(page, goodsId, title, ctx = {}) {
   const t = validateWriteValue('title', title);
   return runEndpoint(page, GOODS_UPDATE_TITLE, { goods_id: id, title: t }, ctx);
 }
-
-// ── 输出契约 v2：命令级结果（headline + 领域视图），命令层只透传 ──
 
 function pageLabel(pageNumber) {
   return pageNumber > 1 ? `第 ${pageNumber} 页` : '本页';
@@ -305,7 +298,6 @@ function stockHeadline(params, view) {
   const catalog = view.total === null ? `${scope}总数未获取` : `${scope}共 ${view.total} 件`;
   const lowSkus = items.flatMap((item) => item.skus ?? []).filter((sku) => sku.low_stock);
   const soldOutSkus = lowSkus.filter((sku) => sku.quantity <= 0).length;
-  // 告警商品 = 总库存低 + 仅因规格进入（总库存高于阈值或缺失），两行合计覆盖全部 items
   const skuTriggered = items.length - view.low_stock_count;
   const headline = [
     `${label}扫描 ${view.scanned_count} 件商品（${catalog}）`,
@@ -318,20 +310,16 @@ function stockHeadline(params, view) {
   return headline;
 }
 
-// 规格低库存 = 在售且库存为有限数且 ≤ threshold；on_sale 未知或库存缺失的规格不触发
 function isLowStockSku(sku, threshold) {
   return sku.on_sale === true && sku.quantity !== null && sku.quantity <= threshold;
 }
 
-// 规格数据不可用（skus 非数组）时 low_stock_sku_count 为 null
 function withSkuLowStock(record, threshold) {
   if (!Array.isArray(record.skus)) return { ...record, low_stock_sku_count: null };
   const skus = record.skus.map((sku) => ({ ...sku, low_stock: isLowStockSku(sku, threshold) }));
   return { ...record, skus, low_stock_sku_count: skus.filter((sku) => sku.low_stock).length };
 }
 
-// 仅扫描一页商品；items 为该页中总库存 ≤ threshold 或至少一个规格低库存的商品
-// low_stock_count 仅计总库存 ≤ threshold 的商品（与 headline 第二行一致）
 async function buildGoodsLowStockView(page, params, threshold, ctx = {}) {
   const base = await listGoods(page, params, ctx);
   const alerted = base.goods

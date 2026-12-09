@@ -2,19 +2,21 @@ import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { ExitCodes } from '../../src/infra/errors.js';
 import { executePageApiRequest } from '../../src/adapter/page-api-client.js';
-import {
-  YINGXIAO_ORIGIN,
-  YINGXIAO_REPORT_OVERVIEW_URL,
-  executeYingxiaoApiRequest,
-  generateAntiContent,
-  invalidateYingxiaoSession,
-} from '../../src/adapter/yingxiao-api-client.js';
+import { executeYingxiaoApiRequest } from '../../src/adapter/yingxiao-api-client.js';
 
-vi.mock('../../src/adapter/page-api-client.js', () => ({ executePageApiRequest: vi.fn() }));
+vi.mock('../../src/adapter/page-api-client.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  executePageApiRequest: vi.fn(),
+}));
 
 const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
 
-function installAntiWindow({ modId = 'fbeZ', token = '0ap_synthetic_anti_content_token_value', asyncPack = true } = {}) {
+function installAntiWindow({
+  modId = 'fbeZ',
+  token = '0ap_synthetic_anti_content_token_value',
+  asyncPack = true,
+  cachedModules = {},
+} = {}) {
   let ctorCalls = 0;
   function AntiCtor(opts) {
     ctorCalls += 1;
@@ -34,7 +36,7 @@ function installAntiWindow({ modId = 'fbeZ', token = '0ap_synthetic_anti_content
     if (id === modId) return { default: AntiCtor };
     throw new Error(`unexpected module ${id}`);
   }, {
-    c: {},
+    c: cachedModules,
     m: { clientMod: clientFactory },
   });
 
@@ -63,7 +65,6 @@ function makeFakePage(postFn = vi.fn()) {
     evaluate(fn, arg) {
       return fn(arg);
     },
-    _context: context,
   };
 }
 
@@ -79,30 +80,9 @@ afterEach(() => {
   }
 });
 
-describe('generateAntiContent', () => {
-  it('discovers and caches the first-party anti-content constructor non-enumerably on window', async () => {
-    const { getCtorCalls } = installAntiWindow();
-    const page = makeFakePage();
-
-    const first = await generateAntiContent(page);
-    const second = await generateAntiContent(page);
-    assert.equal(first.ok, true);
-    assert.equal(second.ok, true);
-    assert.notEqual(first.token, second.token);
-    assert.equal(getCtorCalls(), 2);
-    assert.deepEqual(Object.keys(globalThis.window), ['webpackChunk_mms']);
-  });
-
-  it('reports runtime-not-found when no webpack runtime is present', async () => {
-    Object.defineProperty(globalThis, 'window', { value: {}, configurable: true, writable: true });
-    const res = await generateAntiContent(makeFakePage(), { discovery: { attempts: 1, intervalMs: 0 } });
-    assert.deepEqual(res, { ok: false, token: null, reason: 'runtime-not-found' });
-  });
-});
-
 describe('executeYingxiaoApiRequest', () => {
-  it('exchanges accessToken once per (context, mallId) and sends direct POST with anti-content and crawlerInfo', async () => {
-    installAntiWindow();
+  it('exchanges accessToken once per (context, mallId), caches anti-content constructor non-enumerably, and sends direct POST', async () => {
+    const { getCtorCalls } = installAntiWindow();
     executePageApiRequest.mockResolvedValue({
       status: 200,
       raw: { success: true, errorCode: 0, result: { accessToken: 'SYN-ACCESS-TOKEN' } },
@@ -121,29 +101,73 @@ describe('executeYingxiaoApiRequest', () => {
     assert.equal(first.status, 200);
     assert.equal(first.raw.success, true);
 
-    // Second request on same (context, mallId) reuses exchanged session without calling generateAccessToken/getToken again
     const second = await executeYingxiaoApiRequest(page, {
       apiUrl: '/mms-gateway/venus/api/goods/promotion/v3/list',
       payload: { scenesMode: 1 },
       mallId: '900001',
     });
     assert.equal(second.status, 200);
+    assert.equal(getCtorCalls(), 2);
+    assert.deepEqual(Object.keys(globalThis.window), ['webpackChunk_mms']);
     assert.equal(executePageApiRequest.mock.calls.length, 1);
     assert.equal(executePageApiRequest.mock.calls[0][1].apiUrl, '/janus/api/subSystem/generateAccessToken');
     assert.equal(post.mock.calls.length, 3);
 
-    // Verify getToken request
-    assert.equal(post.mock.calls[0][0], `${YINGXIAO_ORIGIN}/mms-gateway/user/getToken`);
+    assert.equal(post.mock.calls[0][0], 'https://yingxiao.pinduoduo.com/mms-gateway/user/getToken');
     assert.deepEqual(post.mock.calls[0][1].data, { accessToken: 'SYN-ACCESS-TOKEN', subSystemId: 7 });
-    assert.equal(post.mock.calls[0][1].headers.Origin, YINGXIAO_ORIGIN);
-    assert.equal(post.mock.calls[0][1].headers.Referer, YINGXIAO_REPORT_OVERVIEW_URL);
+    assert.equal(post.mock.calls[0][1].headers.Origin, 'https://yingxiao.pinduoduo.com');
+    assert.equal(post.mock.calls[0][1].headers.Referer, 'https://yingxiao.pinduoduo.com/goods/report/promotion/overView');
 
-    // Verify direct poseidon request carries matching anti-content header and crawlerInfo body
     const poseidonCall = post.mock.calls[1];
-    assert.equal(poseidonCall[0], `${YINGXIAO_ORIGIN}/mms-gateway/poseidon/api/report/queryEntityReport`);
+    const venusCall = post.mock.calls[2];
+    assert.equal(poseidonCall[0], 'https://yingxiao.pinduoduo.com/mms-gateway/poseidon/api/report/queryEntityReport');
     assert.equal(poseidonCall[1].headers['anti-content'], poseidonCall[1].data.crawlerInfo);
+    assert.notEqual(poseidonCall[1].headers['anti-content'], venusCall[1].headers['anti-content']);
     assert.equal(poseidonCall[1].data.entityId, '900001');
     assert.equal(poseidonCall[1].data.queryRange.pageSize, 100);
+  });
+
+  it('reports runtime-not-found when no webpack runtime is present', async () => {
+    Object.defineProperty(globalThis, 'window', { value: {}, configurable: true, writable: true });
+    executePageApiRequest.mockResolvedValue({
+      status: 200,
+      raw: { success: true, errorCode: 0, result: { accessToken: 'SYN-ACCESS-TOKEN' } },
+    });
+    const post = vi.fn().mockResolvedValueOnce({
+      status: () => 200,
+      json: async () => ({ success: true, errorCode: 1000, result: true }),
+    });
+
+    const res = await executeYingxiaoApiRequest(makeFakePage(post), {
+      apiUrl: '/mms-gateway/test',
+      payload: {},
+      discovery: { attempts: 1, intervalMs: 0 },
+    });
+    assert.deepEqual(res, { status: null, raw: null, unavailable: true, reason: 'runtime-not-found' });
+  });
+
+  it('prefers the constructor referenced by the request client over unrelated cached messagePack modules', async () => {
+    function DecoyCtor() {}
+    DecoyCtor.prototype.messagePack = async () => 'wrong_cached_token';
+    installAntiWindow({
+      token: '0ap_hinted_client_token',
+      cachedModules: { decoy: { exports: DecoyCtor } },
+    });
+    executePageApiRequest.mockResolvedValue({
+      status: 200,
+      raw: { success: true, errorCode: 0, result: { accessToken: 'SYN-ACCESS-TOKEN' } },
+    });
+    const post = vi.fn()
+      .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, errorCode: 1000, result: true }) })
+      .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, result: { ok: true } }) });
+
+    const res = await executeYingxiaoApiRequest(makeFakePage(post), {
+      apiUrl: '/mms-gateway/test',
+      payload: {},
+      mallId: '900001',
+    });
+    assert.equal(res.status, 200);
+    assert.equal(post.mock.calls[1][1].headers['anti-content'], '0ap_hinted_client_token_1');
   });
 
   it('re-exchanges token on mallId switch and invalidates cached session on 401/54001', async () => {
@@ -153,13 +177,10 @@ describe('executeYingxiaoApiRequest', () => {
       raw: { success: true, errorCode: 0, result: { accessToken: 'SYN-TOKEN' } },
     });
     const post = vi.fn()
-      // mall 1: getToken + 54001
       .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, errorCode: 1000, result: true }) })
       .mockResolvedValueOnce({ status: () => 200, json: async () => ({ error_code: 54001, result: { verifyAuthToken: 'v' } }) })
-      // mall 1 retry after invalidation: getToken + ok
       .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, errorCode: 1000, result: true }) })
       .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, result: { ok: 1 } }) })
-      // mall 2: new getToken + ok
       .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, errorCode: 1000, result: true }) })
       .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, result: { ok: 2 } }) });
     const page = makeFakePage(post);
@@ -174,7 +195,6 @@ describe('executeYingxiaoApiRequest', () => {
     assert.equal(switched.raw.result.ok, 2);
 
     assert.equal(executePageApiRequest.mock.calls.length, 3);
-    invalidateYingxiaoSession(page._context);
   });
 
   it('rejects unsupported methods/GET payloads and reports missing request context cleanly', async () => {

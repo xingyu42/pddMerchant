@@ -60,24 +60,26 @@ function profitHints(summary, reasons, goodsId) {
 }
 
 function profitHeadline(items, summary, window, quality, goodsId) {
+  let first;
   if (goodsId !== null) {
-    const first = quality.orders_complete
+    first = quality.orders_complete
       ? `商品 ${goodsId}：${window.startDate} 至 ${window.endDate}，订单 ${summary.order_count} 单`
       : `商品 ${goodsId}：已采集订单 ${summary.observed_order_count} 单`;
-    const finance = summary.net_profit_yuan === null
-      ? `商品 ${goodsId} 利润数据不完整，相关金额为 null`
-      : `单品收入 ${summary.revenue_yuan} 元，净利润 ${summary.net_profit_yuan} 元`;
-    const afterSales = summary.refunded_order_count === null || summary.after_sales_order_count === null
-      ? '售后数据部分不可用' : `退款成功 ${summary.refunded_order_count} 单，售后处理中 ${summary.after_sales_order_count} 单`;
-    return [first, finance, afterSales];
+  } else if (!quality.orders_complete) {
+    first = `已采集订单 ${summary.observed_order_count} 单，商品 ${items.length} 件`;
+  } else if (items.length === 0) {
+    first = '统计窗口内无订单和商品归属推广记录';
+  } else {
+    first = `${window.startDate} 至 ${window.endDate} 统计商品 ${items.length} 件，订单 ${summary.order_count} 单（全店）`;
   }
-  let first = `${window.startDate} 至 ${window.endDate} 统计商品 ${items.length} 件，订单 ${summary.order_count} 单（全店）`;
-  if (!quality.orders_complete) first = `已采集订单 ${summary.observed_order_count} 单，商品 ${items.length} 件`;
-  else if (items.length === 0) first = '统计窗口内无订单和商品归属推广记录';
-  const finance = summary.net_profit_yuan === null ? '全店利润数据不完整，相关金额为 null'
-    : `全店收入 ${summary.revenue_yuan} 元，净利润 ${summary.net_profit_yuan} 元`;
+  const incompleteSubject = goodsId !== null ? `商品 ${goodsId} ` : '全店';
+  const scopeLabel = goodsId !== null ? '单品' : '全店';
+  const finance = summary.net_profit_yuan === null
+    ? `${incompleteSubject}利润数据不完整，相关金额为 null`
+    : `${scopeLabel}收入 ${summary.revenue_yuan} 元，净利润 ${summary.net_profit_yuan} 元`;
   const afterSales = summary.refunded_order_count === null || summary.after_sales_order_count === null
-    ? '售后数据部分不可用' : `退款成功 ${summary.refunded_order_count} 单，售后处理中 ${summary.after_sales_order_count} 单`;
+    ? '售后数据部分不可用'
+    : `退款成功 ${summary.refunded_order_count} 单，售后处理中 ${summary.after_sales_order_count} 单`;
   return [first, finance, afterSales];
 }
 

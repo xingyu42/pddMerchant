@@ -56,7 +56,6 @@ it('marks a full capped page, rate limits and unusable confirm_time incomplete',
   const limited = await collectProfitOrders(ctx.page, ctx, { window });
   assert.equal(limited.ratelimited, true);
   assert.equal(limited.complete, false);
-  // 只有成团时间、成交时间非数字、已付款却为 0：都无法确定成交窗口
   for (const order of [{ group_time: window.start, pay_status: 2 }, { confirm_time: 'abc', pay_status: 2 },
     { confirm_time: 0, pay_status: 2 }, { confirm_time: 0 }]) {
     transport.set('orders.list', ordersRaw([{ order_sn: 'SYN-1', goods_id: '101', ...order }]));

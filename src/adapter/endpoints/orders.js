@@ -30,23 +30,19 @@ function readStatsResult(raw) {
   return result;
 }
 
-// 订单列表默认时间窗（天）：未指定 since 时的查询起点
 export const ORDER_LIST_DEFAULT_DAYS = 7;
 
-// 订单范围 → recentOrderList 过滤参数（orderType / afterSaleType 的唯一来源）。
-// 只收录已采样验证的组合：order-list-filters-2026-10-08.md 与 after-sales-refund-reason-recon-2026-11-22.md §1.1
 // orderType：0 全部 / 1 待发货 / 2 已发货待收货 / 3 已收货；afterSaleType：0 不过滤 / 1 仅无售后 / 2 售后处理中 / 4 退款成功
 export const ORDER_LIST_SCOPES = Object.freeze({
-  all: Object.freeze({ orderType: 0, afterSaleType: 0 }), // 全部（含售后/退款/取消）
-  valid: Object.freeze({ orderType: 0, afterSaleType: 1 }), // 全部发货状态，仅无售后（销量口径，内部用）
-  pending_ship: Object.freeze({ orderType: 1, afterSaleType: 1 }), // 待发货（= statisticWithType.unship）
-  shipped: Object.freeze({ orderType: 2, afterSaleType: 1 }), // 已发货待收货（= unreceive）
-  received: Object.freeze({ orderType: 3, afterSaleType: 1 }), // 已收货
-  after_sales: Object.freeze({ orderType: 0, afterSaleType: 2 }), // 售后处理中
-  refunded: Object.freeze({ orderType: 0, afterSaleType: 4 }), // 退款成功（after_sales_status = 5）
+  all: Object.freeze({ orderType: 0, afterSaleType: 0 }),
+  valid: Object.freeze({ orderType: 0, afterSaleType: 1 }),
+  pending_ship: Object.freeze({ orderType: 1, afterSaleType: 1 }),
+  shipped: Object.freeze({ orderType: 2, afterSaleType: 1 }),
+  received: Object.freeze({ orderType: 3, afterSaleType: 1 }),
+  after_sales: Object.freeze({ orderType: 0, afterSaleType: 2 }),
+  refunded: Object.freeze({ orderType: 0, afterSaleType: 4 }),
 });
 export const ORDER_LIST_DEFAULT_SCOPE = 'all';
-// CLI `orders list --status` 可选值（不含内部销量口径 valid）
 export const ORDER_LIST_CLI_SCOPES = Object.freeze(['all', 'pending_ship', 'shipped', 'received', 'after_sales', 'refunded']);
 
 function normalizeOrderGoodsId(goodsId) {
@@ -145,7 +141,6 @@ export const ORDER_STATS = {
   name: 'orders.stats',
   readOnly: true,
   strategy: 'page-api',
-  // diagnose 在新开的空白页上并发采集统计，必须先初始化商家运行时，否则 page API client 不可用
   nav: { url: PDD_HOME },
   apiUrl: '/mars/app/order/statisticWithType',
   buildPayload: () => ({ subType: 5, additionalTypeSet: [] }),

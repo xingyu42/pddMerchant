@@ -2,8 +2,6 @@ import { it } from 'vitest';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 
-// 引导文档路径守卫：agent 常驻读取的文档里，反引号中的仓库路径必须真实存在，防止指引随重构过时。
-// 含占位符（<>）、通配（*）、花括号或 | 的写法跳过。
 const projectRoot = new URL('../../', import.meta.url);
 const CODE_SPAN = /`([^`\n]+)`/g;
 const REPO_PATH = /^(?:src|test|docs|bin|skills|\.trellis|\.agents|\.github)\/[^\s<>*{}|]+$/;

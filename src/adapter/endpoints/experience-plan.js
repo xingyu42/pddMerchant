@@ -2,7 +2,6 @@ import { PDD_HOME } from '../auth-state.js';
 import { responseShapeError } from '../../infra/errors.js';
 import { pickFields, resultObject } from './_shared.js';
 
-// 消费者体验提升计划（退货包运费）收费记录，供 goods profit 计算运费险；同模块的开通 / 暂停 / 关闭 / 刷新状态写接口一律不接入。
 const LIST_ITEM_FIELDS = ['orderSn', 'serviceAmountVO', 'feeStatusDesc'];
 
 function orderInsuranceList(raw) {

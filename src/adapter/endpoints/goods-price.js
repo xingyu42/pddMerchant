@@ -1,4 +1,3 @@
-// 商品价格管理（madrid）：只负责请求参数与响应形状校验；场景筛选、分转元在 service / view。
 import { PDD_HOME } from '../auth-state.js';
 import { responseShapeError } from '../../infra/errors.js';
 import { toFiniteNumber } from '../../infra/units.js';
@@ -43,7 +42,6 @@ function normalizeDiscount(item, endpoint) {
     discount_amount: requireFen(item.discount_amount, endpoint, 'merge_promo_detail_list[].discount_amount') };
 }
 
-// 明细缺省仅在平台明确无优惠（avg_discount_amount 为 0）时视为空列表。
 function normalizeDiscounts(list, avg, endpoint) {
   if (list == null && avg === 0) return [];
   return requireArray(list, endpoint, 'merge_promo_detail_list array').map((item) => normalizeDiscount(item, endpoint));
@@ -57,7 +55,6 @@ function normalizeSceneDetail(item, sceneValue, endpoint) {
     merge_promo_detail_list: normalizeDiscounts(item.merge_promo_detail_list, avg, endpoint) };
 }
 
-// 只严格校验请求口径的单件 / 多件场景（件数仅多件需要）；其他场景只保留场景值，交给 service 忽略并告警。
 function normalizeScene(item, endpoint, scenes) {
   requireObject(item, endpoint, 'calculate_price_detail_list[] object');
   const sceneValue = toFiniteNumber(item.consult_price_scene);
@@ -74,7 +71,6 @@ function readActivityPrice(info, endpoint) {
     activity_type_desc: optionalText(info.activity_type_desc) };
 }
 
-// 列表与补全接口的 SKU 结构相同，补全端点复用此归一化。
 function normalizePriceSku(item, endpoint, scenes) {
   requireObject(item, endpoint, 'sku_promo_list[] object');
   const details = requireArray(item.calculate_price_detail_list, endpoint, 'calculate_price_detail_list array');
@@ -110,7 +106,6 @@ function buildListPayload({ page = 1, size = GOODS_PRICE_MAX_PAGE_SIZE, goodsIds
   };
 }
 
-// 列表与补全接口同在价格管理页面，共用页面 API 传输与上游成功码 / 业务原文规则。
 const PRICE_PAGE_API = {
   readOnly: true, strategy: 'page-api', nav: { url: PDD_HOME },
   successRule: { mode: 'flag-or-code', codeField: 'error_code', codes: [1000000] }, errorMap: 'upstream',
@@ -133,7 +128,6 @@ function buildExpandPayload({ goods_id: goodsId, scenes, exposedSkuIds = [] }) {
     exposed_sku_id_list: exposedSkuIds.map(Number) };
 }
 
-// 补全接口声明 fixtureVariantKey，fixture 模式下按 goods_id 读取各商品的补全结果。
 export const GOODS_PRICE_EXPAND = {
   ...PRICE_PAGE_API, name: 'goodsPrice.expand', apiUrl: '/madrid/price_manage/expand_all_sku',
   buildPayload: buildExpandPayload, normalize: normalizeExpand, fixtureVariantKey: 'goods_id',

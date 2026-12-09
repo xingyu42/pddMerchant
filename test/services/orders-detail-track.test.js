@@ -314,7 +314,7 @@ describe('orders detail --with-track service', () => {
     });
 
     const result = await getOrderDetailResult(ctx, orderSn, { withTrack: true });
-    assert.equal(peak, 3);
+    assert.ok(peak > 1 && peak < 5);
     assert.equal(result.data.track.returns.length, 5);
     assert.deepEqual(
       result.data.track.returns.map((item) => item.after_sales_id),

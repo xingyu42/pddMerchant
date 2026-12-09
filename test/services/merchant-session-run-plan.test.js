@@ -879,16 +879,13 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       await session.close({ persist: false });
 
       assert.equal(outcome.items.every((item) => item.ok), true);
-      // Query 0 and 1 coalesced to fetchNo 1; mutation in query 0 did not leak to query 1
       assert.equal(outcome.items[0].data.fetchNo, 1);
       assert.equal(outcome.items[0].xhr_count, 1);
       assert.equal(outcome.items[1].data.fetchNo, 1);
       assert.equal(outcome.items[1].data.count, 1);
       assert.equal(outcome.items[1].xhr_count, 0);
-      // After write, cache was cleared -> fetchNo 2
       assert.equal(outcome.items[3].data.fetchNo, 2);
       assert.equal(outcome.items[3].xhr_count, 1);
-      // Cross-shop switch cleared cache -> fetchNo 3; restoring default cleared cache -> fetchNo 4
       assert.equal(outcome.items[4].data.fetchNo, 3);
       assert.equal(outcome.items[5].data.fetchNo, 4);
       assert.equal(goodsFetchCount, 4);

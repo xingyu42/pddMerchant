@@ -21,6 +21,10 @@ export function resolveProfitWindow(days = GOODS_PROFIT_REPORT.days.default, now
   return completeShanghaiWindow(days, now);
 }
 
+function orderFactsKey(order) {
+  return JSON.stringify(ORDER_FACT_FIELDS.map((field) => order[field]));
+}
+
 // 统计窗口按成交时间 confirm_time（秒，等于支付时间）：订单列表不带成团时间 group_time。
 // 未付款取消的订单没有成交时间（0），不属于任何窗口；其余缺失或非法时间标记采集不完整。
 function filterOrders(orders, window) {
@@ -33,12 +37,16 @@ function filterOrders(orders, window) {
     if (!Number.isInteger(confirmedAt) || confirmedAt <= 0) { invalid = true; continue; }
     if (confirmedAt < window.start || confirmedAt >= window.end) continue;
     const identity = order.order_sn ?? order.orderSn;
-    const facts = JSON.stringify(ORDER_FACT_FIELDS.map((field) => order[field]));
-    if (identity != null && seen.has(String(identity))) {
-      invalid ||= seen.get(String(identity)) !== facts;
-      continue;
+    if (identity != null) {
+      const key = String(identity);
+      const existing = seen.get(key);
+      if (existing) {
+        existing.facts ??= orderFactsKey(existing.order);
+        invalid ||= existing.facts !== orderFactsKey(order);
+        continue;
+      }
+      seen.set(key, { order, facts: null });
     }
-    if (identity != null) seen.set(String(identity), facts);
     filtered.push(order);
   }
   return { orders: filtered, invalid };
@@ -102,12 +110,12 @@ export async function getGoodsProfitView(ctx, { days = GOODS_PROFIT_REPORT.days.
       [orders, insurance, promo] = await settleAll([
         collectProfitOrders(ctx.page, ctx, { window, goodsId: null }),
         collectProfitInsurance(ctx.page, ctx, { window }),
-        collectProfitPromo(ctx.page, ctx, { window, includeShopResidual: true, goodsId: null }),
+        collectProfitPromo(ctx.page, ctx, { window, goodsId: null }),
       ]);
     } else {
       const [scoped, scopedPromo] = await settleAll([
         collectScopedOrdersAndInsurance(ctx.page, ctx, { window, goodsId }),
-        collectProfitPromo(ctx.page, ctx, { window, includeShopResidual: false, goodsId }),
+        collectProfitPromo(ctx.page, ctx, { window, goodsId }),
       ]);
       ({ orders, insurance } = scoped);
       promo = scopedPromo;

@@ -1,31 +1,18 @@
 import { evaluateInMainWorld } from './browser.js';
+import { readResponseStatus } from './classify-rate-limit.js';
 import { raceWithAbort } from './endpoint-attempt.js';
 import { validatePageApiMethod, validatePageApiPayload } from './endpoint-strategy-resolver.js';
-import { executePageApiRequest } from './page-api-client.js';
+import { executePageApiRequest, normalizeDiscovery } from './page-api-client.js';
 import { PddCliError } from '../infra/errors.js';
 import { remainingMs, throwIfAborted, timeoutError } from '../infra/abort.js';
 
-export const YINGXIAO_ORIGIN = 'https://yingxiao.pinduoduo.com';
-export const YINGXIAO_REPORT_OVERVIEW_URL = `${YINGXIAO_ORIGIN}/goods/report/promotion/overView`;
+const YINGXIAO_ORIGIN = 'https://yingxiao.pinduoduo.com';
+const YINGXIAO_REPORT_OVERVIEW_URL = `${YINGXIAO_ORIGIN}/goods/report/promotion/overView`;
 const YINGXIAO_SUB_SYSTEM_ID = 7;
 const GENERATE_ACCESS_TOKEN_URL = '/janus/api/subSystem/generateAccessToken';
 const GET_TOKEN_URL = `${YINGXIAO_ORIGIN}/mms-gateway/user/getToken`;
 
-const DEFAULT_DISCOVERY_ATTEMPTS = 18;
-const DEFAULT_DISCOVERY_BACKOFF_MS = Object.freeze([25, 50, 100, 200]);
 const readySessions = new WeakMap();
-
-function normalizeDiscovery(discovery = {}) {
-  const hasExplicitInterval = Number.isFinite(discovery.intervalMs) && discovery.intervalMs >= 0;
-  return {
-    attempts: Number.isInteger(discovery.attempts) && discovery.attempts > 0
-      ? discovery.attempts
-      : DEFAULT_DISCOVERY_ATTEMPTS,
-    intervalsMs: hasExplicitInterval
-      ? [discovery.intervalMs]
-      : [...DEFAULT_DISCOVERY_BACKOFF_MS],
-  };
-}
 
 function resolveMallKey(mallId) {
   if (mallId == null) return '__default__';
@@ -42,7 +29,7 @@ function getContextSessionMap(context) {
   return map;
 }
 
-export function invalidateYingxiaoSession(context, mallId) {
+function invalidateYingxiaoSession(context, mallId) {
   if (!context || typeof context !== 'object') return;
   const map = readySessions.get(context);
   if (!map) return;
@@ -62,7 +49,7 @@ function resolveDeadlineAt({ timeoutMs, deadlineAt, clock } = {}) {
 
 function resolveRemainingBudget({ signal, deadlineAt, clock } = {}) {
   throwIfAborted(signal);
-  const budget = deadlineAt != null ? remainingMs({ deadlineAt, clock }) : Infinity;
+  const budget = remainingMs({ deadlineAt, clock });
   if (budget === 0) throw timeoutError();
   return budget;
 }
@@ -190,6 +177,16 @@ async function runAntiContentInMainWorld({ discovery: wait }) {
     return null;
   }
 
+  function resolveHintedAntiCtor(webpackRequire, inspectedFactories) {
+    const hintedId = findHintedAntiModuleId(webpackRequire, inspectedFactories);
+    if (!hintedId) return null;
+    try {
+      return unwrapCtor(webpackRequire(hintedId));
+    } catch {
+      return null;
+    }
+  }
+
   async function discoverCtor() {
     const capturedRuntimes = new Map();
     const inspectedFactories = new WeakSet();
@@ -202,22 +199,11 @@ async function runAntiContentInMainWorld({ discovery: wait }) {
       runtimeCaptured = discovery.runtimeCaptured || runtimeCaptured;
 
       for (const webpackRequire of capturedRuntimes.values()) {
-        const hintedId = findHintedAntiModuleId(webpackRequire, inspectedFactories);
-        if (hintedId) {
-          try {
-            const Ctor = unwrapCtor(webpackRequire(hintedId));
-            if (Ctor) {
-              writeWindowSymbol(CTOR_CACHE_KEY, Ctor);
-              return { Ctor, reason: null };
-            }
-          } catch {
-            // Fall through to cached constructor check.
-          }
-        }
-        const cachedCtor = findCachedAntiCtor(webpackRequire);
-        if (cachedCtor) {
-          writeWindowSymbol(CTOR_CACHE_KEY, cachedCtor);
-          return { Ctor: cachedCtor, reason: null };
+        const Ctor = resolveHintedAntiCtor(webpackRequire, inspectedFactories)
+          ?? findCachedAntiCtor(webpackRequire);
+        if (Ctor) {
+          writeWindowSymbol(CTOR_CACHE_KEY, Ctor);
+          return { Ctor, reason: null };
         }
       }
 
@@ -268,13 +254,29 @@ async function runAntiContentInMainWorld({ discovery: wait }) {
   }
 }
 
-export async function generateAntiContent(page, { discovery, signal, timeoutMs, deadlineAt, clock } = {}) {
+async function generateAntiContent(page, { discovery, signal, timeoutMs, deadlineAt, clock } = {}) {
   const effectiveDeadlineAt = resolveDeadlineAt({ timeoutMs, deadlineAt, clock });
   const budget = resolveRemainingBudget({ signal, deadlineAt: effectiveDeadlineAt, clock });
   const evaluation = evaluateInMainWorld(page, runAntiContentInMainWorld, {
     discovery: normalizeDiscovery(discovery),
   });
   return raceWithAbort(evaluation, { signal, timeoutMs: budget });
+}
+
+async function sendContextRequest(requestPromise, { signal, timeoutMs }) {
+  let response;
+  try {
+    response = await raceWithAbort(requestPromise, { signal, timeoutMs });
+  } catch (err) {
+    throwIfAborted(signal);
+    if (err instanceof PddCliError) throw err;
+    return { transportError: true, status: null, raw: null };
+  }
+  const status = readResponseStatus(response);
+  const raw = status === 401 || status === 403 || status === 429
+    ? null
+    : await response.json().catch(() => null);
+  return { transportError: false, status, raw };
 }
 
 async function exchangeYingxiaoToken(page, context, { discovery, signal, deadlineAt, clock } = {}) {
@@ -310,34 +312,20 @@ async function exchangeYingxiaoToken(page, context, { discovery, signal, deadlin
   }
 
   const exchangeBudget = resolveRemainingBudget({ signal, deadlineAt, clock });
-  let response;
-  try {
-    const requestOptions = {
-      headers: {
-        'Content-Type': 'application/json;charset=UTF-8',
-        Referer: YINGXIAO_REPORT_OVERVIEW_URL,
-        Origin: YINGXIAO_ORIGIN,
-      },
-      data: {
-        accessToken,
-        subSystemId: YINGXIAO_SUB_SYSTEM_ID,
-      },
-      ...(Number.isFinite(exchangeBudget) ? { timeout: exchangeBudget } : {}),
-    };
-    response = await raceWithAbort(
-      context.request.post(GET_TOKEN_URL, requestOptions),
-      { signal, timeoutMs: exchangeBudget },
-    );
-  } catch (err) {
-    throwIfAborted(signal);
-    if (err instanceof PddCliError) throw err;
-    return { ok: false, transportError: true, status: null };
-  }
-
-  const status = typeof response?.status === 'function' ? response.status() : response?.status ?? null;
-  const raw = status === 401 || status === 403 || status === 429
-    ? null
-    : await response.json().catch(() => null);
+  const requestOptions = {
+    headers: {
+      'Content-Type': 'application/json;charset=UTF-8',
+      Referer: YINGXIAO_REPORT_OVERVIEW_URL,
+      Origin: YINGXIAO_ORIGIN,
+    },
+    data: { accessToken, subSystemId: YINGXIAO_SUB_SYSTEM_ID },
+    ...(Number.isFinite(exchangeBudget) ? { timeout: exchangeBudget } : {}),
+  };
+  const { transportError, status, raw } = await sendContextRequest(
+    context.request.post(GET_TOKEN_URL, requestOptions),
+    { signal, timeoutMs: exchangeBudget },
+  );
+  if (transportError) return { ok: false, transportError: true, status: null };
   if (status == null || status < 200 || status >= 300 || raw?.success === false) {
     return { ok: false, status, raw };
   }
@@ -351,17 +339,19 @@ async function ensureYingxiaoSession(page, context, { mallId, discovery, signal,
   if (existing) return existing;
 
   const pending = (async () => {
-    const outcome = await exchangeYingxiaoToken(page, context, {
-      discovery, signal, deadlineAt, clock,
-    });
-    if (!outcome.ok) {
+    try {
+      const outcome = await exchangeYingxiaoToken(page, context, {
+        discovery, signal, deadlineAt, clock,
+      });
+      if (!outcome.ok && map.get(mallKey) === pending) {
+        map.delete(mallKey);
+      }
+      return outcome;
+    } catch (error) {
       if (map.get(mallKey) === pending) map.delete(mallKey);
+      throw error;
     }
-    return outcome;
-  })().catch((error) => {
-    if (map.get(mallKey) === pending) map.delete(mallKey);
-    throw error;
-  });
+  })();
 
   map.set(mallKey, pending);
   return pending;
@@ -371,6 +361,16 @@ function shouldInvalidateSession(status, raw) {
   if (status === 401 || status === 403) return true;
   const code = raw?.error_code ?? raw?.errorCode;
   return code != null && String(code) === '54001';
+}
+
+function mapFailedSession(session) {
+  if (session.unavailable) {
+    return { status: null, raw: null, unavailable: true, reason: session.reason ?? 'yingxiao-session-unavailable' };
+  }
+  if (session.transportError) {
+    return { status: session.status ?? null, raw: null, transportError: true };
+  }
+  return { status: session.status ?? 200, raw: session.raw ?? null };
 }
 
 export async function executeYingxiaoApiRequest(
@@ -392,15 +392,7 @@ export async function executeYingxiaoApiRequest(
   const session = await ensureYingxiaoSession(page, context, {
     mallId, discovery, signal, deadlineAt: effectiveDeadlineAt, clock,
   });
-  if (!session.ok) {
-    if (session.unavailable) {
-      return { status: null, raw: null, unavailable: true, reason: session.reason ?? 'yingxiao-session-unavailable' };
-    }
-    if (session.transportError) {
-      return { status: session.status ?? null, raw: null, transportError: true };
-    }
-    return { status: session.status ?? 200, raw: session.raw ?? null };
-  }
+  if (!session.ok) return mapFailedSession(session);
 
   const anti = await generateAntiContent(page, { discovery, signal, deadlineAt: effectiveDeadlineAt, clock });
   if (!anti?.ok || typeof anti.token !== 'string') {
@@ -409,34 +401,22 @@ export async function executeYingxiaoApiRequest(
 
   const fullUrl = resolveYingxiaoUrl(apiUrl);
   const requestBudget = resolveRemainingBudget({ signal, deadlineAt: effectiveDeadlineAt, clock });
-  const headers = {
-    'Content-Type': 'application/json;charset=UTF-8',
-    Referer: referer,
-    Origin: YINGXIAO_ORIGIN,
-    'anti-content': anti.token,
-  };
   const requestOptions = {
-    headers,
+    headers: {
+      'Content-Type': 'application/json;charset=UTF-8',
+      Referer: referer,
+      Origin: YINGXIAO_ORIGIN,
+      'anti-content': anti.token,
+    },
     ...(normalizedMethod === 'POST' ? { data: { crawlerInfo: anti.token, ...(payload ?? {}) } } : {}),
     ...(Number.isFinite(requestBudget) ? { timeout: requestBudget } : {}),
   };
 
-  let response;
-  try {
-    response = await raceWithAbort(
-      requestFn.call(requester, fullUrl, requestOptions),
-      { signal, timeoutMs: requestBudget },
-    );
-  } catch (err) {
-    throwIfAborted(signal);
-    if (err instanceof PddCliError) throw err;
-    return { status: null, raw: null, transportError: true };
-  }
-
-  const status = typeof response?.status === 'function' ? response.status() : response?.status ?? null;
-  const raw = status === 401 || status === 403 || status === 429
-    ? null
-    : await response.json().catch(() => null);
+  const { transportError, status, raw } = await sendContextRequest(
+    requestFn.call(requester, fullUrl, requestOptions),
+    { signal, timeoutMs: requestBudget },
+  );
+  if (transportError) return { status: null, raw: null, transportError: true };
   if (shouldInvalidateSession(status, raw)) {
     invalidateYingxiaoSession(context, mallId);
   }

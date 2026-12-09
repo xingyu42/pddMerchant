@@ -58,6 +58,21 @@ function resolveCommandDeclaration(rawSpec) {
   throw invalidSpecError('withCommand requires a command name or function');
 }
 
+const NON_MERCHANT_RUN_DEFAULTS = {
+  allowInRun: false,
+  runExclusive: false,
+  runSharedPage: false,
+};
+
+function assertNonMerchantRunFlags(rawSpec, lifecycle) {
+  if (rawSpec.allowInRun === true) {
+    throw invalidSpecError(`${lifecycle} lifecycle cannot allow execution inside pdd run`);
+  }
+  if (rawSpec.runExclusive !== undefined || rawSpec.runSharedPage !== undefined) {
+    throw invalidSpecError(`${lifecycle} lifecycle cannot declare pdd run scheduling flags`);
+  }
+}
+
 function normalizeMaintenanceSpec(rawSpec, parsedAccount) {
   if (rawSpec.needsAuth === true) throw invalidSpecError('maintenance lifecycle cannot set needsAuth: true');
   if (rawSpec.needsBrowser === true) throw invalidSpecError('maintenance lifecycle cannot set needsBrowser: true');
@@ -70,12 +85,7 @@ function normalizeMaintenanceSpec(rawSpec, parsedAccount) {
   if (rawSpec.allowAllAccounts === true) {
     throw invalidSpecError('maintenance lifecycle cannot allow --all-accounts');
   }
-  if (rawSpec.allowInRun === true) {
-    throw invalidSpecError('maintenance lifecycle cannot allow execution inside pdd run');
-  }
-  if (rawSpec.runExclusive !== undefined || rawSpec.runSharedPage !== undefined) {
-    throw invalidSpecError('maintenance lifecycle cannot declare pdd run scheduling flags');
-  }
+  assertNonMerchantRunFlags(rawSpec, 'maintenance');
   return {
     runtimeConfigPolicy: 'maintenance',
     needsBrowser: false,
@@ -83,9 +93,7 @@ function normalizeMaintenanceSpec(rawSpec, parsedAccount) {
     needsAccount: 'none',
     needsMall: 'none',
     allowAllAccounts: false,
-    allowInRun: false,
-    runExclusive: false,
-    runSharedPage: false,
+    ...NON_MERCHANT_RUN_DEFAULTS,
   };
 }
 
@@ -95,12 +103,7 @@ function normalizeLocalSpec(rawSpec, parsedAccount) {
   if (rawSpec.allowAllAccounts === true) {
     throw invalidSpecError('local lifecycle cannot allow --all-accounts');
   }
-  if (rawSpec.allowInRun === true) {
-    throw invalidSpecError('local lifecycle cannot allow execution inside pdd run');
-  }
-  if (rawSpec.runExclusive !== undefined || rawSpec.runSharedPage !== undefined) {
-    throw invalidSpecError('local lifecycle cannot declare pdd run scheduling flags');
-  }
+  assertNonMerchantRunFlags(rawSpec, 'local');
   const needsMall = rawSpec.needsMall ?? 'none';
   if (!VALID_LOCAL_MALL.has(needsMall)) {
     throw invalidSpecError(`local lifecycle does not support needsMall: ${String(needsMall)}`);
@@ -116,9 +119,7 @@ function normalizeLocalSpec(rawSpec, parsedAccount) {
     needsAccount,
     needsMall,
     allowAllAccounts: false,
-    allowInRun: false,
-    runExclusive: false,
-    runSharedPage: false,
+    ...NON_MERCHANT_RUN_DEFAULTS,
   };
 }
 

@@ -13,7 +13,6 @@ export function createTrafficFixtures() {
         payOrdrAmt: 23.45, payUvRto: 0.2, payOrdrAup: 4.69, uvCfmVal: 1.1725, uv1dPln: 8, uv1dOst: 25 },
     ]),
     'endpoints/traffic.todayFlow.json': success({ muvRt: 377, mpvRt: 912, guvRt: 350, gpvRt: 801 }),
-    // todayRtList 为按小时累计；yesterdayRtList、退款字段与 *Pct 不在输出范围内
     'endpoints/traffic.todayTrade.json': success({ dayList: null, delayData: false,
       todayRtList: [
         { hr: '00', payOrdrAmt: 12.5, payOrdrCnt: 1, payOrdrUsrCnt: 1, payOrdrAup: 12.5, payUvRto: 0.0125 },
@@ -37,7 +36,6 @@ export function createGoodsTrafficFixtures({ promo = true, count = 3 } = {}) {
     const suffix = page === 1 ? '' : `.page${page}`;
     fixtures[`endpoints/traffic.goodsDetailList${suffix}.json`] = success({ goodsDetailList: items, totalNum: count });
   }
-  // Same synthetic response for both scenes exercises cross-scene addition; 103 exceeds goods totals.
   fixtures['endpoints/promo.goodsPromotionList.json'] = success(promo ? { adInfos: [
     { goodsId: '101', reportInfo: { directOrderNum: 1, indirectOrderNum: 1, directGmv: 1230,
       indirectGmv: { value: 2 }, spend: { value: 123, unit: 'PERCENT', unitCode: 100 }, click: 3 } },
@@ -76,7 +74,6 @@ export function createCustomerServiceFixtures() {
   const empty = Object.fromEntries(Object.keys(summary).map((key) => [key, null]));
   const reference = { avgReplyTimeTop10: 5.555, avgReplyTimeTotal: 20,
     cs_name: 'SYN-CS-PRIVATE', consultUserCntCompare: 99, reply30sRateStapleRank: 5 };
-  // 销售数据截至今天往前第 3 天；逐日四种空值形态照实测：无询单记录、询单 0 人、成团 0 人、尚未出数。
   const daysAgo = (count) => toLocalDate(Date.now() - count * 86400000);
   const salesNoise = { csCanImproveSalesAmount: 23.14, inquiryOrderUserCntCompare: 0.5 };
   const salesAverages = { inquiryConfirmRateTop10Avg: 0.817113, inquiryConfirmRateTotalAvg: 0.278309 };
@@ -243,12 +240,10 @@ export function createReviewFixtures({ count = 41, goodsScoresCount = 2, reviews
 
 export function createGoodsReviewFilterFixtures() {
   const dropped = [
-    // status === 4 后端占位模板 + 任意主评
     upstreamReview({ goodsId: 1001, status: 4, comment: '该用户未填写文字评价' }),
     upstreamReview({ goodsId: 1002, status: 4, comment: '该用户觉得商品较好' }),
     upstreamReview({ goodsId: 1003, status: 4, comment: '该用户觉得商品很好，给出了5星好评' }),
     upstreamReview({ goodsId: 1004, status: 4, comment: '即使写了其他文本只要status为4也按占位' }),
-    // 缺失 status 时的 7 个后端/前端精确占位模板
     upstreamReview({ goodsId: 1005, comment: '该用户未填写文字评价' }),
     upstreamReview({ goodsId: 1006, comment: '该用户觉得商品较好' }),
     upstreamReview({ goodsId: 1007, comment: '该用户觉得商品很好，给出了5星好评' }),
@@ -256,7 +251,6 @@ export function createGoodsReviewFilterFixtures() {
     upstreamReview({ goodsId: 1009, comment: '该用户觉得商品不符合预期' }),
     upstreamReview({ goodsId: 1010, comment: '该用户觉得商品一般' }),
     upstreamReview({ goodsId: 1011, comment: '该用户觉得商品很好，给出去了5星好评' }),
-    // 空 / 纯空白 / 纯标点 / 符号 / Emoji / 纯数字 / 单字重复 / 4–5 星纯媒体与纯标签
     upstreamReview({ goodsId: 1012, status: 2, comment: '' }),
     upstreamReview({ goodsId: 1013, status: 2, comment: '  \n\t  ' }),
     upstreamReview({ goodsId: 1014, status: 2, comment: '。。。！！！' }),
@@ -301,9 +295,6 @@ export const SAMPLE_LIST_STATS = Object.freeze({
   status_distribution: { '已发货，待收货': 4 },
 });
 
-// 上游 recentOrderList.pageItems[] 的真实字段结构（research/upstream-schema-2026-10.md §1），值均为合成数据。
-// 金额为分、时间为 unix 秒（0 = 未发生）；含平台内部噪声字段与 PII 字段，用于证明视图白名单丢弃它们。
-// 省 / 市 / 区名称（province_name / city_name / district_name）可输出（D5 修订），不在此列。
 export const SYNTHETIC_PII_VALUES = Object.freeze([
   'SYN-RECEIVER', 'SYN-MOBILE-13800000000', 'SYN-CONTACT-MOBILE', 'SYN-NICK',
   'SYN-ADDRESS', 'SYN-REFUND-ADDR', 'SYN-REFUND-PHONE',
@@ -335,13 +326,10 @@ export function createUpstreamOrder(overrides = {}) {
     buyer_memo: '',
     after_sales_status: null,
     waybillDTOList: [{ shippingName: 'SYN 快递', shippingPhone: 'SYN-SHIPPING-PHONE' }],
-    // 平台内部噪声字段
     isLuckyFlag: 0, mallRemarkTag: null, groupStatus: 1, risk_status: 0, showPrepareTag: false,
-    // 收货省 / 市 / 区名称（D5 修订：可输出）
     province_name: 'SYN-PROVINCE',
     city_name: 'SYN-CITY',
     district_name: 'SYN-DISTRICT',
-    // PII（D5：不得进入视图）
     receive_name: 'SYN-RECEIVER',
     receive_mobile: 'SYN-MOBILE-13800000000',
     contactMobile: 'SYN-CONTACT-MOBILE',
@@ -353,7 +341,6 @@ export function createUpstreamOrder(overrides = {}) {
   };
 }
 
-// 上游 goods_list[] 的真实字段结构（research §3），值均为合成数据：价格为分的数组（多 SKU），含平台噪声字段
 export function createUpstreamGoods(overrides = {}) {
   return {
     goods_id: 101,
@@ -378,7 +365,6 @@ export function createUpstreamGoods(overrides = {}) {
   };
 }
 
-// 上游 goods_list[].sku_list[] 的合成规格：字段名来自 issue #3 的真实响应观察，另含平台噪声字段
 export function createUpstreamSku(overrides = {}) {
   return {
     skuId: 1011, spec: '红色-M', skuQuantity: 6, isOnsale: 1,
@@ -387,7 +373,6 @@ export function createUpstreamSku(overrides = {}) {
   };
 }
 
-// 上游 orderDetail 结构：快递公司为 shipping_name，另含支付 / 成团 / 签收时间与开票状态
 export function createUpstreamOrderDetail(overrides = {}) {
   const { waybillDTOList: _waybills, ...base } = createUpstreamOrder();
   return {
@@ -459,7 +444,6 @@ export function createFactFixtures() {
   return createFactResponses();
 }
 
-// Recon metric values; shop identity, dates in the sparse series and noise are synthetic.
 export function createUpstreamExperience(overrides = {}) {
   return {
     mallId: 'SYN-EXPERIENCE-ID', mallName: 'SYN-EXPERIENCE-NAME', imageUrl: 'https://example.invalid/experience.png',
@@ -550,7 +534,6 @@ export function createSaleQualityFixtures() {
   };
 }
 
-// 消费者体验提升计划服务费：rfreight 模块成功码为 1000；订单号、收费编号均为合成值
 const rfreightSuccess = (result) => ({ success: true, errorCode: 1000, errorMsg: null, result });
 const yuanVO = (value, unit = 'YUAN') => ({ unit, value, unitCode: 1 });
 
@@ -563,7 +546,6 @@ export function createUpstreamOrderInsurance(overrides = {}) {
   };
 }
 
-// goods publish fixture 流程（PDD_TEST_ADAPTER=fixture）：结构化合成源商品、类目、属性模板与提交回执
 export function createSyntheticPublishSource(overrides = {}) {
   return {
     goodsID: '123456',
@@ -673,7 +655,6 @@ export function createPublishFixtures(overrides = {}) {
   };
 }
 
-// 合成数据库账号；第一个账号为默认账号。
 export function createAccounts(slugs = ['shop-a', 'shop-b']) {
   return slugs.map((slug, index) => ({
     slug, display_name: `Synthetic ${slug}`, identity: String(900001 + index),
@@ -690,7 +671,6 @@ export function createProfitOrders(overrides = [{}]) {
   }));
 }
 
-// insurance：体验提升计划收费记录（按订单号对齐运费险），默认为空列表（全部订单运费险 0）。
 export function createProfitFixtures({ orders = createProfitOrders(),
   entities = [{ goodsId: '101', goodsName: 'Tea', spend: 1, gmv: 24, impression: 10, click: 1 }], totalSpend = 1.5,
   insurance = [] } = {}) {
@@ -704,13 +684,11 @@ export function createProfitFixtures({ orders = createProfitOrders(),
   };
 }
 
-// 商品价格管理列表：结构参照抓包（分、场景 7/8），数值与 ID 全部合成；噪声字段用于断言白名单。
 export function receiptDiscount(name, desc, fen) {
   return { promotion_sn: 'SYN-PRIVATE-SN', source_type: 659, source_type_str: name, promo_desc: desc, number: 1,
     discount_amount: fen, mms_link_url: 'https://mms.pinduoduo.com/SYN-PRIVATE' };
 }
 
-// 件数只在调用方给出时出现：单件场景与外口径场景可以不带件数。
 export function receiptScene(scene, { avg, receipt, number, discounts = [] }) {
   return { consult_price_scene: scene, consult_price_scene_desc: '多件件实收最低场景', merge_promo_detail_list: discounts,
     promo_detail_list: [{ promotion_sn: 'SYN-PRIVATE-SN', discount_amount: avg }], discount_amount_desc: 'SYN-PRIVATE-DESC',
@@ -730,7 +708,6 @@ export function receiptGoods(goodsId, skus, { remain = 0, name = '合成商品' 
     effect_promotion: { promotion_id: 'SYN-PRIVATE' } };
 }
 
-// 价格管理接口沿用上游 snake_case 成功码 error_code。
 const priceSuccess = (result) => ({ success: true, error_code: 1000000, result });
 
 export const receiptSuccess = (total, goods) => priceSuccess({ total, goods_price_info_list: goods });
@@ -757,7 +734,6 @@ function defaultReceiptGoods() {
   ];
 }
 
-// 「商家出资所有优惠」口径（场景 10/11）的合成样本，混入常规口径场景 7 用于断言忽略与告警。
 export function allCaliberReceiptGoods() {
   return [receiptGoods(101, [receiptSku(1001, { scenes: [
     receiptScene(10, { avg: 270, receipt: 1860, discounts: [receiptDiscount('非公开优惠', '合成文案', 270)] }),
@@ -769,7 +745,6 @@ export function allCaliberReceiptGoods() {
 export const receiptExpandSuccess = (goodsId, skus, name = '合成商品') =>
   priceSuccess({ goods_id: goodsId, goods_name: name, sku_promo_list: skus });
 
-// 默认商品 101 的 remain_sku_num = 3，对应补全接口按 goods_id 变体返回其余 3 个 SKU。
 function defaultReceiptExpansions() {
   return { 101: [1003, 1004, 1005].map((skuId) => receiptSku(skuId, { spec: `白色-${skuId}`,
     scenes: [receiptScene(7, { avg: 0, receipt: 2130 })] })) };

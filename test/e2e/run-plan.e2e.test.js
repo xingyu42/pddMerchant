@@ -112,7 +112,6 @@ describe('pdd run subprocess Fixture E2E', () => {
     ];
 
     for (const entry of cases) {
-      // authInvalid: true proves validation happens BEFORE auth check (returns exit 2 E_USAGE, not exit 3 E_AUTH_EXPIRED)
       const { status, envelope } = runCli(entry.args, {
         authInvalid: true,
         input: entry.input,
@@ -203,7 +202,6 @@ describe('pdd run subprocess Fixture E2E', () => {
         },
       },
     });
-    // SEVERITY ranks RATE_LIMIT (4) above BUSINESS (6)
     assert.equal(res.status, 4);
     assert.equal(res.envelope.ok, false);
     assert.equal(res.envelope.error.code, 'E_RUN_ALL_FAILED');
@@ -328,7 +326,6 @@ describe('pdd run subprocess Fixture E2E', () => {
     assert.match(res.envelope.data.results[1].error.detail.authorization, /^fp:[a-f0-9]{8}$/);
     assert.equal(Object.hasOwn(res.envelope.data.results[1].error.detail, 'raw'), false);
 
-    // PDD_DEBUG_RAW=1 writes raw_debug lines to stderr only, never polluting stdout JSON purity
     const debugLines = res.stderr
       .trim()
       .split(/\r?\n/)
@@ -354,7 +351,6 @@ describe('pdd run subprocess Fixture E2E', () => {
     assert.equal(res.status, 0);
     assert.equal(res.envelope.ok, true);
     assert.deepEqual(res.envelope.data.summary, { total: 3, attempted: 3, succeeded: 3, failed: 0 });
-    // Unique upstream endpoints across all 3 commands: goods.list(size=50), promo.entityReport, orders.stats, orders.list -> 4 total (instead of 7)
     assert.equal(res.envelope.meta.xhr_count, 4);
     assert.deepEqual(
       res.envelope.data.results.map((item) => item.id),

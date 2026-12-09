@@ -1,7 +1,7 @@
 import { PDD_HOME } from '../auth-state.js';
-import { ExitCodes, PddCliError, responseShapeError } from '../../infra/errors.js';
+import { responseShapeError } from '../../infra/errors.js';
 import { toFiniteNumber } from '../../infra/units.js';
-import { requireFields, resultObject } from './_shared.js';
+import { assertNoPua, isCalendarDate, pickFields, requireFields, resultObject } from './_shared.js';
 
 const FLOW_FIELDS = ['uv', 'pv', 'guv', 'gpv', 'payOrdrUsrCnt', 'payOrdrCnt', 'payOrdrAmt', 'payUvRto', 'payOrdrAup', 'uvCfmVal'];
 const FLOW_METRIC_FIELDS = FLOW_FIELDS.flatMap((key) => [key, `${key}1dPln`, `${key}1dOst`]);
@@ -9,23 +9,15 @@ const GOODS_FIELDS = ['goodsUv', 'goodsPv', 'goodsFavCnt', 'ordrCrtUsrCnt', 'ord
   'payOrdrRto', 'payOrdrCnt', 'payOrdrGoodsQty', 'payOrdrUsrCnt', 'payOrdrAmt', 'cnsltUsrQty'];
 
 function requireDate(value, endpoint) {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)
-    || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
-    throw responseShapeError(endpoint, 'YYYY-MM-DD date');
-  }
+  if (!isCalendarDate(value)) throw responseShapeError(endpoint, 'YYYY-MM-DD date');
   return value;
 }
 
 // Only numeric fields (and goodsId) are checked for obfuscated-font glyphs; free text such as goodsName may legitimately contain PUA chars.
 function project(row, fields, numericFields, endpoint) {
-  if (!row || typeof row !== 'object' || Array.isArray(row)) throw responseShapeError(endpoint, 'row object');
-  for (const field of numericFields) {
-    if (typeof row[field] === 'string' && /[\uE000-\uF8FF]/.test(row[field])) {
-      throw new PddCliError({ code: 'E_BUSINESS', message: '平台返回字体混淆数据',
-        hint: '明文流量接口已变化，请核验平台接口', exitCode: ExitCodes.BUSINESS });
-    }
-  }
-  return Object.fromEntries(fields.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]));
+  requireFields(row, [], endpoint, 'row object');
+  assertNoPua(row, numericFields, '明文流量接口已变化，请核验平台接口');
+  return pickFields(row, fields);
 }
 
 function endpoint(name, apiUrl, normalize, buildPayload) {
@@ -100,7 +92,6 @@ export const TRAFFIC_GOODS_TODAY_OVERVIEW = endpoint('traffic.goodsTodayOverview
     return project(result, GOODS_TODAY_OVERVIEW_FIELDS, GOODS_TODAY_OVERVIEW_FIELDS, 'traffic.goodsTodayOverview');
   }, () => ({}));
 
-// 单商品今日实时与小时累计趋势（queryGoodsStatDtr）：仅投影 todayGoodsDetail 与 todayGoodsDetailList，排除昨日对照块。
 export const TRAFFIC_GOODS_TODAY_STAT = endpoint('traffic.goodsTodayStat',
   '/sydney/api/goodsDataShow/queryGoodsStatDtr', (raw) => {
     const result = resultObject(raw, 'traffic.goodsTodayStat');

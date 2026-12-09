@@ -40,7 +40,8 @@ async function scanPromo(page, ctx, { window, maxPages, delayMs }, result) {
   return result;
 }
 
-function finishPromo(result, { includeShopResidual = true, goodsId = null } = {}) {
+function finishPromo(result, { goodsId = null } = {}) {
+  const includeShopResidual = goodsId === null;
   const attributed = sumKnown([...result.byGoods.values()]);
   const targetAttributed = goodsId !== null
     ? (result.byGoods.has(goodsId) ? result.byGoods.get(goodsId) : 0)
@@ -57,7 +58,7 @@ function finishPromo(result, { includeShopResidual = true, goodsId = null } = {}
 }
 
 export async function collectProfitPromo(page, ctx, {
-  window, maxPages = 100, delayMs = 200, includeShopResidual = true, goodsId = null,
+  window, maxPages = 100, delayMs = 200, goodsId = null,
 }) {
   const result = { byGoods: new Map(), total_fen: null, complete: true, truncated: false,
     ratelimited: false, warnings: [], hints: [], request_count: 0 };
@@ -65,5 +66,5 @@ export async function collectProfitPromo(page, ctx, {
   const collected = await report.optional('promo_unavailable', async () =>
     scanPromo(page, ctx, { window, maxPages, delayMs }, result),
   (error) => ({ ...result, complete: false, ratelimited: error.code === 'E_RATE_LIMIT' }));
-  return finishPromo(collected, { includeShopResidual, goodsId });
+  return finishPromo(collected, { goodsId });
 }

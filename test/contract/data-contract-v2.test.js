@@ -54,7 +54,6 @@ import { GOODS_RECEIPT_ITEM_FIELDS, GOODS_RECEIPT_SKU_FIELDS, GOODS_RECEIPT_SING
   GOODS_RECEIPT_DISCOUNT_FIELDS } from '../../src/services/views/goods-receipt.js';
 import { RUN_RESULT_ITEM_FIELDS, RUN_SUMMARY_FIELDS, RUN_VIEW_FIELDS } from '../../src/services/views/run.js';
 
-// 两件商品：101 有销量，102 有库存但无销量（零销量样本非空，供 stale_sample 白名单校验）
 function staleGoodsFixtures() {
   return {
     ...createFactFixtures(),
@@ -88,15 +87,8 @@ function lowStockFixtures() {
   };
 }
 
-// 输出契约 v2 守卫（design.md §6）：全部注册命令的成功路径 data 必须满足 v2 规则。
-// 命令清单从 src/commands/registry/ 动态收集 —— 新增命令未覆盖即失败。
-
 const projectRoot = new URL('../../', import.meta.url);
 
-
-// v2 用例：{ command, envelopeCommand?, args, fixtures?, registry?, authState?, freeKeyPaths?, entityFields? }；
-// 同一命令可有多个用例（如 dry-run）。`login --consumer` 的 envelope command 为 'login.consumer'，
-// 以 command: 'login' 的附加用例覆盖。
 const VALID_AUTH_STATE = { cookies: [{ name: 'PASS_ID', value: 'synthetic' }], origins: [] };
 
 const GOODS_RECEIPT_ENTITY_FIELDS = { 'items[]': GOODS_RECEIPT_ITEM_FIELDS, 'items[].skus[]': GOODS_RECEIPT_SKU_FIELDS,
@@ -219,7 +211,6 @@ const V2_CASES = [
     },
   },
   {
-    // 批量 envelope：accounts 以账号 slug 为键，各账号 data 为命令自身的 v2 data
     command: 'orders.stats',
     args: ['orders', 'stats', '--all-accounts'],
     fixtures: createFactFixtures(),
@@ -501,14 +492,11 @@ const V2_CASES = [
   },
 ];
 
-// 无法在 fixture 子进程中安全运行的命令：命令 → 进程内覆盖其 v2 data 的测试文件（文件须存在且提及该命令）。
-// config set / unset 会写入仓库 config/config.json，故以临时项目根目录在进程内校验。
 const UNIT_COVERED = {
   'config.set': 'test/contract/config-edit-contract.test.js',
   'config.unset': 'test/contract/config-edit-contract.test.js',
 };
 
-// 待迁移清单：已清空，新增命令须加入 V2_CASES 或 UNIT_COVERED。
 const PENDING_COMMANDS = new Set([]);
 
 function coveredCommands() {
@@ -554,7 +542,6 @@ describe('output contract v2: registered command coverage', () => {
   });
 });
 
-// 每条用例各用独立沙箱与临时 DB，互不共享状态；并发运行让 CLI 子进程分摊到多核。
 describe.skipIf(V2_CASES.length === 0)('output contract v2: command data', () => {
   for (const testCase of V2_CASES) {
     it.concurrent(`${testCase.command} ${testCase.args.join(' ')}`, async () => {
@@ -562,7 +549,6 @@ describe.skipIf(V2_CASES.length === 0)('output contract v2: command data', () =>
         fixtures: testCase.fixtures, accounts: testCase.accounts, authState: testCase.authState,
       });
       assert.equal(envelope.ok, true, JSON.stringify(envelope.error));
-      // 用例必须真正运行其声明的命令，否则覆盖清单可被其他命令的参数冒充
       assert.equal(envelope.command, testCase.envelopeCommand ?? testCase.command);
       assertDataContractV2(envelope.data, {
         freeKeyPaths: testCase.freeKeyPaths,

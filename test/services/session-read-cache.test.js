@@ -2,16 +2,6 @@ import assert from 'node:assert/strict';
 import { describe, it, vi } from 'vitest';
 import { createSessionReadCache } from '../../src/services/session-read-cache.js';
 
-function createDeferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 const READ_SPEC = {
   name: 'goods.list',
   readOnly: true,
@@ -33,7 +23,7 @@ const WRITE_SPEC = {
 
 describe('createSessionReadCache', () => {
   it('coalesces concurrent identical readOnly requests (singleflight) and isolates returned clones', async () => {
-    const gate = createDeferred();
+    const gate = Promise.withResolvers();
     let upstreamCount = 0;
     const baseClient = {
       execute: vi.fn(async () => {
@@ -61,7 +51,6 @@ describe('createSessionReadCache', () => {
       onCacheHit: () => { q2Hits += 1; },
     });
 
-    // Different param objects that resolve to the exact same payload
     const p1 = c1.call(READ_SPEC, { page: 1, size: 50, status: 'onsale', extra: undefined }, { mallId: '900001', correlation_id: 'q1' });
     const p2 = c2.execute(READ_SPEC, { size: 50, page: 1 }, { mallId: '900001', correlation_id: 'q2' });
 
@@ -76,7 +65,6 @@ describe('createSessionReadCache', () => {
     assert.equal(r2.meta.cache_hit, true);
     assert.equal(r2.meta.correlation_id, 'q2');
 
-    // Mutate r1 and r2; cached entry must stay pristine for r3
     r1.items.push({ id: 'mutated-1' });
     r2.data.items[0].tags.push('mutated-2');
 
@@ -125,7 +113,6 @@ describe('createSessionReadCache', () => {
     assert.equal(a2.data.callNo, 1);
     assert.equal(calls, 2);
 
-    // Executing a non-readOnly (write) endpoint clears all cached reads
     await client.execute(WRITE_SPEC, { goods_id: 1, price: 100 }, { mallId: '900001' });
     assert.equal(cache.size, 0);
 
@@ -134,7 +121,7 @@ describe('createSessionReadCache', () => {
   });
 
   it('aborts an individual waiter via AbortSignal without failing the underlying owner request', async () => {
-    const gate = createDeferred();
+    const gate = Promise.withResolvers();
     const baseClient = {
       execute: vi.fn(async () => {
         await gate.promise;
@@ -154,6 +141,12 @@ describe('createSessionReadCache', () => {
     gate.resolve();
     const ownerRes = await owner;
     assert.deepEqual(ownerRes.data, { ok: true });
+    assert.equal(baseClient.execute.mock.calls.length, 1);
+
+    const settledHitController = new AbortController();
+    const settledHit = client.execute(READ_SPEC, { page: 1 }, { mallId: '900001', signal: settledHitController.signal });
+    settledHitController.abort();
+    await assert.rejects(settledHit, { code: 'E_TIMEOUT' });
     assert.equal(baseClient.execute.mock.calls.length, 1);
   });
 

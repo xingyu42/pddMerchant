@@ -1,23 +1,13 @@
-// 项目自定义枚举 → 中文标签（输出契约 v2：枚举一律以中文标签输出）。
-// 内部计算仍使用英文代码（spec 定义的内部值），仅在视图 / 输出层翻译。
-
-// 数据可得性（diagnose status / compare status）
 export const DATA_STATUS_LABEL = Object.freeze({ full: '数据完整', partial: '数据不完整' });
 
-// diagnose 维度
 export const DIMENSION_LABEL = Object.freeze({ orders: '订单', inventory: '库存', promo: '推广', after_sales: '售后' });
 
-// orders.list 订单范围（--status）；内部销量口径 valid 不对外展示
 export const ORDER_SCOPE_LABEL = Object.freeze({
   all: '全部', pending_ship: '待发货', shipped: '已发货待收货', received: '已收货', after_sales: '售后处理中', refunded: '退款成功',
 });
 
-// 订单 after_sales_status（.trellis/tasks/10-08-orders-status-and-refund/research/order-list-filters-2026-10-08.md §3）：
-// 5 = 退款成功（高置信：与 order_status_str「…退款成功」、pay_status 4、fulfillmentStatus 31/32 一致 9/9）；
-// 10 / 11 = 售后处理中（中置信：与 afterSaleType=2 过滤结果 4/4 吻合，二者子类区别无证据）
 export const AFTER_SALES_STATUS_LABEL = Object.freeze({ 5: '退款成功', 10: '售后处理中', 11: '售后处理中' });
 
-// goods.segment 数据完整性
 export const DATA_COMPLETENESS_LABEL = Object.freeze({
   full: '数据完整',
   no_promo: '数据完整（无推广数据）',
@@ -28,7 +18,6 @@ export const DATA_COMPLETENESS_LABEL = Object.freeze({
   partial_goods_sales: '商品与销量数据均不完整',
 });
 
-// 商家端登录态校验结论（adapter/merchant-auth*.js verdict）
 export const AUTH_VERDICT_LABEL = Object.freeze({
   verified: '已验证', rejected: '已失效', failed: '验证失败', indeterminate: '无法判定', not_configured: '未配置',
 });
@@ -52,7 +41,6 @@ export function formatPasswordReloginStatus(summary) {
   return reason ? `${status}：${reason}` : status;
 }
 
-// 商家端登录态校验原因（adapter/merchant-auth*.js reason）
 export const AUTH_REASON_LABEL = Object.freeze({
   shop_read: '店铺信息读取成功',
   shop_identity: '店铺身份已确认',

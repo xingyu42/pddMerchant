@@ -4,9 +4,6 @@ import { createCostCli, costArgs } from '../helpers/goods-cost-cli.js';
 import { createProfitFixtures } from '../fixtures/test-data.js';
 import { runCli } from '../helpers/isolated-cli.js';
 
-// 进程级守卫：单行 JSON、退出码、commander 参数解析与选项接线。
-// 利润计算的各分支在 test/commands/goods-profit-contract.test.js 进程内断言。
-
 function profit(fixtures, { costs = true, args = [] } = {}) {
   const cli = createCostCli(fixtures);
   try {

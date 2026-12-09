@@ -7,7 +7,6 @@ import {
   createFactFixtures, createUpstreamGoods, createUpstreamOrder, createUpstreamOrderDetail, SYNTHETIC_PII_VALUES,
 } from '../fixtures/test-data.js';
 
-// 省 / 市 / 区名称可输出（D5 修订）；收件人、手机、电话、地址、昵称、联系方式仍拦截
 const PII_KEY = /receive_|receiver|mobile|phone|addr|nickname|contact/i;
 
 function collectKeys(value, keys = []) {

@@ -112,15 +112,12 @@ async function openMerchantSession(runtime, options = {}) {
   return ready;
 }
 
-/** Deep module owning one account lease, preflight auth, browser context, mall context, and dirty-check persistence. */
 export const MerchantSession = Object.freeze({
   open: openMerchantSession,
   READONLY_LEASE_TIMEOUT_MS,
   WRITE_LEASE_TIMEOUT_MS,
 });
 
-// 核验已保存材料并记录非 verified 结果；login 把明确失效交回人工授权，command/patrol 进入重登。
-// 只读核验（doctor、成功后的复核）直接调用 adapter，不经过本模块。
 export async function checkMerchantSession(context, {
   tx,
   task = {},
@@ -156,7 +153,6 @@ export async function checkMerchantSession(context, {
   return { result, mallId: result.identity.mallId };
 }
 
-// 巡检第一阶段只探测存活；返回 false 后才允许调用方创建浏览器。
 export async function probeMerchantSession(tx, task) {
   assertAuthTask(task);
   if (tx.state?.merchant_auth?.last_check?.verdict === 'rejected') return false;

@@ -94,6 +94,15 @@ function validatePageApiSpec(meta) {
   return validatePageApiMethod(meta.method, meta.name);
 }
 
+function resolveResponseUrl(page, resolvedApiUrl) {
+  try {
+    const baseUrl = typeof page.url === 'function' ? page.url() : page.url;
+    return new URL(resolvedApiUrl, baseUrl).href;
+  } catch {
+    return resolvedApiUrl;
+  }
+}
+
 function buildPageApiResponse(page, meta, result, apiUrl = null, { transportLabel = 'page API', transportErrorReason = 'page_api_transport_error' } = {}) {
   if (result.unavailable) {
     throw new PddCliError({
@@ -114,13 +123,7 @@ function buildPageApiResponse(page, meta, result, apiUrl = null, { transportLabe
     });
   }
   const resolvedApiUrl = result.url ?? apiUrl ?? (typeof meta.apiUrl === 'string' ? meta.apiUrl : '');
-  let responseUrl = resolvedApiUrl;
-  try {
-    const baseUrl = typeof page.url === 'function' ? page.url() : page.url;
-    responseUrl = new URL(resolvedApiUrl, baseUrl).href;
-  } catch {
-    // Relative apiUrl is still useful to error mappers when page.url is unavailable.
-  }
+  const responseUrl = resolveResponseUrl(page, resolvedApiUrl);
   return {
     status: () => result.status,
     ok: () => result.status >= 200 && result.status < 300,
@@ -131,38 +134,30 @@ function buildPageApiResponse(page, meta, result, apiUrl = null, { transportLabe
   };
 }
 
-async function attemptPageApi(meta, params, ctx) {
-  const { page, navUrl, pageApiRequest: prepared = null } = ctx;
-  const method = prepared?.method ?? validatePageApiSpec(meta);
-  const apiUrl = prepared?.apiUrl ?? resolvePageApiUrl(meta, params, ctx);
-  const payload = prepared ? prepared.payload : meta.buildPayload(params, ctx);
-  if (!prepared) validatePageApiPayload(method, payload, meta.name);
-  await navigatePageWithBudget(page, navUrl, meta, ctx, { skipIfSameOrigin: true });
-  throwIfAborted(ctx.signal);
-  const requestBudgetMs = remainingMs(ctx);
-  if (requestBudgetMs === 0) throw timeoutError();
-
-  let result;
-  try {
-    result = await executePageApiRequest(
+const DIRECT_API_TRANSPORTS = {
+  'page-api': {
+    execute: (page, { apiUrl, method, payload }, ctx, timeoutMs) => executePageApiRequest(
       page,
       { apiUrl, method, payload },
-      { signal: ctx.signal, timeoutMs: requestBudgetMs },
-    );
-  } catch (err) {
-    if (err instanceof PddCliError) throw err;
-    throw new PddCliError({
-      code: 'E_NETWORK',
-      message: `${meta.name}: page API execution failed: ${err?.message ?? 'unknown error'}`,
-      hint: '页面执行上下文或网络请求失败；请重试并检查登录态与网络连通性',
-      detail: { endpoint: meta.name },
-      exitCode: ExitCodes.NETWORK,
-    });
-  }
-  return buildPageApiResponse(page, meta, result, apiUrl);
-}
+      { signal: ctx.signal, timeoutMs },
+    ),
+    transportLabel: 'page API',
+    transportErrorReason: 'page_api_transport_error',
+    failureHint: '页面执行上下文或网络请求失败；请重试并检查登录态与网络连通性',
+  },
+  'yingxiao-api': {
+    execute: (page, { apiUrl, method, payload, meta }, ctx, timeoutMs) => executeYingxiaoApiRequest(
+      page,
+      { apiUrl, method, payload, mallId: ctx.mallId, referer: meta.referer },
+      { signal: ctx.signal, timeoutMs, deadlineAt: ctx.deadlineAt, clock: ctx.clock },
+    ),
+    transportLabel: 'yingxiao API',
+    transportErrorReason: 'yingxiao_api_transport_error',
+    failureHint: '推广接口请求失败；请重试并检查登录态与网络连通性',
+  },
+};
 
-async function attemptYingxiaoApi(meta, params, ctx) {
+async function attemptDirectApi(meta, params, ctx, transportConfig) {
   const { page, navUrl, pageApiRequest: prepared = null } = ctx;
   const method = prepared?.method ?? validatePageApiSpec(meta);
   const apiUrl = prepared?.apiUrl ?? resolvePageApiUrl(meta, params, ctx);
@@ -175,24 +170,20 @@ async function attemptYingxiaoApi(meta, params, ctx) {
 
   let result;
   try {
-    result = await executeYingxiaoApiRequest(
-      page,
-      { apiUrl, method, payload, mallId: ctx.mallId, referer: meta.referer },
-      { signal: ctx.signal, timeoutMs: requestBudgetMs, deadlineAt: ctx.deadlineAt, clock: ctx.clock },
-    );
+    result = await transportConfig.execute(page, { apiUrl, method, payload, meta }, ctx, requestBudgetMs);
   } catch (err) {
     if (err instanceof PddCliError) throw err;
     throw new PddCliError({
       code: 'E_NETWORK',
-      message: `${meta.name}: yingxiao API execution failed: ${err?.message ?? 'unknown error'}`,
-      hint: '推广接口请求失败；请重试并检查登录态与网络连通性',
+      message: `${meta.name}: ${transportConfig.transportLabel} execution failed: ${err?.message ?? 'unknown error'}`,
+      hint: transportConfig.failureHint,
       detail: { endpoint: meta.name },
       exitCode: ExitCodes.NETWORK,
     });
   }
   return buildPageApiResponse(page, meta, result, apiUrl, {
-    transportLabel: 'yingxiao API',
-    transportErrorReason: 'yingxiao_api_transport_error',
+    transportLabel: transportConfig.transportLabel,
+    transportErrorReason: transportConfig.transportErrorReason,
   });
 }
 
@@ -230,11 +221,8 @@ function attemptLegacy(meta, params, ctx) {
 
 function attemptLiveOnce(meta, params, ctx) {
   const { strategy } = resolveEndpointStrategy(meta);
-  if (strategy === 'page-api') {
-    return attemptPageApi(meta, params, ctx);
-  }
-  if (strategy === 'yingxiao-api') {
-    return attemptYingxiaoApi(meta, params, ctx);
+  if (Object.hasOwn(DIRECT_API_TRANSPORTS, strategy)) {
+    return attemptDirectApi(meta, params, ctx, DIRECT_API_TRANSPORTS[strategy]);
   }
   if (strategy === 'fetch') {
     return attemptFetch(meta, params, ctx);

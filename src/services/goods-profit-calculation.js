@@ -2,7 +2,6 @@ import { toFiniteNumber } from '../infra/units.js';
 import { sumKnown, ratioPct } from '../infra/metrics.js';
 import { COST_NAMES } from './goods-cost-input.js';
 
-// 运费险不在成本录入中，取平台收费记录（insuranceFen）。
 const PROFIT_COST_FIELDS = Object.freeze([...COST_NAMES.map((name) => `${name}_fen`), 'insurance_fen']);
 const ORDER_MONEY_FIELDS = ['paid_amount_fen', 'platform_discount_fen', 'revenue_fen', 'observed_revenue_fen', 'after_sales_revenue_fen'];
 const SUM_FIELDS = [...ORDER_MONEY_FIELDS, ...PROFIT_COST_FIELDS, 'observed_order_count', 'quantity',
@@ -19,7 +18,6 @@ function emptyTotals() {
   return { ...Object.fromEntries(SUM_FIELDS.map((field) => [field, 0])), cost_updated_at: null, missing_entry: false };
 }
 
-// 未付款取消：pay_status 为 0。这类订单没有成交时间（confirm_time 为 0），金额与成本均按 0 计。
 export function isUnpaidCancelled(order) {
   return order?.pay_status != null && Number(order.pay_status) === 0;
 }
@@ -35,11 +33,30 @@ function classify(order) {
   return 'unknown';
 }
 
-function matchEntry(order, entries) {
-  const goodsId = order.goods_id == null ? null : String(order.goods_id);
+function readOrderGoodsId(order) {
+  const raw = order?.goods_id ?? order?.goodsId;
+  return raw == null || raw === '' ? null : String(raw);
+}
+
+function buildEntryIndex(entries) {
+  const index = new Map();
+  for (const entry of entries) {
+    let bySpec = index.get(entry.goods_id);
+    if (!bySpec) {
+      bySpec = new Map();
+      index.set(entry.goods_id, bySpec);
+    }
+    bySpec.set(entry.spec, entry);
+  }
+  return index;
+}
+
+function matchEntry(order, entryIndex) {
+  const goodsId = readOrderGoodsId(order);
   const spec = typeof order.spec === 'string' && order.spec.length ? order.spec : null;
-  const exact = entries.get(JSON.stringify([goodsId, spec]));
-  const fallback = entries.get(JSON.stringify([goodsId, null]));
+  const bySpec = goodsId === null ? null : entryIndex.get(goodsId);
+  const exact = bySpec?.get(spec);
+  const fallback = bySpec?.get(null);
   return { entry: exact ?? fallback ?? null, fallback: !exact && Boolean(fallback) && spec !== null };
 }
 
@@ -118,52 +135,64 @@ function finishTotals(totals, ordersComplete, spend) {
   return result;
 }
 
-function groupOrders(orders, entries, promo, insurance) {
-  const index = new Map(entries.map((entry) => [JSON.stringify([entry.goods_id, entry.spec]), entry]));
+function emptyGoodsGroup(goodsId, entryIndex) {
+  return {
+    ...emptyTotals(),
+    goods_id: goodsId,
+    goods_name: null,
+    missing_entry: !entryIndex.has(goodsId),
+  };
+}
+
+function goodsPromoSpend(promo, goodsId) {
+  if (!promo?.complete) return null;
+  return promo.byGoods.has(goodsId) ? promo.byGoods.get(goodsId) : 0;
+}
+
+function groupOrders(orders, entryIndex, promo, insurance) {
   const groups = new Map();
   for (const order of orders) {
-    const goodsId = order.goods_id == null || order.goods_id === '' ? null : String(order.goods_id);
+    const goodsId = readOrderGoodsId(order);
     if (!groups.has(goodsId)) groups.set(goodsId, { ...emptyTotals(), goods_id: goodsId, goods_name: order.goods_name ?? null });
     const group = groups.get(goodsId);
     if (!group.goods_name && order.goods_name) group.goods_name = order.goods_name;
-    mergeTotals(group, orderTotals(order, index, insurance));
+    mergeTotals(group, orderTotals(order, entryIndex, insurance));
   }
   for (const goodsId of promo?.byGoods?.keys() ?? []) {
-    if (!groups.has(goodsId)) groups.set(goodsId, { ...emptyTotals(), goods_id: goodsId, goods_name: null,
-      missing_entry: !entries.some((entry) => entry.goods_id === goodsId) });
+    if (!groups.has(goodsId)) groups.set(goodsId, emptyGoodsGroup(goodsId, entryIndex));
   }
   return groups;
 }
 
+function computeScopedGoodsProfit({ orders, entryIndex, promo, insurance, quality, goodsId }) {
+  const scopedOrders = orders.filter((order) => readOrderGoodsId(order) === goodsId);
+  const groups = groupOrders(scopedOrders, entryIndex, null, insurance);
+  const group = groups.get(goodsId) ?? emptyGoodsGroup(goodsId, entryIndex);
+  const spend = goodsPromoSpend(promo, goodsId);
+  const item = finishTotals(group, quality.orders_complete !== false, spend);
+  const summary = {
+    ...item,
+    goods_count: 1,
+    unattributed_order_count: 0,
+    attributed_promo_spend_fen: spend,
+    shop_promo_spend_fen: null,
+  };
+  return { items: [item], summary };
+}
+
 export function computeGoodsProfit({ orders = [], entries = [], promo = null, insurance = null, quality = {}, goodsId = null }) {
+  const entryIndex = buildEntryIndex(entries);
   if (goodsId !== null) {
-    const scopedOrders = orders.filter((order) => String(order?.goods_id ?? order?.goodsId ?? '') === goodsId);
-    const groups = groupOrders(scopedOrders, entries, null, insurance);
-    const group = groups.get(goodsId) ?? {
-      ...emptyTotals(),
-      goods_id: goodsId,
-      goods_name: null,
-      missing_entry: !entries.some((entry) => entry.goods_id === goodsId),
-    };
-    const spend = promo?.complete ? (promo.byGoods.has(goodsId) ? promo.byGoods.get(goodsId) : 0) : null;
-    const ordersComplete = quality.orders_complete !== false;
-    const item = finishTotals(group, ordersComplete, spend);
-    const summary = finishTotals(group, ordersComplete, spend);
-    summary.goods_count = 1;
-    summary.unattributed_order_count = 0;
-    summary.attributed_promo_spend_fen = spend;
-    summary.shop_promo_spend_fen = null;
-    return { items: [item], summary };
+    return computeScopedGoodsProfit({ orders, entryIndex, promo, insurance, quality, goodsId });
   }
-  const groups = groupOrders(orders, entries, promo, insurance);
+  const groups = groupOrders(orders, entryIndex, promo, insurance);
   const summaryTotals = emptyTotals();
   const items = [];
   let unattributed = 0;
   for (const group of groups.values()) {
     mergeTotals(summaryTotals, group);
     if (group.goods_id === null) { unattributed += group.observed_order_count; continue; }
-    const spend = promo?.complete ? (promo.byGoods.has(group.goods_id) ? promo.byGoods.get(group.goods_id) : 0) : null;
-    items.push(finishTotals(group, quality.orders_complete !== false, spend));
+    items.push(finishTotals(group, quality.orders_complete !== false, goodsPromoSpend(promo, group.goods_id)));
   }
   const summary = finishTotals(summaryTotals, quality.orders_complete !== false, promo?.complete ? promo.total_fen : null);
   if (unattributed) { summary.net_profit_fen = null; summary.net_margin_pct = null; summary.data_status = 'partial'; }

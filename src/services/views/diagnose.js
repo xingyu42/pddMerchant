@@ -1,5 +1,3 @@
-// 诊断视图（输出契约 v2）：summarize* 的内部结果 → 中文状态标签 + headline。
-// 内部 status 仍为 'full' / 'partial'（spec 定义值），仅在此处翻译；只陈述事实与数据完整性，不做评价。
 import { labelOf, toLocalDate } from '../../infra/units.js';
 import { yuanText } from './_shared.js';
 import {
@@ -16,7 +14,6 @@ function pct(value) {
   return value == null ? '无法计算' : `${value}%`;
 }
 
-// 退款率为 null 时按内部原因码区分措辞（summarizeOrders.refund_unknown_reason）
 const REFUND_UNKNOWN_SENTENCE = Object.freeze({
   no_orders: '样本无订单，退款率无法计算',
   field_missing: '样本退款数据不可用',
@@ -74,7 +71,6 @@ function afterSalesHeadline({ detail }) {
 
 const HEADLINES = { orders: ordersHeadline, inventory: inventoryHeadline, promo: promoHeadline, after_sales: afterSalesHeadline };
 
-// 单维度：{ headline, status, detail, issues, hints }；status 不完整时 headline 末尾说明
 export function toDimensionView(name, result) {
   const status = labelOf(DATA_STATUS_LABEL, result.status);
   const headline = HEADLINES[name](result).slice(0, 2);
@@ -129,7 +125,6 @@ function shopHeadline(result, compare) {
   return headline;
 }
 
-// diagnoseShop 结果（可含内部 compare）→ v2
 export function toShopView(result, { mallId = null } = {}) {
   const dimensions = {};
   for (const name of DIAGNOSE_DIMENSIONS) dimensions[name] = toDimensionView(name, result.dimensions[name]);

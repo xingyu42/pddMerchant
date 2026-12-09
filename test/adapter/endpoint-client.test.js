@@ -416,7 +416,6 @@ it('executes yingxiao-api endpoints on mms origin without navigating to yingxiao
   assert.equal(executeYingxiaoApiRequest.mock.calls[0][1].payload.queryRange.pageSize, 100);
   assert.equal(executeYingxiaoApiRequest.mock.calls[0][1].mallId, '900001');
 
-  // Second call skips navigation on same mms origin and maps transport failures with redacted reason
   executeYingxiaoApiRequest.mockResolvedValueOnce({ status: null, raw: null, transportError: true });
   await assert.rejects(
     client.call(PROMO_ENTITY_REPORT, { startDate: '2026-10-01', endDate: '2026-10-07' }, ctx),
@@ -424,7 +423,6 @@ it('executes yingxiao-api endpoints on mms origin without navigating to yingxiao
   );
   assert.equal(gotoCalls.length, 1);
 
-  // Fixture mode still pre-validates payload before reading fixture
   sandbox = createCliSandbox({
     'endpoints/promo.entityReport.json': {
       success: true,
