@@ -105,6 +105,11 @@ it.each([
   ['goods', 'list', '--size', '-1'],
   ['goods', 'list', '--low-stock', 'x'],
   ['goods', 'segment', '--max-pages', '0'],
+  ['goods', 'update', 'status', '--goods-id', 'abc', '--status', 'onsale'],
+  ['goods', 'update', 'price', '--goods-id', '0', '--price-yuan', '19.9'],
+  ['goods', 'update', 'stock', '--goods-id', '101', '--quantity', '-1'],
+  ['goods', 'update', 'title', '--goods-id', '1.5', '--title', 'x'],
+  ['diagnose', 'shop', '--days', '0'],
   ['promo', 'roi', '--page', '0'],
   ['promo', 'roi', '--by', 'foo'],
 ])('rejects %s %s %s %s as usage error before running', (...args) => {

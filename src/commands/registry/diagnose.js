@@ -1,5 +1,5 @@
 import { lazyCommand } from '../lazy-command.js';
-import { withReportDays } from '../option-parsers.js';
+import { integerArg, preserveParseErrorCommand, withReportDays } from '../option-parsers.js';
 import { TRAFFIC_REPORT } from '../../services/views/traffic.js';
 import { CUSTOMER_SERVICE_REPORT } from '../../services/views/customer-service.js';
 import { REVIEWS_REPORT } from '../../services/views/reviews.js';
@@ -22,10 +22,12 @@ function registerServiceReports(diagnose, wireAction) {
 export function register(program, wireAction) {
   const diagnose = program.command('diagnose').description('店铺数据统计');
   registerServiceReports(diagnose, wireAction);
+  const shopCommand = diagnose.command('shop').description('店铺各维度数据汇总')
+    .option('--compare', '启用环比对比')
+    .option('--days <n>', '对比窗口天数', integerArg(1), 7);
+  preserveParseErrorCommand(shopCommand);
   wireAction(
-    diagnose.command('shop').description('店铺各维度数据汇总')
-      .option('--compare', '启用环比对比')
-      .option('--days <n>', '对比窗口天数', (v) => Number(v), 7),
+    shopCommand,
     'diagnose.shop',
     lazyCommand(async () => (await import('../diagnose/shop.js')).run)
   );

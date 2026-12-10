@@ -71,48 +71,56 @@ function registerReads(goods, wireAction) {
 }
 
 function registerStatusAndPrice(goodsUpdate, wireAction) {
+  const statusCommand = goodsUpdate
+    .command('status')
+    .description('上下架')
+    .requiredOption('--goods-id <id>', '商品 ID', goodsIdArg)
+    .requiredOption('--status <s>', '目标状态: onsale | offline')
+    .option('--confirm', '确认执行（默认 dry-run）');
+  preserveParseErrorCommand(statusCommand);
   wireAction(
-    goodsUpdate
-      .command('status')
-      .description('上下架')
-      .requiredOption('--goods-id <id>', '商品 ID', (value) => Number(value))
-      .requiredOption('--status <s>', '目标状态: onsale | offline')
-      .option('--confirm', '确认执行（默认 dry-run）'),
+    statusCommand,
     'goods.update.status',
     lazyCommand(async () => (await import('../goods/update/status.js')).run)
   );
+  const priceCommand = goodsUpdate
+    .command('price')
+    .description('修改价格')
+    .requiredOption('--goods-id <id>', '商品 ID', goodsIdArg)
+    .requiredOption('--price-yuan <yuan>', '价格（元，最多 2 位小数，例如 29.9）')
+    .option('--sku-id <id>', 'SKU ID（可选）')
+    .option('--confirm', '确认执行（默认 dry-run）');
+  preserveParseErrorCommand(priceCommand);
   wireAction(
-    goodsUpdate
-      .command('price')
-      .description('修改价格')
-      .requiredOption('--goods-id <id>', '商品 ID', (value) => Number(value))
-      .requiredOption('--price-yuan <yuan>', '价格（元，最多 2 位小数，例如 29.9）')
-      .option('--sku-id <id>', 'SKU ID（可选）')
-      .option('--confirm', '确认执行（默认 dry-run）'),
+    priceCommand,
     'goods.update.price',
     lazyCommand(async () => (await import('../goods/update/price.js')).run)
   );
 }
 
 function registerOtherUpdates(goodsUpdate, wireAction) {
+  const stockCommand = goodsUpdate
+    .command('stock')
+    .description('修改库存')
+    .requiredOption('--goods-id <id>', '商品 ID', goodsIdArg)
+    .requiredOption('--quantity <n>', '库存数量', integerArg(0))
+    .option('--sku-id <id>', 'SKU ID（可选）')
+    .option('--confirm', '确认执行（默认 dry-run）');
+  preserveParseErrorCommand(stockCommand);
   wireAction(
-    goodsUpdate
-      .command('stock')
-      .description('修改库存')
-      .requiredOption('--goods-id <id>', '商品 ID', (value) => Number(value))
-      .requiredOption('--quantity <n>', '库存数量', (value) => Number(value))
-      .option('--sku-id <id>', 'SKU ID（可选）')
-      .option('--confirm', '确认执行（默认 dry-run）'),
+    stockCommand,
     'goods.update.stock',
     lazyCommand(async () => (await import('../goods/update/stock.js')).run)
   );
+  const titleCommand = goodsUpdate
+    .command('title')
+    .description('修改标题')
+    .requiredOption('--goods-id <id>', '商品 ID', goodsIdArg)
+    .requiredOption('--title <text>', '新标题')
+    .option('--confirm', '确认执行（默认 dry-run）');
+  preserveParseErrorCommand(titleCommand);
   wireAction(
-    goodsUpdate
-      .command('title')
-      .description('修改标题')
-      .requiredOption('--goods-id <id>', '商品 ID', (value) => Number(value))
-      .requiredOption('--title <text>', '新标题')
-      .option('--confirm', '确认执行（默认 dry-run）'),
+    titleCommand,
     'goods.update.title',
     lazyCommand(async () => (await import('../goods/update/title.js')).run)
   );
