@@ -89,7 +89,7 @@ The Context used by `--headed`. It uses `viewport:null` and leaves UA, locale, t
 _Avoid_: Headed consistency spoofing, desktop fingerprint preset
 
 **Runtime Browser Profile**:
-Internal metadata bound to one Browser instance, recording headless/headed mode (`Headless Consistency Profile` or `Desktop Natural Profile`), the Patchright `chromium` channel, browser version, and its fixed Context configuration. Every consumer Context or `Proxy Attempt Context` inherits this profile from either the shared merchant Browser (`inherit`) or an isolated consumer Browser session (`isolated-headed` / `isolated-headless`) before adding only its read-only storage snapshot and optional `Source Fetch Proxy`, with no custom Context overrides.
+Internal metadata bound to one Browser instance, recording headless/headed mode (`Headless Consistency Profile` or `Desktop Natural Profile`), the Patchright `chromium` channel, browser version, and its fixed Context configuration. Every consumer Context or `Proxy Attempt Context` inherits this profile from the caller's Browser before adding only its read-only storage snapshot and optional `Source Fetch Proxy`, with no custom Context overrides.
 _Avoid_: Global browser config, caller-defined Context overrides
 
 **Property Override Allowlist**:

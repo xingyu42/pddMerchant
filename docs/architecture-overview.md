@@ -111,7 +111,7 @@ run.js       → run（单次 MerchantSession 并发/串行执行多条查询计
 | --- | --- |
 | 订单、售后与分页 | `orders.js`（含跨领域订单窗采集 `collectOrdersWindow`）、`after-sales.js`、`logistics.js`、`pagination.js`（可中止有界分页原语 `collectBoundedPages`） |
 | 商品 | `goods.js`（读与库存/销量辅助）、`goods-write.js`（改价/库存/状态/标题/批量）、`goods-segmentation.js` |
-| 商品发布 | `goods-publish.js`、`goods-publish/source-product-fetcher.js`（`SourceProductFetcher`）、`goods-publish/source-normalizer.js`、`goods-publish/draft-planner.js`、`goods-publish/draft-guard.js`、`goods-publish-source-cache.js` |
+| 商品发布 | `goods-publish.js`、`goods-publish/source-product-fetcher.js`（`SourceProductFetcher`）、`goods-publish/source-normalizer.js`、`goods-publish/source-file-reader.js`、`goods-publish/draft-planner.js`、`goods-publish/draft-guard.js`、`goods-publish-source-cache.js` |
 | 推广 | `promo.js`（统一导出 `getPromoReport`、`analyzePromoRoi`、`getPromoRoiView`） |
 | 诊断 | `diagnose/`（订单、库存、推广、售后、商品采集 `collectAllGoods`、趋势比较与 `summarize*` 纯函数面） |
 | 经营报表 | `operating-report.js`（报表声明与 days 规则）、`report-windows.js`、`traffic.js`、`goods-traffic*.js`、`customer-service.js`、`reviews.js`、`experience.js`、`sale-quality.js` |
@@ -295,16 +295,15 @@ Vitest 按 `test/**/*.test.js` 自动发现。
 
 ```
 data/
-├── pdd.db                 # SQLite（WAL）：账号、加密登录态、租约、凭据、重登状态、待办动作、控制台令牌与会话、商品成本
+├── pdd.db                 # SQLite（WAL）：账号、加密登录态、租约、凭据、重登状态、待办动作、控制台令牌与会话、商品成本、源商品缓存
 ├── master.key             # 自动生成的主密钥
 └── scrape-cooldown.json   # 源抓取冷却状态
 config/config.json         # 本地配置覆盖
 log/cli/YYYY-MM-DD.log     # CLI 日志
 log/daemon/                # daemon 日志
-tmp/goods-publish-source-cache/   # 源商品缓存
 ```
 
-- 表：`meta`、`accounts`、`auth_states`、`leases`、`credentials`、`relogin_states`、`pending_actions`、`console_tokens`、`console_sessions`、`goods_cost_entries`（`src/infra/db.js`）。
+- 表：`meta`、`accounts`、`auth_states`、`leases`、`credentials`、`relogin_states`、`pending_actions`、`console_tokens`、`console_sessions`、`goods_cost_entries`、`goods_publish_source_cache`（`src/infra/db.js`）。
 - `PDD_DB_PATH` 覆盖数据库位置（本地可替代内部接缝），主密钥始终与数据库同目录；两者都是敏感文件，勿提交，备份恢复须成对保留。
 - 登录态 `{ cookies, origins }` 加密存入 SQLite，使用时在内存解密交给浏览器。认证更新先取账号租约，最终在短事务内按 revision CAS 提交；浏览器与网络等待在事务外。删除账号级联删除相关数据。
 

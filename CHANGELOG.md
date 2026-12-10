@@ -46,11 +46,8 @@
   - `goods list` 默认仍省略 `skus` 键，新增 `--with-skus` 选项在同一条请求内按需展开每个商品的 `skus[]`（`sku_id`、`spec`、`out_sku_sn`、`quantity`、`on_sale`，缺失与 `[]` 区分），并在 `headline` 末尾追加 1 行规格统计。
   - `goods list --low-stock` 模式的 `skus[]` 同步透出 `out_sku_sn`。
 
-- **源商品本地缓存迁入 SQLite 并增加 TTL 过期**：源商品临时缓存从独立目录文件迁入 `data/pdd.db` 的 `goods_publish_source_cache` 表，默认缓存有效期 3 天（可通过 `sourceCacheTtlMs` / `PDD_SOURCE_CACHE_TTL_MS` 配置正整数毫秒，默认 `259200000`）；读取时自动删除已过期记录并触发重新抓取，写入新记录时同步清理全表过期条目，上货草稿保存或 `--confirm` 提交成功后保留缓存直至过期。
-- **`goods source fetch` 独立源商品抓取与 v4 导出**：新增本地命令 `pdd goods source fetch --url <链接|goods_id> [--out <file.json>]`（`ADR-0008` `local` 生命周期，无需商家登录、切店或运费模板查询，拒绝 `--all-accounts`）。支持复用全局 `--headed`（以独立 `Desktop Natural Profile` 有头浏览器运行，默认 `isolated-headless`）与 `--consumer-account <ref>`，命中有效 SQLite 源缓存时跳过浏览器与代理消耗，并完整保留代理重试、空壳冷却记录与消费者账号降级处置；可选 `--out <file.json>` 在解析阶段校验 `.json` 扩展名（非法参数以 `E_USAGE` 退出码 2 失败），按当前工作目录以同目录临时文件原子重命名导出标准 v4 JSON（不自动创建缺失父目录，目录或写失败返回脱敏 `E_SOURCE_FILE_IO`，退出码 2）。stdout 仅返回脱敏计数、元单位价格、类目 ID 与导出路径，不输出原始图片 URL、SKU/属性详情或链接查询参数。
-- **`goods publish` 结构化货源导入与消费端浏览器隔离**：
-  - `goods publish` 新增 `--source-file <file.json>` 与 `--url <url>` 互斥且二选一必填（冲突或同缺在解析阶段以 `E_USAGE` 退出码 2 失败）。`--source-file` 按当前工作目录读取 UTF-8 `.json`（不超过 `1 MiB`，兼容直接结构化货源对象与 v4 导出信封），在 `prepare_source` 阶段早于运费模板查询与草稿创建完成 v4 写安全校验（读写失败返回 `E_SOURCE_FILE_IO`，格式或字段缺失返回 `E_SOURCE_FILE_INVALID`，退出码均为 2；导出序列化校验失败的 `E_SOURCE_FILE_INVALID` 退出码为 6），全程跳过消费者账号解析、软封冷却、代理配置与租约、消费端浏览器与临时源缓存读写删。
-  - 新增 `--source-headed` 开关（与 `--source-file` 互斥）及环境变量 `PDD_SOURCE_BROWSER_MODE=inherit|headed`（默认 `inherit`，非法取值在运行时装配阶段返回 `E_CONFIG_INVALID`，退出码 1；`--source-file` 忽略该环境变量）：保持商家后台默认运行模式不变，仅将消费端 `Source Product Fetch` 隔离至独立 `Desktop Natural Profile` 浏览器实例（`ownerTag: 'source-fetch'`，复用覆盖最多 3 次代理重试并在结束或取消时立即关闭）。
+- **源商品本地缓存迁入 SQLite 并增加 TTL 过期**：源商品临时缓存从独立目录文件迁入 `data/pdd.db` 的 `goods_publish_source_cache` 表，默认缓存有效期 3 天（可通过 `sourceCacheTtlMs` / `PDD_SOURCE_CACHE_TTL_MS` 配置正整数毫秒，默认 `259200000`）；SQLite `version` 列保留作内部缓存失效版本，`payload_json` 直接存归一化后的纯结构化货源对象；读取时自动删除已过期记录并触发重新抓取，写入新记录时同步清理全表过期条目，上货草稿保存或 `--confirm` 提交成功后保留缓存直至过期。
+- **`goods publish` 结构化货源导入**：`goods publish` 新增 `--source-file <file.json>` 与 `--url <url>` 互斥且二选一必填（冲突或同缺在解析阶段以 `E_USAGE` 退出码 2 失败）。`--source-file` 按当前工作目录读取 UTF-8 `.json`（不超过 `1 MiB`，顶层为纯结构化货源对象），在 `prepare_source` 阶段早于运费模板查询与草稿创建完成写安全校验（读写失败返回 `E_SOURCE_FILE_IO`，格式或字段缺失返回 `E_SOURCE_FILE_INVALID`，退出码均为 2），全程跳过消费者账号解析、软封冷却、代理配置与租约、消费端浏览器与临时源缓存读写删。
 - **`pdd run` 单进程多查询执行计划**：新增 `pdd run <command...> [--concurrency <1..4>]` 与 `pdd run --plan <file|-> [--concurrency <1..4>]`（支持 1–50 条查询、UTF-8 JSON 数组或 `{ concurrency?, queries }`、子查询级 `--mall <id>` 与自定义 `id`）。在单个 `MerchantSession` 内共享 1 次浏览器冷启、1 次前置认证预检与 1 个 `EndpointClient` 限流器，普通只读查询按默认 3 路（上限 4 路）有界并发（纯 `mms` `page-api` 读命令共享会话主标签页并发，跨源推广读命令 `promo.roi`、`goods.profit`、`goods.traffic` 使用独立标签页），复合多标签读（`diagnose.shop`、`goods.segment`）、`shops.list`、写命令（`goods.update.*`）及跨店 `--mall` 切换（含后续恢复默认店）经独占串行屏障隔离；支持 `--all-accounts` 与部分失败退出码 `7`（`E_PARTIAL`）保留成功子查询数据；非法计划、排除命令、`--headed` 与 `--all-accounts` 写计划均在鉴权前以 `E_USAGE`（退出码 2，`xhr_count: 0`）拦截，顶层 `--mall` 记 `unused_flag_mall` 告警。
 
 ### Changed
@@ -68,6 +65,7 @@
 - **订单详情售后状态**：平台仅在 `after_sales_status_code` 提供数字码时，按该码映射订单级售后状态；订单列表、统计、诊断和商品净利润口径保持不变。
 - **`diagnose reviews` 标签聚合**：店铺没有不满意标签时平台返回 `negativeKeywordList: null`，原实现把整段标签判为拉取失败（`keyword_tags: null` 并附提示）。现读取为空列表，满意标签照常输出，`keyword_tags.negative` 为 `[]`。
 - **`diagnose reviews` headline**：各问题类型负面数全为 0 时不再输出「问题类型负面最多：…」；中差评列表缺失而聚合已取到时，headline 陈述「不满意标签 0 个」「各问题类型负面数均为 0」。
+- **顶层帮助分组与数值选项前置校验**：补齐 `pdd --help` 中 `run`、`account`、`config`、`daemon` 命令分组说明；`diagnose shop --days` 与 `goods update status/price/stock/title` 参数统一收口至 `integerArg` / `goodsIdArg` 与 `preserveParseErrorCommand`，非法输入在解析阶段直接返回 `E_USAGE`（退出码 `2`、`xhr_count: 0`）。
 - **goods profit 未登记售后码**：售后码 6、31 等未登记的非空码按售后处理中计算（与 `orders` 统计一致），不再让所属商品和全店的收入、利润变成 null。
 
 - **`goods profit` 统计窗口改按成交时间**：订单列表不返回成团时间 `group_time`，原实现在真实账号上采集到 0 单、`orders_complete: false`、利润全部为 `null`。现按订单列表的成交时间 `confirm_time`（等于支付时间，与平台数据中心「成交」口径一致）划定窗口；成团时间通常晚于成交 0–30 分钟，窗口边界附近的订单归属日可能随之变化。未付款取消的订单没有成交时间，不计入任何窗口，也不再标记采集不完整。
