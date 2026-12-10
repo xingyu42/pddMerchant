@@ -1,6 +1,6 @@
 import { ExitCodes, PddCliError } from '../../infra/errors.js';
 import { readBoundedJsonFile } from '../../infra/json-file.js';
-import { asObject, GOODS_ID_RE, normalizeSourceForCache, SOURCE_CACHE_VERSION } from './source-normalizer.js';
+import { asObject, GOODS_ID_RE, normalizeSourceForCache } from './source-normalizer.js';
 
 const READER_ERROR_MESSAGES = Object.freeze({
   missing_path: '结构化货源文件路径不能为空',
@@ -15,7 +15,7 @@ function sourceFileInvalid(reason, message, { issues } = {}) {
   return new PddCliError({
     code: 'E_SOURCE_FILE_INVALID',
     message,
-    hint: '请提供合法的 UTF-8 .json 货源文件（支持直接货源对象或 v4 导出信封，不超过 1 MiB）',
+    hint: '请提供合法的 UTF-8 .json 货源文件（顶层为结构化货源对象，不超过 1 MiB）',
     detail: {
       stage: 'prepare_source',
       source_cached: false,
@@ -61,24 +61,9 @@ function unwrapStructuredPayload(parsed) {
     throw sourceFileInvalid('invalid_root_type', '结构化货源 JSON 顶层必须为对象');
   }
 
-  if (Object.hasOwn(root, 'version')) {
-    if (root.version !== SOURCE_CACHE_VERSION) {
-      throw sourceFileInvalid('unsupported_version', `仅支持 version: ${SOURCE_CACHE_VERSION} 的货源信封`);
-    }
-    const envelopeGoodsId = parseDigitsId(root.goods_id);
-    if (!envelopeGoodsId) {
-      throw sourceFileInvalid('invalid_goods_id', 'v4 货源信封的 goods_id 必须为纯数字');
-    }
-    const sourceObj = asObject(root.source);
-    if (!sourceObj) {
-      throw sourceFileInvalid('invalid_envelope_source', 'v4 货源信封缺少有效的 source 对象');
-    }
-    return { goodsId: envelopeGoodsId, source: sourceObj };
-  }
-
   const directGoodsId = parseDigitsId(root.goodsID);
   if (!directGoodsId) {
-    throw sourceFileInvalid('invalid_goods_id', '直接结构化货源对象的 goodsID 必须为纯数字');
+    throw sourceFileInvalid('invalid_goods_id', '结构化货源对象的 goodsID 必须为纯数字');
   }
   return { goodsId: directGoodsId, source: root };
 }
@@ -91,7 +76,7 @@ export async function readStructuredSourceFile(filePath, { cwd = process.cwd() }
   } catch (error) {
     throw sourceFileInvalid(
       error?.reasonCode ?? 'schema_validation_failed',
-      '结构化货源数据未通过 v4 写安全校验',
+      '结构化货源数据未通过写安全校验',
       { issues: error?.issues },
     );
   }

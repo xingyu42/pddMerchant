@@ -2,7 +2,6 @@ import { PddCliError, ExitCodes } from '../infra/errors.js';
 import { redactRecursive } from '../infra/logger.js';
 import { appendUniqueWarnings } from '../infra/output.js';
 import { parseGoodsUrl } from './goods-publish/source-normalizer.js';
-import { validateSourceOutPath, writeStructuredSourceExport } from './goods-publish/source-file-writer.js';
 import {
   planPreDraftPublish,
   buildInitialPropertyPlan,
@@ -13,7 +12,7 @@ import {
   GOODS_PUBLISH_COST_TEMPLATE_LIST,
 } from '../adapter/endpoints/goods-publish.js';
 import { toCostTemplateView } from './views/goods.js';
-import { toPublishView, toSourceFetchView } from './views/goods-publish.js';
+import { toPublishView } from './views/goods-publish.js';
 import { mallIdOf } from './views/_shared.js';
 
 const STRIPPED_DETAIL_KEYS = new Set([
@@ -129,20 +128,6 @@ async function resolvePublishCostTemplate(ctx, requestedId = null) {
   });
 }
 
-function resolveSourceFetcher(ctx) {
-  const sourceFetcher = ctx?.goodsPublish?.sourceFetcher ?? ctx?.runtime?.ports?.goodsPublish?.sourceFetcher;
-  if (sourceFetcher && typeof sourceFetcher.prepare === 'function') {
-    return sourceFetcher;
-  }
-  throw new PddCliError({
-    code: 'E_CONFIG_INVALID',
-    message: 'fetchSourceGoods: GoodsPublishPort.sourceFetcher is required',
-    hint: '请通过命令运行时或 ctx.goodsPublish 注入 GoodsPublishPort.sourceFetcher 实例',
-    detail: { source: 'runtime', reason: 'goods_publish_port_missing' },
-    exitCode: ExitCodes.GENERAL,
-  });
-}
-
 function resolveGoodsPublishPort(ctx) {
   const port = ctx.goodsPublish ?? ctx.runtime?.ports?.goodsPublish;
   if (port?.sourceFetcher && port?.categoryResolver && port?.draftEditor) {
@@ -200,7 +185,6 @@ async function prepareAndFetchSource({
   sourceSpec,
   cwd,
   costTemplateId = null,
-  sourceHeaded = false,
   sourceFetcher,
   warnings,
   getSourceCached,
@@ -214,10 +198,6 @@ async function prepareAndFetchSource({
     resolvePublishCostTemplate(ctx, costTemplateId),
   );
 
-  const resolvedSourceSessionMode = sourceSpec.kind !== 'file' && sourceHeaded
-    ? 'isolated-headed'
-    : undefined;
-
   const fetchOpts = sourceSpec.kind === 'file'
     ? { signal: ctx.signal, log: ctx.log }
     : {
@@ -225,7 +205,6 @@ async function prepareAndFetchSource({
         consumerAccount: ctx.config?.consumerAccount,
         warnings,
         browserSession: ctx.browserSession,
-        ...(resolvedSourceSessionMode ? { sourceSessionMode: resolvedSourceSessionMode } : {}),
         log: ctx.log,
       };
   const source = await runScrapeSourceStage(acquisition, fetchOpts, warnings, getSourceCached);
@@ -301,80 +280,7 @@ export async function publishGoodsFromLink(ctx, goodsUrl, opts = {}) {
   return runPublishWithSpec(ctx, { kind: 'url', goodsUrl, sourceGoodsId }, opts);
 }
 
-async function scrapeStandaloneSource({
-  ctx,
-  sourceFetcher,
-  goodsUrl,
-  headed,
-  consumerAccount,
-  warnings,
-  getSourceCached,
-  setSourceCached,
-}) {
-  const acquisition = await runPrepareSourceStage(getSourceCached, setSourceCached, () =>
-    sourceFetcher.prepare(goodsUrl, { log: ctx?.log }),
-  );
-
-  const sourceSessionMode = headed ? 'isolated-headed' : 'isolated-headless';
-  const source = await runScrapeSourceStage(
-    acquisition,
-    {
-      signal: ctx?.signal,
-      consumerAccount,
-      warnings,
-      sourceSessionMode,
-      log: ctx?.log,
-    },
-    warnings,
-    getSourceCached,
-  );
-
-  return { acquisition, source };
-}
-
-export async function fetchSourceGoods(ctx, goodsUrl, opts = {}) {
-  const outFile = opts.outFile !== undefined ? opts.outFile : ctx?.config?.out;
-  const outTarget = validateSourceOutPath(outFile, { cwd: opts.cwd ?? process.cwd() });
-  const sourceFetcher = resolveSourceFetcher(ctx);
-  const warnings = [];
-  let sourceCached = false;
-  const getSourceCached = () => sourceCached;
-
-  const goodsId = await runPublishStage('parse_url', getSourceCached, () => parseGoodsUrl(goodsUrl));
-  const { acquisition, source } = await scrapeStandaloneSource({
-    ctx,
-    sourceFetcher,
-    goodsUrl,
-    headed: opts.headed ?? Boolean(ctx?.config?.headed),
-    consumerAccount: opts.consumerAccount ?? ctx?.config?.consumerAccount,
-    warnings,
-    getSourceCached,
-    setSourceCached: (value) => { sourceCached = value; },
-  });
-
-  const exportedFile = outTarget
-    ? await runPublishStage('export_source', getSourceCached, () =>
-        writeStructuredSourceExport(outTarget, acquisition.goodsId ?? goodsId, source, {
-          clock: ctx?.runtime?.clock ?? ctx?.clock,
-        }),
-      )
-    : null;
-
-  const cacheHit = Boolean(acquisition.cacheHit);
-  const cached = typeof acquisition.cached === 'boolean' ? acquisition.cached : cacheHit;
-
-  return {
-    data: toSourceFetchView(source, {
-      goodsId: acquisition.goodsId ?? goodsId,
-      cacheHit,
-      cached,
-      exportedFile,
-    }),
-    warnings,
-  };
-}
-
-function resolvePublishSourceInput(sourceInput, sourceHeaded) {
+function resolvePublishSourceInput(sourceInput) {
   const { url, sourceFile } = sourceInput ?? {};
   const hasUrl = url != null;
   const hasSourceFile = sourceFile != null;
@@ -384,14 +290,6 @@ function resolvePublishSourceInput(sourceInput, sourceHeaded) {
       code: 'E_USAGE',
       message: '--url 与 --source-file 不能同时使用',
       hint: '请二选一：pdd goods publish --url <商品链接> 或 pdd goods publish --source-file <文件.json>',
-      exitCode: ExitCodes.USAGE,
-    });
-  }
-  if (sourceHeaded && hasSourceFile) {
-    throw new PddCliError({
-      code: 'E_USAGE',
-      message: '--source-file 与 --source-headed 不能同时使用',
-      hint: '本地结构化货源文件模式不启动消费端浏览器，请移除 --source-headed 或改用 --url',
       exitCode: ExitCodes.USAGE,
     });
   }
@@ -407,7 +305,7 @@ function resolvePublishSourceInput(sourceInput, sourceHeaded) {
 }
 
 export async function publishGoods(ctx, sourceInput = {}, opts = {}) {
-  const target = resolvePublishSourceInput(sourceInput, Boolean(opts?.sourceHeaded));
+  const target = resolvePublishSourceInput(sourceInput);
   if (target.kind === 'file') {
     return runPublishWithSpec(ctx, target, opts);
   }
@@ -426,7 +324,6 @@ async function runPublishFlow(ctx, sourceSpec, opts = {}) {
     sourceSpec,
     cwd: opts.cwd,
     costTemplateId: opts.costTemplateId ?? null,
-    sourceHeaded: Boolean(opts.sourceHeaded),
     sourceFetcher,
     warnings,
     getSourceCached,

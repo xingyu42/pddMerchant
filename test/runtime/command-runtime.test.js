@@ -590,7 +590,7 @@ describe('composeCommandRuntime', () => {
     assert.equal(spawns[0].env.PDD_TEST_EXTRA, '1');
   });
 
-  it('wires PDD_SOURCE_BROWSER_MODE into live and fixture GoodsPublishPort without fixture-source-fetch double launches', async () => {
+  it('wires fixture GoodsPublishPort.sourceFetcher to reuse merchant browserSession or fall back to fixture-source-fetch', async () => {
     const config = makeTempConfigDir();
     const consumer = insertAccount({ kind: 'consumer', identity: 'consumer-rt-1', displayName: 'RT Consumer' }, { setDefault: true });
     saveAuthStateSnapshot({ cookies: [{ name: 'PDDAccessToken', value: 'tok', domain: '.yangkeduo.com', path: '/' }], origins: [] }, consumer.id);
@@ -604,93 +604,32 @@ describe('composeCommandRuntime', () => {
     });
 
     try {
-      const fixtureHeadedRt = await composeCommandRuntime({
-        mode: 'fixture',
-        env: { PDD_SOURCE_BROWSER_MODE: 'headed' },
-        overrides: { browser: fixtureBrowser },
-        configOptions: config.configOptions,
-      });
-      try {
-        const acq1 = await fixtureHeadedRt.ports.goodsPublish.sourceFetcher.prepare('123456');
-        assert.equal(acq1.cached, false);
-        const src1 = await acq1.fetch();
-        assert.equal(src1.goodsID, '123456');
-        assert.equal(acq1.cached, true);
-        assert.equal(fixtureBrowser.launches.length, 1);
-        assert.equal(fixtureBrowser.launches[0].headed, true);
-        assert.equal(fixtureBrowser.launches[0].ownerTag, 'source-fetch');
-        assert.equal(fixtureBrowser.launches[0].closed, true);
-        assert.equal(fixtureBrowser.derivedContexts.length, 1);
-        assert.equal(fixtureBrowser.derivedContexts[0].profile, fixtureBrowser.launches[0].profile);
-        assert.equal(fixtureBrowser.derivedContexts[0].closed, true);
-
-        const acq2 = await fixtureHeadedRt.ports.goodsPublish.sourceFetcher.prepare('123457');
-        await acq2.fetch({ sourceSessionMode: 'isolated-headless' });
-        assert.equal(fixtureBrowser.launches.length, 2);
-        assert.equal(fixtureBrowser.launches[1].headed, false);
-        assert.equal(fixtureBrowser.launches[1].ownerTag, 'source-fetch');
-        assert.equal(fixtureBrowser.launches[1].closed, true);
-
-        const merchantSession = await fixtureBrowser.openSession({ headed: false, ownerTag: 'merchant-rt' });
-        try {
-          const acq3 = await fixtureHeadedRt.ports.goodsPublish.sourceFetcher.prepare('123458');
-          await acq3.fetch({ sourceSessionMode: 'inherit', browserSession: merchantSession });
-          assert.equal(fixtureBrowser.launches.length, 3);
-          assert.equal(fixtureBrowser.derivedContexts[2].profile, fixtureBrowser.launches[2].profile);
-          assert.equal(fixtureBrowser.launches[2].closed, false);
-        } finally {
-          await merchantSession.close();
-        }
-      } finally {
-        await fixtureHeadedRt.closeAll();
-      }
-
-      const liveBrowser = createInMemoryBrowserRuntime({
-        createPage: () => ({
-          __memory: true,
-          url: () => 'https://mobile.yangkeduo.com/goods.html?goods_id=999001',
-          waitForResponse: async () => null,
-          goto: async () => {
-            throw new Error('synthetic-live-stop');
-          },
-          close: async () => {},
-        }),
-      });
-      const liveHeadedRt = await composeCommandRuntime({
-        mode: 'live',
-        env: { PDD_SOURCE_BROWSER_MODE: 'headed' },
-        overrides: { browser: liveBrowser },
-        configOptions: config.configOptions,
-      });
-      try {
-        const liveAcq = await liveHeadedRt.ports.goodsPublish.sourceFetcher.prepare('999001');
-        await assert.rejects(liveAcq.fetch(), { message: 'synthetic-live-stop' });
-        assert.equal(liveBrowser.launches.length, 1);
-        assert.equal(liveBrowser.launches[0].headed, true);
-        assert.equal(liveBrowser.launches[0].ownerTag, 'source-fetch');
-        assert.equal(liveBrowser.launches[0].closed, true);
-        assert.equal(liveBrowser.derivedContexts.length, 1);
-        assert.equal(liveBrowser.derivedContexts[0].profile, liveBrowser.launches[0].profile);
-        assert.equal(liveBrowser.derivedContexts[0].closed, true);
-      } finally {
-        await liveHeadedRt.closeAll();
-      }
-
-      const fixtureInheritRt = await composeCommandRuntime({
+      const fixtureRt = await composeCommandRuntime({
         mode: 'fixture',
         env: {},
         overrides: { browser: fixtureBrowser },
         configOptions: config.configOptions,
       });
       try {
-        const acqFallback = await fixtureInheritRt.ports.goodsPublish.sourceFetcher.prepare('123456');
+        const merchantSession = await fixtureBrowser.openSession({ headed: false, ownerTag: 'merchant-rt' });
+        try {
+          const acqShared = await fixtureRt.ports.goodsPublish.sourceFetcher.prepare('123458');
+          await acqShared.fetch({ browserSession: merchantSession });
+          assert.equal(fixtureBrowser.launches.length, 1);
+          assert.equal(fixtureBrowser.derivedContexts[0].profile, fixtureBrowser.launches[0].profile);
+          assert.equal(fixtureBrowser.launches[0].closed, false);
+        } finally {
+          await merchantSession.close();
+        }
+
+        const acqFallback = await fixtureRt.ports.goodsPublish.sourceFetcher.prepare('123456');
         await acqFallback.fetch();
         assert.equal(acqFallback.cached, true);
-        assert.equal(fixtureBrowser.launches.length, 4);
-        assert.equal(fixtureBrowser.launches[3].ownerTag, 'fixture-source-fetch');
-        assert.equal(fixtureBrowser.launches[3].closed, true);
+        assert.equal(fixtureBrowser.launches.length, 2);
+        assert.equal(fixtureBrowser.launches[1].ownerTag, 'fixture-source-fetch');
+        assert.equal(fixtureBrowser.launches[1].closed, true);
       } finally {
-        await fixtureInheritRt.closeAll();
+        await fixtureRt.closeAll();
       }
     } finally {
       config.dispose();
@@ -731,12 +670,7 @@ describe('composeCommandRuntime', () => {
       try {
         const cachedAt = new Date(nowMs).toISOString();
         const expiresAt = new Date(nowMs + rt.runtimeConfig.sourceCacheTtlMs).toISOString();
-        const payload = JSON.stringify({
-          version: 4,
-          goods_id: '123456',
-          cached_at: cachedAt,
-          source: createSyntheticPublishSource({ goodsID: '123456' }),
-        });
+        const payload = JSON.stringify(createSyntheticPublishSource({ goodsID: '123456' }));
         run(
           `INSERT INTO goods_publish_source_cache (goods_id, version, payload_json, cached_at, expires_at)
            VALUES (?, 4, ?, ?, ?)`,

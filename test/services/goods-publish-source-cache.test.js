@@ -39,7 +39,7 @@ function makeRawSource(overrides = {}) {
 }
 
 describe('goods-publish-source-cache (SQLite + TTL persistence)', () => {
-  it('writes v4 whitelist projection to SQLite with cached_at/expires_at, reads back, and removes entries', async () => {
+  it('writes flat whitelist projection to SQLite with cached_at/expires_at, reads back, and removes entries', async () => {
     let nowMs = Date.parse('2026-12-07T00:00:00.000Z');
     const cache = createSourceGoodsCache({ now: () => nowMs });
 
@@ -54,10 +54,12 @@ describe('goods-publish-source-cache (SQLite + TTL persistence)', () => {
     assert.equal(row.expires_at, '2026-12-10T00:00:00.000Z');
 
     const storedPayload = JSON.parse(row.payload_json);
-    assert.equal(storedPayload.version, 4);
-    assert.equal(storedPayload.cached_at, '2026-12-07T00:00:00.000Z');
-    assert.equal(Object.hasOwn(storedPayload.source, '_fiberFound'), false);
-    assert.equal(Object.hasOwn(storedPayload.source, '_url'), false);
+    assert.equal(Object.hasOwn(storedPayload, 'version'), false);
+    assert.equal(Object.hasOwn(storedPayload, 'cached_at'), false);
+    assert.equal(Object.hasOwn(storedPayload, 'source'), false);
+    assert.equal(storedPayload.goodsID, '123456');
+    assert.equal(Object.hasOwn(storedPayload, '_fiberFound'), false);
+    assert.equal(Object.hasOwn(storedPayload, '_url'), false);
 
     const loaded = await cache.read('123456');
     assert.equal(loaded.goodsID, '123456');

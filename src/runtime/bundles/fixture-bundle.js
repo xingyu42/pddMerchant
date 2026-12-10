@@ -85,7 +85,7 @@ async function createFixtureConsoleSurface({ auth, seal, clock, parsedEnv, overr
   return { consoleLoginDriver, consoleExtraRoutes };
 }
 
-function wrapFixtureSourceFetcher(baseFetcher, { browserPort, sourceBrowserMode, resolveSourceSessionMode, throwIfAborted }) {
+function wrapFixtureSourceFetcher(baseFetcher, { browserPort, throwIfAborted }) {
   return Object.freeze({
     async prepare(goodsUrl, prepareOpts) {
       const acquisition = await baseFetcher.prepare(goodsUrl, prepareOpts);
@@ -98,8 +98,7 @@ function wrapFixtureSourceFetcher(baseFetcher, { browserPort, sourceBrowserMode,
         warnings: acquisition.warnings,
         clearCache: acquisition.clearCache,
         async fetch(fetchOpts = {}) {
-          const effectiveMode = resolveSourceSessionMode(fetchOpts.sourceSessionMode, sourceBrowserMode);
-          if (acquisition.cacheHit || fetchOpts.browserSession || effectiveMode !== 'inherit') {
+          if (acquisition.cacheHit || fetchOpts.browserSession) {
             return acquisition.fetch(fetchOpts);
           }
           throwIfAborted(fetchOpts.signal);
@@ -143,12 +142,11 @@ export async function createFixtureBundle({ seal, clock, parsedEnv, env, overrid
     ? await createFixtureConsoleSurface({ auth, seal, clock, parsedEnv, overrides })
     : { consoleLoginDriver: null, consoleExtraRoutes: Object.freeze([]) };
 
-  function createGoodsPublishPort({ parsedEnv: envConfig, browserPort, endpointPort, scrapeCooldown }) {
-    const sourceBrowserMode = envConfig?.sourceBrowserMode ?? parsedEnv?.sourceBrowserMode ?? 'inherit';
+  function createGoodsPublishPort({ browserPort, endpointPort, scrapeCooldown }) {
     const sourceFetcher = createLazyAsyncPort(['prepare', 'prepareFromFile'], async () => {
       const [
         { createFixtureObserveSourcePage, createNullSourceGoodsCache },
-        { createSourceProductFetcher, resolveSourceSessionMode },
+        { createSourceProductFetcher },
         { throwIfAborted },
       ] = await Promise.all([
         import('../../adapter/fixtures/goods-publish.js'),
@@ -160,7 +158,6 @@ export async function createFixtureBundle({ seal, clock, parsedEnv, env, overrid
         scrapeCooldown,
         sourceProxyEnv: {},
         scrapeSimulate: false,
-        sourceBrowserMode,
         browserPort,
         observePage: createFixtureObserveSourcePage({ fixtureStore }),
         resolveConsumerAccount: async () => ({ accountId: 'fixture-consumer' }),
@@ -171,8 +168,6 @@ export async function createFixtureBundle({ seal, clock, parsedEnv, env, overrid
       });
       return wrapFixtureSourceFetcher(baseFetcher, {
         browserPort,
-        sourceBrowserMode,
-        resolveSourceSessionMode,
         throwIfAborted,
       });
     });

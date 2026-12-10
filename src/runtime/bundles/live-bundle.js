@@ -74,7 +74,6 @@ export async function createLiveBundle({ seal, clock, env, overrides = {}, inclu
         scrapeCooldown,
         sourceProxyEnv: parsedEnv.sourceProxyEnv,
         scrapeSimulate: parsedEnv.scrapeSimulate,
-        sourceBrowserMode: parsedEnv.sourceBrowserMode,
         browserPort,
         sleep: clock.sleep,
         now: clock.now,

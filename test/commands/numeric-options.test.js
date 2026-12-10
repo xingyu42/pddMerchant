@@ -2,7 +2,7 @@ import { it } from 'vitest';
 import assert from 'node:assert/strict';
 import { Command, InvalidArgumentError } from 'commander';
 import {
-  goodsIdArg, goodsIdListArg, integerArg, jsonFileArg, nonEmptyStringArg,
+  goodsIdArg, goodsIdListArg, integerArg, nonEmptyStringArg,
   preserveParseErrorCommand, reportDaysArg, shanghaiTimeBoundArg, starsArg,
 } from '../../src/commands/option-parsers.js';
 import { register as registerDiagnose } from '../../src/commands/registry/diagnose.js';
@@ -121,44 +121,35 @@ it('parses a single goods id and a deduplicated ascending star list', () => {
   for (const value of ['0', '6', '1,,2', 'a', '', '1.5']) assert.throws(() => starsArg(value), InvalidArgumentError);
 });
 
-it('validates non-empty .json file options at parse time', () => {
-  const parseOut = jsonFileArg('导出文件');
-  assert.equal(parseOut(' exports/out.json '), 'exports/out.json');
-  assert.equal(parseOut('OUT.JSON'), 'OUT.JSON');
-  for (const bad of ['', '   ', 'bad.txt', 'noext', '.json', 'dir/.json', 'out.json/', 'out.json\\']) {
-    assert.throws(() => parseOut(bad), InvalidArgumentError, bad);
-  }
-});
-
 it('preserves full nested command names across parent chains including missing mandatory options', () => {
   const createProgram = () => {
     const program = new Command('pdd');
     program.configureOutput({ writeErr: () => {} });
-    const nested = program.command('goods').command('source').command('fetch')
-      .requiredOption('--url <url>', 'url')
-      .option('--out <file>', 'out', jsonFileArg('导出文件'))
+    const nested = program.command('goods').command('update').command('stock')
+      .requiredOption('--goods-id <id>', 'goods id')
+      .option('--quantity <n>', 'quantity', integerArg(0))
       .action(() => {});
     preserveParseErrorCommand(nested);
     return program;
   };
 
-  let badOutErr;
+  let badQtyErr;
   try {
-    createProgram().parse(['node', 'pdd', 'goods', 'source', 'fetch', '--url', '123', '--out', 'bad.txt']);
+    createProgram().parse(['node', 'pdd', 'goods', 'update', 'stock', '--goods-id', '123', '--quantity', '-1']);
   } catch (err) {
-    badOutErr = err;
+    badQtyErr = err;
   }
-  assert.equal(badOutErr?.code, 'commander.invalidArgument');
-  assert.equal(badOutErr?.commandName, 'goods.source.fetch');
+  assert.equal(badQtyErr?.code, 'commander.invalidArgument');
+  assert.equal(badQtyErr?.commandName, 'goods.update.stock');
 
-  let missingUrlErr;
+  let missingIdErr;
   try {
-    createProgram().parse(['node', 'pdd', 'goods', 'source', 'fetch']);
+    createProgram().parse(['node', 'pdd', 'goods', 'update', 'stock']);
   } catch (err) {
-    missingUrlErr = err;
+    missingIdErr = err;
   }
-  assert.equal(missingUrlErr?.code, 'commander.missingMandatoryOptionValue');
-  assert.equal(missingUrlErr?.commandName, 'goods.source.fetch');
+  assert.equal(missingIdErr?.code, 'commander.missingMandatoryOptionValue');
+  assert.equal(missingIdErr?.commandName, 'goods.update.stock');
 
   const missingOrderSn = runCli(['orders', 'detail']);
   assert.equal(missingOrderSn.status, 2);

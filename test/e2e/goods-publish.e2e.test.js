@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { describe, it } from 'vitest';
-import { closeDatabase, get, openDatabase } from '../../src/infra/db.js';
 import { DATA_DIR, SCRAPE_COOLDOWN_PATH } from '../../src/infra/paths.js';
-import { serializeSourceCachePayload } from '../../src/services/goods-publish/source-normalizer.js';
 import { COST_TEMPLATE_VIEW_FIELDS } from '../../src/services/views/goods.js';
-import { PUBLISH_VIEW_FIELDS, SOURCE_FETCH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
+import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
 import { assertDataContractV2 } from '../helpers/data-contract.js';
 import {
   createFactFixtures,
@@ -16,11 +13,7 @@ import {
   createSyntheticPublishProperty,
   createSyntheticPublishSource,
 } from '../fixtures/test-data.js';
-import { createCliSandbox, runCli, spawnNode } from '../helpers/isolated-cli.js';
-import { DEFAULT_ACCOUNT, seedDb } from '../helpers/seed-db.js';
-
-const cliPath = fileURLToPath(new URL('../../bin/pdd.js', import.meta.url));
-const preloadUrl = new URL('../helpers/offline-preload.js', import.meta.url).href;
+import { runCli } from '../helpers/isolated-cli.js';
 
 function snapshotDir(dirPath) {
   if (!existsSync(dirPath)) return null;
@@ -191,81 +184,9 @@ describe('goods templates and goods publish fixture E2E', () => {
     assert.equal(missing.envelope.command, 'goods.publish');
     assert.equal(missing.envelope.error.code, 'E_USAGE');
     assert.equal(missing.envelope.meta.xhr_count ?? 0, 0);
-
-    for (const args of [
-      ['goods', 'publish', '--source-file', 'source.json', '--source-headed'],
-      ['goods', 'publish', '--source-headed', '--source-file', 'source.json'],
-      ['goods', 'publish', '--source-headed'],
-    ]) {
-      const rejected = runCli(args, { authInvalid: true });
-      assert.equal(rejected.status, 2, args.join(' '));
-      assert.equal(rejected.envelope.command, 'goods.publish', args.join(' '));
-      assert.equal(rejected.envelope.error.code, 'E_USAGE', args.join(' '));
-      assert.equal(rejected.envelope.meta.xhr_count ?? 0, 0, args.join(' '));
-    }
   });
 
-  it('supports --source-headed and PDD_SOURCE_BROWSER_MODE in fixture E2E without touching real disk data or cooldown', async () => {
-    const beforeData = snapshotDir(DATA_DIR);
-    const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
-
-    const headedFlagRun = runCli(
-      ['goods', 'publish', '--url', '123456', '--source-headed'],
-      { fixtures: { ...createFactFixtures(), ...createPublishFixtures() } },
-    );
-    assert.equal(headedFlagRun.status, 0, headedFlagRun.stderr);
-    assert.equal(headedFlagRun.envelope.data.status, '草稿');
-    assert.equal(headedFlagRun.envelope.data.source_goods_id, '123456');
-
-    const sandbox = createCliSandbox({
-      ...createFactFixtures(),
-      ...createPublishFixtures(),
-    });
-    const workDir = mkdtempSync(join(tmpdir(), 'pdd-publish-e2e-mode-'));
-    try {
-      seedDb(sandbox.env.PDD_DB_PATH, {
-        accounts: [DEFAULT_ACCOUNT],
-        authStates: [{ slug: DEFAULT_ACCOUNT.slug, state: { cookies: [], origins: [] } }],
-      });
-      writeFileSync(join(workDir, 'source.json'), JSON.stringify(createSyntheticPublishSource()), 'utf8');
-
-      const envHeadedUrl = await spawnNode(
-        ['--import', preloadUrl, cliPath, 'goods', 'publish', '--url', '123456', '--json'],
-        { env: { ...sandbox.env, PDD_SOURCE_BROWSER_MODE: 'headed' } },
-      );
-      assert.equal(envHeadedUrl.status, 0, envHeadedUrl.stderr);
-      assert.equal(JSON.parse(envHeadedUrl.stdout.trim()).data.status, '草稿');
-
-      const envHeadedFile = await spawnNode(
-        ['--import', preloadUrl, cliPath, 'goods', 'publish', '--source-file', 'source.json', '--json'],
-        { cwd: workDir, env: { ...sandbox.env, PDD_SOURCE_BROWSER_MODE: 'headed' } },
-      );
-      assert.equal(envHeadedFile.status, 0, envHeadedFile.stderr);
-      assert.equal(JSON.parse(envHeadedFile.stdout.trim()).data.status, '草稿');
-
-      const envInvalid = await spawnNode(
-        ['--import', preloadUrl, cliPath, 'goods', 'publish', '--url', '123456', '--json'],
-        { env: { ...sandbox.env, PDD_SOURCE_BROWSER_MODE: 'headless' } },
-      );
-      assert.equal(envInvalid.status, 1, envInvalid.stderr);
-      assert.equal(JSON.parse(envInvalid.stdout.trim()).error.code, 'E_CONFIG_INVALID');
-
-      openDatabase(sandbox.env.PDD_DB_PATH);
-      try {
-        assert.equal(get('SELECT count(*) AS count FROM goods_publish_source_cache').count, 0);
-      } finally {
-        closeDatabase();
-      }
-    } finally {
-      sandbox.dispose();
-      rmSync(workDir, { recursive: true, force: true });
-    }
-
-    assert.deepEqual(snapshotDir(DATA_DIR), beforeData);
-    assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
-  });
-
-  it('publishes from CWD-relative --source-file (direct object and v4 envelope) without touching source file, disk data, or cooldown', () => {
+  it('publishes from CWD-relative --source-file (flat structured source object) without touching source file, disk data, or cooldown', () => {
     const workDir = mkdtempSync(join(tmpdir(), 'pdd-publish-e2e-cwd-'));
     const beforeData = snapshotDir(DATA_DIR);
     const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
@@ -274,12 +195,6 @@ describe('goods templates and goods publish fixture E2E', () => {
       const directPath = join(workDir, 'direct-source.json');
       const directContent = `\uFEFF${JSON.stringify(createSyntheticPublishSource())}`;
       writeFileSync(directPath, directContent, 'utf8');
-
-      const envelopePath = join(workDir, 'v4-envelope.json');
-      const envelopeContent = serializeSourceCachePayload('123456', createSyntheticPublishSource(), {
-        cachedAt: '2026-12-07T00:00:00.000Z',
-      });
-      writeFileSync(envelopePath, envelopeContent, 'utf8');
 
       const fixtures = {
         ...createFactFixtures(),
@@ -301,14 +216,14 @@ describe('goods templates and goods publish fixture E2E', () => {
       assert.equal(readFileSync(directPath, 'utf8'), directContent);
 
       const submitRun = runCli(
-        ['goods', 'publish', '--source-file', 'v4-envelope.json', '--confirm'],
+        ['goods', 'publish', '--source-file', 'direct-source.json', '--confirm'],
         { cwd: workDir, fixtures },
       );
       assert.equal(submitRun.status, 0, submitRun.stderr);
       assertDataContractV2(submitRun.envelope.data, { entityFields: { '': PUBLISH_VIEW_FIELDS } });
       assert.equal(submitRun.envelope.data.status, '已提交');
       assert.equal(submitRun.envelope.data.source_goods_id, '123456');
-      assert.equal(readFileSync(envelopePath, 'utf8'), envelopeContent);
+      assert.equal(readFileSync(directPath, 'utf8'), directContent);
 
       const missingFile = runCli(
         ['goods', 'publish', '--source-file', 'missing.json'],
@@ -339,133 +254,6 @@ describe('goods templates and goods publish fixture E2E', () => {
       assert.deepEqual(snapshotDir(DATA_DIR), beforeData);
       assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
     } finally {
-      rmSync(workDir, { recursive: true, force: true });
-    }
-  });
-
-  it('runs standalone goods source fetch without merchant accounts, exports v4 JSON for goods publish --source-file --confirm, and enforces local/export guards without touching real disk data, SQLite cache, or cooldown', async () => {
-    const workDir = mkdtempSync(join(tmpdir(), 'pdd-source-fetch-e2e-'));
-    const exportDir = join(workDir, 'exports');
-    const dirTarget = join(workDir, 'folder.json');
-    mkdirSync(exportDir, { recursive: true });
-    mkdirSync(dirTarget, { recursive: true });
-
-    const beforeData = snapshotDir(DATA_DIR);
-    const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
-    const unseededSandbox = createCliSandbox({
-      ...createFactFixtures(),
-      ...createPublishFixtures(),
-    });
-
-    try {
-      const fetchRun = await spawnNode(
-        [
-          '--import', preloadUrl, cliPath,
-          '--headed', '--consumer-account', 'demo-consumer',
-          'goods', 'source', 'fetch',
-          '--url', 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET_UIN',
-          '--out', 'exports/roundtrip.json',
-          '--json',
-        ],
-        { cwd: workDir, env: unseededSandbox.env },
-      );
-      assert.equal(fetchRun.status, 0, fetchRun.stderr);
-      const fetchLines = fetchRun.stdout.trim().split(/\r?\n/);
-      assert.equal(fetchLines.length, 1);
-      const fetchEnvelope = JSON.parse(fetchLines[0]);
-      assert.equal(fetchEnvelope.ok, true);
-      assert.equal(fetchEnvelope.command, 'goods.source.fetch');
-      assert.equal(fetchEnvelope.meta.exit_code, 0);
-      assertDataContractV2(fetchEnvelope.data, { entityFields: { '': SOURCE_FETCH_VIEW_FIELDS } });
-      assert.equal(fetchEnvelope.data.source_goods_id, '123456');
-      assert.equal(fetchEnvelope.data.source_title, 'Synthetic Cotton Tee');
-      assert.equal(fetchEnvelope.data.cache_hit, false);
-      assert.equal(fetchEnvelope.data.cached, true);
-      assert.equal(fetchEnvelope.data.sku_count, 2);
-      assert.equal(fetchEnvelope.data.min_group_price_yuan, 14.7);
-      assert.equal(fetchEnvelope.data.max_group_price_yuan, 16);
-      assert.equal(fetchEnvelope.data.reference_price_yuan, 59);
-      assert.equal(fetchEnvelope.data.exported_file, resolve(workDir, 'exports/roundtrip.json'));
-      assert.equal(JSON.stringify(fetchEnvelope.data).includes('img.pddpic.com'), false);
-      assert.equal(JSON.stringify(fetchEnvelope.data).includes('SECRET_UIN'), false);
-      assert.equal(JSON.stringify(fetchEnvelope.data).includes('skus'), false);
-      assert.equal(JSON.stringify(fetchEnvelope.data).includes('goodsProperties'), false);
-
-      const exportedPayload = JSON.parse(readFileSync(join(exportDir, 'roundtrip.json'), 'utf8'));
-      assert.equal(exportedPayload.version, 4);
-      assert.equal(exportedPayload.goods_id, '123456');
-
-      const publishRun = runCli(
-        ['goods', 'publish', '--source-file', 'exports/roundtrip.json', '--confirm'],
-        {
-          cwd: workDir,
-          fixtures: {
-            ...createFactFixtures(),
-            ...createPublishFixtures({
-              'goods-publish/source.json': { __throws: true, __error: { code: 'E_BUSINESS', message: 'must not scrape source' } },
-            }),
-          },
-        },
-      );
-      assert.equal(publishRun.status, 0, publishRun.stderr);
-      assert.equal(publishRun.envelope.data.status, '已提交');
-      assert.equal(publishRun.envelope.data.source_goods_id, '123456');
-
-      const allAccountsRun = await spawnNode(
-        ['--import', preloadUrl, cliPath, '--all-accounts', 'goods', 'source', 'fetch', '--url', '123456', '--json'],
-        { cwd: workDir, env: unseededSandbox.env },
-      );
-      assert.equal(allAccountsRun.status, 2, allAccountsRun.stderr);
-      const allAccountsEnv = JSON.parse(allAccountsRun.stdout.trim());
-      assert.equal(allAccountsEnv.command, 'goods.source.fetch');
-      assert.equal(allAccountsEnv.error.code, 'E_USAGE');
-
-      const missingUrlRun = await spawnNode(
-        ['--import', preloadUrl, cliPath, 'goods', 'source', 'fetch', '--json'],
-        { cwd: workDir, env: unseededSandbox.env },
-      );
-      assert.equal(missingUrlRun.status, 2, missingUrlRun.stderr);
-      const missingUrlEnv = JSON.parse(missingUrlRun.stdout.trim());
-      assert.equal(missingUrlEnv.command, 'goods.source.fetch');
-      assert.equal(missingUrlEnv.error.code, 'E_USAGE');
-      assert.equal(missingUrlEnv.error.detail?.commander_code, 'commander.missingMandatoryOptionValue');
-
-      for (const badOut of ['bad.txt', '.json', '   ']) {
-        const badExtRun = await spawnNode(
-          ['--import', preloadUrl, cliPath, 'goods', 'source', 'fetch', '--url', '123456', '--out', badOut, '--json'],
-          { cwd: workDir, env: { ...unseededSandbox.env, PDD_SOURCE_BROWSER_MODE: 'invalid' } },
-        );
-        assert.equal(badExtRun.status, 2, `${badOut}: ${badExtRun.stderr}`);
-        const badExtEnv = JSON.parse(badExtRun.stdout.trim());
-        assert.equal(badExtEnv.command, 'goods.source.fetch', badOut);
-        assert.equal(badExtEnv.error.code, 'E_USAGE', badOut);
-        assert.equal(badExtEnv.error.detail?.commander_code, 'commander.invalidArgument', badOut);
-      }
-
-      for (const badOut of ['folder.json', 'missing-parent/out.json']) {
-        const ioFailRun = await spawnNode(
-          ['--import', preloadUrl, cliPath, 'goods', 'source', 'fetch', '--url', '123456', '--out', badOut, '--json'],
-          { cwd: workDir, env: unseededSandbox.env },
-        );
-        assert.equal(ioFailRun.status, 2, `${badOut}: ${ioFailRun.stderr}`);
-        const ioFailEnv = JSON.parse(ioFailRun.stdout.trim());
-        assert.equal(ioFailEnv.command, 'goods.source.fetch');
-        assert.equal(ioFailEnv.error.code, 'E_SOURCE_FILE_IO');
-        assert.equal(ioFailEnv.error.detail?.stage, 'export_source');
-      }
-      assert.equal(existsSync(join(workDir, 'missing-parent')), false);
-
-      openDatabase(unseededSandbox.env.PDD_DB_PATH);
-      try {
-        assert.equal(get('SELECT count(*) AS count FROM goods_publish_source_cache').count, 0);
-      } finally {
-        closeDatabase();
-      }
-
-      assert.deepEqual(snapshotDir(DATA_DIR), beforeData);
-      assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
-    } finally {
-      unseededSandbox.dispose();
       rmSync(workDir, { recursive: true, force: true });
     }
   });

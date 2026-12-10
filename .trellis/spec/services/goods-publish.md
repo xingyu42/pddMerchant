@@ -26,7 +26,6 @@ PDD_SCRAPE_SIMULATE=0                  disable human-behavior simulation
 PDD_SCRAPE_SOFTBLOCK_THRESHOLD=<n>     consecutive soft-block hits before cooldown; default 2
 PDD_SCRAPE_SOFTBLOCK_COOLDOWN_MS=<ms>  cooldown duration; default 7200000
 PDD_SOURCE_CACHE_TTL_MS=<ms>           SQLite source cache TTL in ms; default 259200000 (3d)
-PDD_SOURCE_BROWSER_MODE=inherit|headed consumer source browser isolation mode; default inherit
 ```
 
 冷却状态：`data/scrape-cooldown.json`。
@@ -95,7 +94,7 @@ return { goods_id: draft.goodsId, status: 'submitted' };
 
 ### 8.1 Scope / Trigger
 
-Use this contract when changing consumer-side source scraping in `goods publish --url` or `goods source fetch --url`, `src/adapter/goods-publish/qingguo-proxy.js`, consumer context proxy options, or source-scrape retry/cooldown behavior. The proxy boundary MUST NOT spread to merchant draft, form-fill, save, submit, or unrelated commands.
+Use this contract when changing consumer-side source scraping in `goods publish --url`, `src/adapter/goods-publish/qingguo-proxy.js`, consumer context proxy options, or source-scrape retry/cooldown behavior. The proxy boundary MUST NOT spread to merchant draft, form-fill, save, submit, or unrelated commands.
 
 ### 8.2 Signatures
 
@@ -113,7 +112,7 @@ await createConsumerContext(browser, {
 });
 ```
 
-Consumer login and source fetching inherit the host-platform `RuntimeBrowserProfile` by default (`inherit`), or derive it from an isolated consumer Browser session (`isolated-headed` / `isolated-headless`) when `--source-headed`, `PDD_SOURCE_BROWSER_MODE=headed`, or `goods source fetch` is used (see `ADR-0002` `Amended — 2026-12-07`). The flow MUST NOT save a desktop login snapshot and then reuse it under an iPhone UA, mobile viewport, or custom caller-defined fingerprint overrides.
+Consumer login and source fetching inherit the host-platform `RuntimeBrowserProfile` from the caller's Browser session (see `ADR-0002`). The flow MUST NOT save a desktop login snapshot and then reuse it under an iPhone UA, mobile viewport, or custom caller-defined fingerprint overrides.
 
 ### 8.3 Contracts
 
@@ -183,11 +182,11 @@ const source = proxyConfig.enabled
   : await scrapeDirect(ctx, goodsId);
 ```
 
-## 9. Scenario: Temporary Source Cache For Publish And Fetch Reuse
+## 9. Scenario: Temporary Source Cache For Publish Reuse
 
 ### 9.1 Scope / Trigger
 
-Use this contract when changing `publishGoodsFromLink()`, `fetchSourceGoods()`, source-scrape ordering, goods-publish retry behavior, or `goods_publish_source_cache` SQLite storage in `src/services/goods-publish-source-cache.js`. The cache is a TTL-bounded short-lived retry/fetch aid (`DEFAULT_SOURCE_CACHE_TTL_MS = 259200000` / 3 days), not a durable product catalog.
+Use this contract when changing `publishGoodsFromLink()`, source-scrape ordering, goods-publish retry behavior, or `goods_publish_source_cache` SQLite storage in `src/services/goods-publish-source-cache.js`. The cache is a TTL-bounded short-lived retry/fetch aid (`DEFAULT_SOURCE_CACHE_TTL_MS = 259200000` / 3 days), not a durable product catalog.
 
 ### 9.2 Signatures
 
@@ -213,7 +212,7 @@ Columns: goods_id PRIMARY KEY, version, payload_json, cached_at, expires_at (+ e
 - Cache reads MUST happen before source cooldown and Qingguo configuration checks. A hit (non-expired row where `expires_at > now()`) skips consumer Context creation, proxy acquisition, and source-page requests, but merchant auth, mall context, cost template, category, draft, and optional submit still run.
 - Expired rows (`expires_at <= now()` or unparseable `expires_at`) MUST NOT hit: `read()` deletes the expired row for `goods_id` and returns `null`; `write()` opportunistically prunes all rows with `expires_at <= cached_at` in the same SQLite transaction before upserting the fresh row.
 - `ttlMs` MUST be a positive safe integer in milliseconds (configured via `config/config.example.json` `sourceCacheTtlMs` or `PDD_SOURCE_CACHE_TTL_MS`); invalid values fail with `E_CONFIG_INVALID`.
-- Only a successful, validated live scrape may be cached. Cache version `4` persists the stable projection including `goodsID`, title, category IDs, carousel/detail image URLs, positive integer `sourceReferencePriceCents`, bounded `goodsProperties`, `skuDimensions`, and normalized `skus[]` (`sourceSkuId`, `specValues`, positive group/single price cents, non-negative stock, `thumbUrl`). Old cache versions, including v3 without properties/SKU previews, are misses. Diagnostic `_` fields, cookies, AuthKey, proxy data, and request IDs MUST NOT be written.
+- Only a successful, validated live scrape may be cached. The SQLite `version` column (`SOURCE_CACHE_VERSION = 4`) serves as the internal cache-invalidation revision; `payload_json` stores the flat normalized source object directly (no outer `{ version, goods_id, cached_at, source }` JSON wrapper), including `goodsID`, title, category IDs, carousel/detail image URLs, positive integer `sourceReferencePriceCents`, bounded `goodsProperties`, `skuDimensions`, and normalized `skus[]` (`sourceSkuId`, `specValues`, positive group/single price cents, non-negative stock, `thumbUrl`). Rows with mismatched SQL `version` or legacy/incomplete JSON payloads are misses. Diagnostic `_` fields, cookies, AuthKey, proxy data, and request IDs MUST NOT be written.
 - Writes MUST execute inside a synchronous SQLite `transaction` (`ON CONFLICT(goods_id) DO UPDATE`). Read/write failures in `SourceProductFetcher` remain optimization failures and MUST fall back or continue without changing the publish result.
 - Both failed publish attempts and successful publishes (verified draft save or confirmed `--confirm` submit) MUST retain the SQLite cache row until TTL expiration; `publishGoodsFromLink()` MUST NOT automatically clear the cache on success.
 - Explicit `acquisition.clearCache()` remains available on `SourceAcquisition` for direct callers; when called explicitly, cleanup failure adds `source_cache_cleanup_failed` through the reserved warnings channel without turning success into failure.
@@ -229,7 +228,7 @@ Columns: goods_id PRIMARY KEY, version, payload_json, cached_at, expires_at (+ e
 | invalid `sourceCacheTtlMs` / `ttlMs` | `E_CONFIG_INVALID` before cache/command use |
 | cache read SQLite/validation error | redacted warning, then live scrape |
 | live source scrape fails | no cache write |
-| cache write fails after valid scrape | continue current publish with live data (`cached: false` in `goods source fetch`) |
+| cache write fails after valid scrape | continue current publish with live data |
 | category/form/draft/submit fails | keep cache row for retry (within TTL) |
 | verified draft save or `--confirm` submit succeeds | retain cache row in SQLite until TTL expiry; zero `clearCache` call |
 | explicit `clearCache()` fails | return success plus `source_cache_cleanup_failed` |
@@ -539,7 +538,7 @@ The merchant template source is the same-origin internal endpoint
 
 ### 11.6 Tests Required
 
-- Source/normalizer/cache unit: exact-goods bounded projection, `thumbUrl` preservation, v4 round-trip, v3 rejection, malformed properties and preview conflicts.
+- Source/normalizer/cache unit: exact-goods bounded projection, `thumbUrl` preservation, flat payload round-trip, legacy-version/wrapped-envelope rejection, malformed properties and preview conflicts.
 - Property mapper unit: direct/live-envelope template shapes, root template ID, free-input without candidates, unique refPid, exact name, explicit fabric one-to-many alias, slash collapse, multi-value limits, duplicate candidates, required/important failure, optional atomic skip, and template drift.
 - Dynamic-template unit: bounded main-world reader, known-row exclusion, exact row/model-name match, single-module fallback, multi-module ambiguity, definition conflict, unresolved visible row, and invalid-shape failure.
 - Service unit: initial template with only `面料俗称`, same-page dependent-only fill of `材质`/`成分含量`, one template endpoint call, one final save, and final full-plan validation.
@@ -678,26 +677,20 @@ await clickSaveDraft(page, goodsCommitId, {
 });
 ```
 
-## 13. Scenario: Structured Source Input, Consumer Session Isolation, And Standalone Fetch
+## 13. Scenario: Structured Source File Input
 
 ### 13.1 Scope / Trigger
 
-Use this contract when changing `goods publish --source-file` / `--source-headed`, `PDD_SOURCE_BROWSER_MODE`, `goods source fetch`, `src/services/goods-publish/source-file-reader.js`, `src/services/goods-publish/source-file-writer.js`, or `SOURCE_FETCH_VIEW_FIELDS` in `src/services/views/goods-publish.js`.
+Use this contract when changing `goods publish --source-file` or `src/services/goods-publish/source-file-reader.js`.
 
 ### 13.2 Signatures
 
 ```text
-pdd goods source fetch --url <url> [--out <file.json>]   # ADR-0008 local lifecycle
-pdd goods publish <--url <url> [--source-headed]|--source-file <file.json>> [--cost-template <id>] [--confirm]
+pdd goods publish <--url <url>|--source-file <file.json>> [--cost-template <id>] [--confirm]
 ```
 
 ```js
-fetchSourceGoods(ctx, goodsUrl, { outFile, headed, consumerAccount, cwd }) -> {
-  data: SOURCE_FETCH_VIEW_FIELDS,
-  warnings,
-}
-
-publishGoods(ctx, { url, sourceFile }, { draftOnly, costTemplateId, sourceHeaded, cwd }) -> {
+publishGoods(ctx, { url, sourceFile }, { draftOnly, costTemplateId, cwd }) -> {
   data: PUBLISH_VIEW_FIELDS,
   warnings,
 }
@@ -705,27 +698,18 @@ publishGoods(ctx, { url, sourceFile }, { draftOnly, costTemplateId, sourceHeaded
 
 ### 13.3 Contracts
 
-- `goods.source.fetch` MUST use the `ADR-0008` `local` lifecycle (`needsAuth: false`, `needsBrowser: false`, `needsAccount: 'none'`, `needsMall: 'none'`, `allowAllAccounts: false`), reject `--all-accounts` with `E_USAGE`, require no merchant `browserSession` or `ctx.client` freight-template calls, and map global `--headed` to `isolated-headed` (`Desktop Natural Profile`) or default to `isolated-headless` (`Headless Consistency Profile`).
-- `goods.source.fetch` shares `SourceProductFetcher.prepare` / `fetch` (v4 temp cache hit skips browser launch and proxy acquisition, `Proxy-Required Fetch` / `Retryable Source Proxy Fault` / `Empty-Shell Response` / `Consumer Account Degradation` semantics remain intact, and `clearCache()` is NOT called so the v4 temp cache stays warm). `cached` reflects whether the source was hit in cache or persisted by `writeCachedSource`.
-- `--out <file>` resolves relative paths against CWD, MUST reject missing or non-`.json` paths before `sourceFetcher.prepare()` with `E_USAGE`, and on valid source acquisition writes canonical v4 JSON (`serializeSourceCachePayload`) via same-directory temp file + atomic `rename` without auto-creating missing parent directories. Directory targets and filesystem write errors map to sanitized `E_SOURCE_FILE_IO` (`ExitCodes.USAGE`).
-- `SOURCE_FETCH_VIEW_FIELDS` (`headline`, `source_goods_id`, `source_title`, `cat_id_1`, `cat_id_2`, `cat_id_3`, `cache_hit`, `cached`, `sku_dimension_count`, `sku_count`, `property_count`, `carousel_count`, `detail_image_count`, `min_group_price_yuan`, `max_group_price_yuan`, `reference_price_yuan`, `exported_file`) and error details MUST NOT expose image URLs, `skus`/`goodsProperties` blobs, cookies, proxy nodes, or URL query parameters such as `uin`.
-- `goods publish --source-file <file>` and `--url <url>` are mutually exclusive and one is required (`E_USAGE`); `--source-file` and `--source-headed` are mutually exclusive (`E_USAGE`); `--source-file` reads bounded UTF-8 `.json` (`<= 1 MiB`, direct object or v4 envelope) via `normalizeSourceForCache` at `prepare_source` before `cost_template` and `openDraft`, ignores `PDD_SOURCE_BROWSER_MODE`, and triggers zero consumer auth, cooldown, proxy, browser, or temp-cache side effects.
-- Under `goods publish --url`, `--source-headed` or `PDD_SOURCE_BROWSER_MODE=headed` opens one isolated `Desktop Natural Profile` Browser (`ownerTag: 'source-fetch'`) via `BrowserRuntimePort.withSession` for up to 3 `Proxy Attempt Context` retries and closes it deterministically in `finally`, while preserving the merchant `browserSession`.
+- `goods publish --source-file <file>` and `--url <url>` are mutually exclusive and one is required (`E_USAGE`).
+- `--source-file` reads a bounded UTF-8 `.json` file (`<= 1 MiB`) whose top-level value is a flat structured source object (containing numeric `goodsID` and passing `normalizeSourceForCache` write-safety validation) at `prepare_source` before `cost_template` and `openDraft`, and triggers zero consumer auth, cooldown, proxy, browser, or SQLite source-cache side effects.
 
 ### 13.4 Validation & Error Matrix
 
 | Condition | Result |
 | --- | --- |
-| `goods source fetch --all-accounts` or missing `--url` | `E_USAGE` (`ExitCodes.USAGE`) |
-| `goods source fetch --out` missing `.json` extension | `E_USAGE` before `sourceFetcher.prepare()` |
-| `goods source fetch --out` directory target or missing/unwritable parent dir | sanitized `E_SOURCE_FILE_IO` (`ExitCodes.USAGE`), zero parent `mkdir` |
-| `goods source fetch` live cache write throws | fetch succeeds, warning logged, `cached: false` |
-| `goods publish` missing/conflicting `--url`, `--source-file`, `--source-headed` | parse-time `E_USAGE` (`ExitCodes.USAGE`) |
-| `--source-file` missing/unreadable or malformed/non-v4/incomplete | `E_SOURCE_FILE_IO` / `E_SOURCE_FILE_INVALID` (`ExitCodes.USAGE`, `detail.stage = 'prepare_source'`) before `cost_template` |
-| `PDD_SOURCE_BROWSER_MODE` outside `inherit` \| `headed` | `E_CONFIG_INVALID` at `parseRuntimeEnv` |
+| `goods publish` missing or conflicting `--url` and `--source-file` | parse-time `E_USAGE` (`ExitCodes.USAGE`) |
+| `--source-file` missing/unreadable or malformed/wrapped/incomplete | `E_SOURCE_FILE_IO` / `E_SOURCE_FILE_INVALID` (`ExitCodes.USAGE`, `detail.stage = 'prepare_source'`) before `cost_template` |
 
 ### 13.5 Tests Required
 
-- `SourceProductFetcher` unit/port tests: `prepareFromFile`, `inherit` / `isolated-headed` / `isolated-headless`, 3-attempt proxy reuse & deterministic closure, and accurate `acquisition.cached` across cache hit, write success, and write failure.
-- `goods-publish` service tests: `--source-file` end-to-end and pre-draft failures, `--source-headed` / `PDD_SOURCE_BROWSER_MODE=headed` isolation, and standalone `fetchSourceGoods` (without `ctx.client` or merchant `browserSession`, `--out` atomic export, `E_SOURCE_FILE_IO`, and round-trip into `--source-file`).
-- Runtime tests (`command-runtime.test.js` / `env.test.js`), Fixture E2E (`goods-publish.e2e.test.js` including zero-account `goods source fetch --out` -> `goods publish --source-file --confirm`), `data-contract-v2`, and `command-docs`.
+- `SourceProductFetcher` unit/port tests: `prepareFromFile` (flat object, invalid/wrapped rejection, zero consumer/cache side effects) and accurate `acquisition.cached` across cache hit, write success, and write failure.
+- `goods-publish` service tests: `--source-file` end-to-end and pre-draft failures.
+- Runtime tests (`command-runtime.test.js` / `env.test.js`), Fixture E2E (`goods-publish.e2e.test.js`), `data-contract-v2`, and `command-docs`.

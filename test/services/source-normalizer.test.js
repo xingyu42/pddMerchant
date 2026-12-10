@@ -387,8 +387,8 @@ describe('source-normalizer', () => {
     });
   });
 
-  describe('v4 source cache whitelist projection & legacy rejection', () => {
-    it('projects only whitelisted fields in v4 cache payload and strips _ diagnostics, cookies, and proxy secrets', () => {
+  describe('source cache whitelist projection & validation', () => {
+    it('projects only whitelisted fields as a flat source object and strips _ diagnostics, cookies, and proxy secrets', () => {
       const dirtySource = {
         ...makeValidRawSource(),
         _fiberFound: true,
@@ -400,20 +400,20 @@ describe('source-normalizer', () => {
         requestId: 'raw-req-id',
       };
 
-      const raw = serializeSourceCachePayload('123456', dirtySource, {
-        cachedAt: '2026-11-25T00:00:00.000Z',
-      });
+      const raw = serializeSourceCachePayload('123456', dirtySource);
       const parsedJson = JSON.parse(raw);
-      assert.equal(parsedJson.version, SOURCE_CACHE_VERSION);
       assert.equal(SOURCE_CACHE_VERSION, 4);
-      assert.equal(parsedJson.goods_id, '123456');
-      assert.equal(Object.hasOwn(parsedJson.source, '_fiberFound'), false);
-      assert.equal(Object.hasOwn(parsedJson.source, '_url'), false);
-      assert.equal(Object.hasOwn(parsedJson.source, '_decodedSkuSource'), false);
-      assert.equal(Object.hasOwn(parsedJson.source, 'cookies'), false);
-      assert.equal(Object.hasOwn(parsedJson.source, 'authKey'), false);
-      assert.equal(Object.hasOwn(parsedJson.source, 'proxy'), false);
-      assert.equal(Object.hasOwn(parsedJson.source, 'requestId'), false);
+      assert.equal(Object.hasOwn(parsedJson, 'version'), false);
+      assert.equal(Object.hasOwn(parsedJson, 'cached_at'), false);
+      assert.equal(Object.hasOwn(parsedJson, 'source'), false);
+      assert.equal(parsedJson.goodsID, '123456');
+      assert.equal(Object.hasOwn(parsedJson, '_fiberFound'), false);
+      assert.equal(Object.hasOwn(parsedJson, '_url'), false);
+      assert.equal(Object.hasOwn(parsedJson, '_decodedSkuSource'), false);
+      assert.equal(Object.hasOwn(parsedJson, 'cookies'), false);
+      assert.equal(Object.hasOwn(parsedJson, 'authKey'), false);
+      assert.equal(Object.hasOwn(parsedJson, 'proxy'), false);
+      assert.equal(Object.hasOwn(parsedJson, 'requestId'), false);
 
       const roundTripped = parseSourceCachePayload('123456', raw);
       assert.equal(roundTripped.goodsID, '123456');
@@ -422,14 +422,14 @@ describe('source-normalizer', () => {
       assert.equal(roundTripped.goodsProperties.length, 1);
     });
 
-    it('rejects v3 payloads, goods_id mismatches, corrupt JSON, and incomplete SKU/properties/preview payloads', () => {
+    it('rejects legacy wrapped envelopes, goodsID mismatches, corrupt JSON, and incomplete SKU/properties/preview payloads', () => {
       const valid = normalizeSourceForCache('123456', makeValidRawSource());
       assert.throws(
-        () => parseSourceCachePayload('123456', JSON.stringify({ version: 3, goods_id: '123456', source: valid })),
+        () => parseSourceCachePayload('123456', JSON.stringify({ version: 4, goods_id: '123456', source: valid })),
         { code: 'E_SOURCE_CACHE_INVALID' },
       );
       assert.throws(
-        () => parseSourceCachePayload('123456', JSON.stringify({ version: 4, goods_id: '999999', source: valid })),
+        () => parseSourceCachePayload('123456', JSON.stringify({ ...valid, goodsID: '999999' })),
         { code: 'E_SOURCE_CACHE_INVALID' },
       );
       assert.throws(

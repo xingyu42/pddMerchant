@@ -50,7 +50,7 @@ export function createSourceGoodsCache({ ttlMs = DEFAULT_SOURCE_CACHE_TTL_MS, no
       const nowMs = now();
       const cachedAt = new Date(nowMs).toISOString();
       const expiresAt = new Date(nowMs + ttlMs).toISOString();
-      const serialized = serializeSourceCachePayload(normalizedId, source, { cachedAt, pretty: false });
+      const serialized = serializeSourceCachePayload(normalizedId, source);
 
       transaction(() => {
         run('DELETE FROM goods_publish_source_cache WHERE expires_at <= ?', cachedAt);

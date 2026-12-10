@@ -22,7 +22,6 @@ PDD_SCRAPE_SIMULATE=0
 PDD_SCRAPE_SOFTBLOCK_THRESHOLD=<n>
 PDD_SCRAPE_SOFTBLOCK_COOLDOWN_MS=<ms>
 PDD_FULL_COUNT_DISCOUNT_RATE=<0.50-0.99|50-99>
-PDD_SOURCE_BROWSER_MODE=inherit|headed    # 消费端源抓取浏览器隔离模式，默认 inherit（不进公开 config schema）
 PDD_SOURCE_PROXY_PROVIDER=qingguo
 PDD_QINGGUO_AUTH_KEY=<extraction-auth-key>
 PDD_QINGGUO_AREA=<six-digit-area-codes>
@@ -89,7 +88,6 @@ log/daemon/YYYY-MM-DD.log   # pdd daemon（前台 run 另写 stderr）
 - Goods-publish temporary source cache entries MUST live in SQLite table `goods_publish_source_cache` inside `data/pdd.db` (`PDD_DB_PATH` isolated) with TTL controlled by `PDD_SOURCE_CACHE_TTL_MS` / `sourceCacheTtlMs` (`src/infra/config.js`, default `259200000` ms / 3 days). Expired rows are deleted on read and pruned during writes; active entries are retained across publishes (draft save and `--confirm` submit) until TTL expiration.
 - `PDD_SOURCE_CACHE_TTL_MS` / `sourceCacheTtlMs` MUST be a positive safe integer in milliseconds; non-positive, fractional, or non-numeric values fail configuration/cache validation with `E_CONFIG_INVALID`.
 - `PDD_FULL_COUNT_DISCOUNT_RATE` maps only through `src/infra/config.js` to required runtime field `fullCountDiscountRate`. It accepts `0.50-0.99` or percentage form `50-99` in increments of `0.01`; invalid values MUST fail configuration validation before browser/page writes.
-- `PDD_SOURCE_BROWSER_MODE` is parsed strictly at the composition root (`src/runtime/env.js`, `parseRuntimeEnv`, via `src/infra/source-browser-mode.js`) and MUST NOT be read directly in lower layers. Allowed values are `inherit` (default; empty string also resolves to `inherit`) and `headed`; any other value MUST fail with `E_CONFIG_INVALID`. CLI `--source-headed` overrides `inherit`, and `--source-file` ignores it.
 
 ## 4. Validation & Error Matrix
 
@@ -108,7 +106,6 @@ log/daemon/YYYY-MM-DD.log   # pdd daemon（前台 run 另写 stderr）
 | Qingguo provider enabled with missing credential on cache miss | `E_USAGE` before cost-template, proxy, or PDD live requests |
 | unsupported source proxy provider on cache miss | `E_USAGE`, no direct fallback                                    |
 | Qingguo area contains an invalid code            | `E_USAGE` before proxy extraction                                |
-| `PDD_SOURCE_BROWSER_MODE` non-empty outside `inherit` \| `headed` | `E_CONFIG_INVALID` at `parseRuntimeEnv` before command execution |
 | `PDD_SOURCE_CACHE_TTL_MS` / `sourceCacheTtlMs` non-positive or invalid | `E_CONFIG_INVALID` before command/cache use |
 | (n/a) log path configuration                    | removed; fixed `log/cli/`                                       |
 | Playwright browser missing                      | `E_CHROMIUM_MISSING` style diagnostic; user runs install command |
@@ -128,7 +125,6 @@ log/daemon/YYYY-MM-DD.log   # pdd daemon（前台 run 另写 stderr）
 - doctor legacy-data tests (`test/e2e/doctor-legacy-storage.e2e.test.js`): detected, absent, and no path/content in JSON or human output。
 - Cooldown/rate-limit tests with fake timers or injectable clock.
 - Source proxy env tests for disabled/default, complete, incomplete, unsupported-provider, optional area normalization/validation, and fixture-bypass behavior; assertions must not print credential values.
-- `PDD_SOURCE_BROWSER_MODE` tests (`test/infra/source-browser-mode.test.js`, `test/runtime/env.test.js`, `test/runtime/command-runtime.test.js`) covering default, empty string, `inherit`/`headed` overrides, and `E_CONFIG_INVALID` rejection.
 - `PDD_SOURCE_CACHE_TTL_MS` / `sourceCacheTtlMs` tests (`test/infra/config.test.js`, `test/services/goods-publish-source-cache.test.js`, `test/runtime/command-runtime.test.js`) covering default 3-day baseline, overrides, expiration/pruning, and `E_CONFIG_INVALID` rejection.
 
 ## 7. Wrong vs Correct

@@ -348,7 +348,6 @@ describe('eligibility rejection and scheduling policy classification', () => {
       { command: 'goods.cost.set', args: ['--goods-id', '1', '--purchase-yuan', '1', '--packaging-yuan', '1', '--courier-yuan', '1'] },
       { command: 'goods.cost.remove', args: ['--goods-id', '1'] },
       { command: 'goods.cost.import', args: ['costs.json'] },
-      { command: 'goods.source.fetch', args: ['--url', '101'] },
       { command: 'daemon.start' },
       { command: 'daemon.stop' },
       { command: 'daemon.restart' },

@@ -1,7 +1,7 @@
 import { InvalidArgumentError, Option } from 'commander';
 import { lazyCommand } from '../lazy-command.js';
 import {
-  goodsIdArg, goodsIdListArg, integerArg, jsonFileArg, nonEmptyStringArg, preserveParseErrorCommand, starsArg,
+  goodsIdArg, goodsIdListArg, integerArg, nonEmptyStringArg, preserveParseErrorCommand, starsArg,
   validateParsedOptions, withReportDays,
 } from '../option-parsers.js';
 import { GOODS_REVIEWS_REPORT } from '../../services/views/reviews.js';
@@ -132,8 +132,7 @@ function registerPublishing(goods, wireAction) {
     .command('publish')
     .description('从 PDD 商品链接或本地结构化货源 JSON 文件上货（默认创建草稿，--confirm 提交发布）')
     .addOption(new Option('--url <url>', '源商品链接或纯数字 goods_id（与 --source-file 互斥）').conflicts('sourceFile'))
-    .addOption(new Option('--source-file <file>', '本地结构化货源 JSON 文件路径（按当前工作目录解析，与 --url、--source-headed 互斥）').conflicts(['url', 'sourceHeaded']))
-    .addOption(new Option('--source-headed', '仅以有头独立浏览器执行消费端源商品抓取（商家后台保持默认运行模式，与 --source-file 互斥）').conflicts('sourceFile'))
+    .addOption(new Option('--source-file <file>', '本地结构化货源 JSON 文件路径（按当前工作目录解析，与 --url 互斥）').conflicts('url'))
     .option('--confirm', '直接提交发布（默认仅创建草稿）')
     .option('--cost-template <id>', '运费模板 ID（默认取第一个）');
   preserveParseErrorCommand(publishCommand);
@@ -155,17 +154,6 @@ function registerPublishing(goods, wireAction) {
   );
 }
 
-function registerSource(goods, wireAction) {
-  const goodsSource = goods.command('source').description('消费端源商品抓取与导出（无需商家登录）');
-  const fetchCommand = goodsSource
-    .command('fetch')
-    .description('独立抓取拼多多消费端源商品数据并写入临时缓存（可选导出 v4 结构化 JSON）')
-    .requiredOption('--url <url>', '源商品链接或纯数字 goods_id')
-    .option('--out <file>', '导出标准 v4 结构化货源 JSON 文件（.json，按当前工作目录解析）', jsonFileArg('导出文件'));
-  preserveParseErrorCommand(fetchCommand);
-  wireAction(fetchCommand, 'goods.source.fetch', lazyCommand(async () => (await import('../goods/source/fetch.js')).run));
-}
-
 export function register(program, wireAction) {
   const goods = program.command('goods').description('🛍️ 商品管理');
   registerCosts(goods, wireAction);
@@ -176,6 +164,5 @@ export function register(program, wireAction) {
   const goodsUpdate = goods.command('update').description('商品编辑（写操作，需 --confirm 确认）');
   registerStatusAndPrice(goodsUpdate, wireAction);
   registerOtherUpdates(goodsUpdate, wireAction);
-  registerSource(goods, wireAction);
   registerPublishing(goods, wireAction);
 }

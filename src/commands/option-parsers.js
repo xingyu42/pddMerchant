@@ -1,6 +1,5 @@
 // 在 Commander 解析阶段校验选项（invalidArgument → E_USAGE），不启动浏览器。
 import { InvalidArgumentError } from 'commander';
-import { normalizeJsonFilePath } from '../infra/json-file.js';
 import { isCalendarDate } from '../infra/units.js';
 import { acceptsReportDays } from '../services/operating-report.js';
 
@@ -36,20 +35,6 @@ export function validateParsedOptions(command, validator) {
       throw error;
     }
   });
-}
-
-export function jsonFileArg(label = '文件路径') {
-  return (value) => {
-    const checked = normalizeJsonFilePath(value);
-    if (!checked.ok) {
-      throw new InvalidArgumentError(
-        checked.reason === 'missing_path'
-          ? `${label}不能为空`
-          : `${label}必须使用 .json 扩展名`,
-      );
-    }
-    return checked.path;
-  };
 }
 
 export function nonEmptyStringArg(label) {

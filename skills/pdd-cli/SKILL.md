@@ -74,7 +74,7 @@ pdd run --plan <plan.json|-> [--concurrency 3] --json                  # 从文�
 
 - **调度方式**：全部常规只读查询（含 `diagnose.shop`、`goods.segment`）按 `--concurrency 1..4`（默认 `3`，CLI 参数优先于计划内 `concurrency`）有界并发并共享主标签页，同会话内重叠的只读请求自动 singleflight 去重缓存；`shops.list`、写命令（`goods.update.*`）与跨店 `--mall` 切换经独占串行屏障执行并清空读缓存。
 - **计划写法与前置校验**：`--plan <file|->` 与位置命令互斥（文件按当前工作目录解析，`-` 从 stdin 读取）；每条子查询支持 `command + args?` 或 `argv`，可选 `id`（省略时唯一取命令名、重复取 `<command>#<序号>`）与 `mall`（与 `args` 内 `--mall` 互斥）。全部子查询在启动浏览器前完成参数校验，非法计划直接返回 `E_USAGE`（退出码 `2`、`xhr_count: 0`）。
-- **适用范围**：支持常规商家命令；排除 `goods.publish`、嵌套 `run`、顶层 `--headed`、子查询内全局标志（`--account`/`--all-accounts`/`--headed`/`--json`/`--timeout`）以及本地/维护命令（`login`、`doctor`、`account.*`、`config.*`、`daemon.*`、`goods.cost.*`、`goods.source.fetch`）。配合 `--all-accounts` 时仅允许只读计划。
+- **适用范围**：支持常规商家命令；排除 `goods.publish`、嵌套 `run`、顶层 `--headed`、子查询内全局标志（`--account`/`--all-accounts`/`--headed`/`--json`/`--timeout`）以及本地/维护命令（`login`、`doctor`、`account.*`、`config.*`、`daemon.*`、`goods.cost.*`）。配合 `--all-accounts` 时仅允许只读计划。
 
 ### 鉴权与环境
 
@@ -122,8 +122,7 @@ pdd goods update price  --goods-id <id> --price-yuan <元> [--sku-id <id>] [--co
 pdd goods update stock  --goods-id <id> --quantity <n> [--sku-id <id>] [--confirm]
 pdd goods update title  --goods-id <id> --title "<新标题>" [--confirm]
 pdd goods update batch  --changes '[{"goods_id":1001,"field":"price_yuan","value":29.9}]' [--confirm]
-pdd goods source fetch  --url <链接或goods_id> [--out <file.json>]
-pdd goods publish <--url <链接或goods_id> [--source-headed]|--source-file <file.json>> [--cost-template <id>] [--confirm]
+pdd goods publish <--url <链接或goods_id>|--source-file <file.json>> [--cost-template <id>] [--confirm]
 ```
 
 - `goods list` 默认省略 `skus`（适合 `--size 50` 扫目录），支持 `--goods-id <id>`（可重复或逗号分隔）与 `--keyword <text>` 服务端筛选，加 `--with-skus` 单次请求展开 `skus[]`，加 `--low-stock` 筛低库存；商品字段与库存口径见 [reports.md](reports.md#goods-list)。
@@ -133,8 +132,7 @@ pdd goods publish <--url <链接或goods_id> [--source-headed]|--source-file <fi
   2. 不带 `--confirm` 预演，确认返回 `dry_run:true`，把预演 `headline` 发给用户。
   3. 用户明确同意后再带 `--confirm` 执行。
   4. 完成标准：`ok:true` 且 `dry_run:false`；`batch` 逐项检查 `results[].ok`。
-- `goods source fetch` 为本地抓取命令，无需商家登录或切店（拒绝 `--all-accounts`）；可用 `--consumer-account` 指定消费端账号，用 `--out <file>` 按当前工作目录导出货源 JSON（可直接传给 `goods publish --source-file`）；stdout 仅返回脱敏计数、元单位价格、类目 ID 与导出路径。
-- `goods publish` 不带 `--confirm` 创建草稿、带 `--confirm` 提交发布，先用 `pdd goods templates` 查运费模板。`--url` 与 `--source-file` 二选一互斥（`--source-file` 按当前工作目录读 ≤1 MiB JSON，跳过抓取与缓存）；`--source-headed` 仅配 `--url` 单独用有头浏览器抓取消费端源商品。源缓存 TTL、代理与浏览器隔离配置见 [operations.md](operations.md)「环境、数据与代理」。
+- `goods publish` 不带 `--confirm` 创建草稿、带 `--confirm` 提交发布，先用 `pdd goods templates` 查运费模板。`--url` 与 `--source-file` 二选一互斥（`--source-file` 按当前工作目录读 ≤1 MiB 纯结构化货源 JSON，跳过抓取与缓存）。源缓存 TTL 与代理配置见 [operations.md](operations.md)「环境、数据与代理」。
 
 ### 商品成本
 

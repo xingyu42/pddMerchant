@@ -10,7 +10,6 @@ import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 import { createLogger } from '../../src/infra/logger.js';
 import { createScrapeCooldown } from '../../src/infra/scrape-cooldown.js';
 import { createSourceGoodsCache } from '../../src/services/goods-publish-source-cache.js';
-import { serializeSourceCachePayload } from '../../src/services/goods-publish/source-normalizer.js';
 import { createSourceProductFetcher } from '../../src/services/goods-publish/source-product-fetcher.js';
 import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
 
@@ -652,324 +651,60 @@ describe('SourceProductFetcher', () => {
     }
   });
 
-  it('supports inherit, isolated-headed, and isolated-headless session strategies while leaving merchant browserSession open', async () => {
-    seedConsumerAccount();
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-    const browser = createInMemoryBrowserRuntime();
-    const merchantSession = await browser.openSession({ headed: false, ownerTag: 'merchant-cmd' });
-    const observePage = vi.fn(async (page) => ({
-      earlyObservation: null,
-      observation: makeValidObservation(),
-      pageUrl: page.url(),
-    }));
-
-    try {
-      const headedByDefaultFetcher = createSourceProductFetcher({
-        sourceCache: makeMemoryCache(),
-        scrapeCooldown: cooldown,
-        sourceBrowserMode: 'headed',
-        browserPort: browser,
-        browserSession: merchantSession,
-        observePage,
-        log: makeFakeLogger(),
-      });
-
-      const acqHeaded = await headedByDefaultFetcher.prepare('123456');
-      const sourceHeaded = await acqHeaded.fetch();
-      assert.equal(sourceHeaded.goodsID, '123456');
-      assert.equal(browser.launches.length, 2);
-      assert.equal(browser.launches[1].headed, true);
-      assert.equal(browser.launches[1].ownerTag, 'source-fetch');
-      assert.equal(browser.launches[1].closed, true);
-      assert.equal(browser.launches[0].closed, false);
-      assert.equal(browser.derivedContexts.length, 1);
-      assert.equal(browser.derivedContexts[0].profile, browser.launches[1].profile);
-      assert.equal(browser.derivedContexts[0].profile.mode, 'headed');
-      assert.equal(browser.derivedContexts[0].closed, true);
-
-      const acqInheritOverride = await (createSourceProductFetcher({
-        sourceCache: makeMemoryCache(),
-        scrapeCooldown: cooldown,
-        sourceBrowserMode: 'headed',
-        browserPort: browser,
-        browserSession: merchantSession,
-        observePage,
-        log: makeFakeLogger(),
-      })).prepare('123456');
-      await acqInheritOverride.fetch({ sourceSessionMode: 'inherit' });
-      assert.equal(browser.launches.length, 2);
-      assert.equal(browser.derivedContexts.length, 2);
-      assert.equal(browser.derivedContexts[1].profile, browser.launches[0].profile);
-      assert.equal(browser.derivedContexts[1].profile.mode, 'headless');
-      assert.equal(browser.derivedContexts[1].closed, true);
-
-      const acqIsolatedHeadless = await (createSourceProductFetcher({
-        sourceCache: makeMemoryCache(),
-        scrapeCooldown: cooldown,
-        sourceBrowserMode: 'inherit',
-        browserPort: browser,
-        browserSession: merchantSession,
-        observePage,
-        log: makeFakeLogger(),
-      })).prepare('123456');
-      await acqIsolatedHeadless.fetch({ sourceSessionMode: 'isolated-headless' });
-      assert.equal(browser.launches.length, 3);
-      assert.equal(browser.launches[2].headed, false);
-      assert.equal(browser.launches[2].ownerTag, 'source-fetch');
-      assert.equal(browser.launches[2].closed, true);
-      assert.equal(browser.derivedContexts.length, 3);
-      assert.equal(browser.derivedContexts[2].profile, browser.launches[2].profile);
-      assert.notEqual(browser.launches[2].profile, browser.launches[0].profile);
-      assert.equal(browser.derivedContexts[2].closed, true);
-
-      const stillOpen = await browser.deriveConsumerContext(merchantSession);
-      await stillOpen.close();
-      assert.equal(browser.launches[0].closed, false);
-    } finally {
-      await merchantSession.close();
-    }
-  });
-
-  it('reuses one isolated-headed session across 3 proxy retry attempts and closes it on success, degradation, empty-shell, and abort', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
-    seedConsumerAccount();
-
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-    const browser = createInMemoryBrowserRuntime();
-    const merchantSession = await browser.openSession({ headed: false, ownerTag: 'merchant-cmd' });
-
-    const acquireRetryLease = vi.fn()
-      .mockImplementationOnce(async () => {
-        throw new PddCliError({ code: 'E_PROXY_UNAVAILABLE', message: 'busy', exitCode: ExitCodes.NETWORK });
-      })
-      .mockImplementationOnce(async () => ({
-        provider: 'qingguo',
-        server: 'http://198.51.100.2:42001',
-        expiresAt: Date.now() + 120_000,
-        area: '330100',
-        isp: '电信',
-        requestIdHash: 'fp:req2',
-      }))
-      .mockImplementationOnce(async () => ({
-        provider: 'qingguo',
-        server: 'http://198.51.100.3:42001',
-        expiresAt: Date.now() + 120_000,
-        area: '330100',
-        isp: '移动',
-        requestIdHash: 'fp:req3',
-      }));
-    let attempt = 0;
-    const observeRetry = vi.fn(async (page) => {
-      attempt += 1;
-      if (attempt === 1) throw new Error('page.goto: net::ERR_PROXY_CONNECTION_FAILED');
-      return { earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() };
-    });
-
-    try {
-      const retryFetcher = createSourceProductFetcher({
-        sourceCache: makeMemoryCache(),
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: merchantSession,
-        acquireProxyLease: acquireRetryLease,
-        observePage: observeRetry,
-        log: makeFakeLogger(),
-      });
-      const retryAcq = await retryFetcher.prepare('123456');
-      const retryPending = retryAcq.fetch({ sourceSessionMode: 'isolated-headed' });
-      await vi.advanceTimersByTimeAsync(500);
-      await vi.advanceTimersByTimeAsync(1000);
-      const source = await retryPending;
-
-      assert.equal(source.goodsID, '123456');
-      assert.equal(browser.launches.length, 2);
-      assert.equal(browser.launches[1].headed, true);
-      assert.equal(browser.launches[1].ownerTag, 'source-fetch');
-      assert.equal(browser.launches[1].closed, true);
-      assert.equal(browser.derivedContexts.length, 2);
-      assert.ok(browser.derivedContexts.every((ctx) => ctx.profile === browser.launches[1].profile && ctx.closed));
-      assert.equal(browser.launches[0].closed, false);
-
-      const leaseOne = vi.fn(async () => ({
-        provider: 'qingguo',
-        server: 'http://198.51.100.4:42001',
-        expiresAt: Date.now() + 120_000,
-        area: '330100',
-        isp: '电信',
-        requestIdHash: 'fp:req4',
-      }));
-      const emptyShellFetcher = createSourceProductFetcher({
-        sourceCache: makeMemoryCache(),
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: merchantSession,
-        acquireProxyLease: leaseOne,
-        observePage: async () => ({
-          earlyObservation: null,
-          observation: makeValidObservation({
-            goodsName: '拼多多',
-            catID: null,
-            catID3: null,
-            price: null,
-            carousel: [],
-            skuText: '',
-            _fiberFound: false,
-            _maskHint: true,
-            _appWall: true,
-            _decodedSkuSource: null,
-          }),
-          pageUrl: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456',
-        }),
-        log: makeFakeLogger(),
-      });
-      await assert.rejects(
-        (await emptyShellFetcher.prepare('123456')).fetch({ sourceSessionMode: 'isolated-headed' }),
-        { code: 'E_RATE_LIMIT' },
-      );
-      assert.equal(browser.launches.length, 3);
-      assert.equal(browser.launches[2].closed, true);
-      assert.equal(browser.derivedContexts[2].profile, browser.launches[2].profile);
-      assert.equal(browser.derivedContexts[2].closed, true);
-
-      const cooldownClean = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-      const degradedFetcher = createSourceProductFetcher({
-        sourceCache: makeMemoryCache(),
-        scrapeCooldown: cooldownClean,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: merchantSession,
-        acquireProxyLease: leaseOne,
-        observePage: async () => ({
-          earlyObservation: null,
-          observation: makeValidObservation({ price: '0', _decodedSkuSource: null }),
-          pageUrl: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456',
-        }),
-        log: makeFakeLogger(),
-      });
-      await assert.rejects(
-        (await degradedFetcher.prepare('123456')).fetch({ sourceSessionMode: 'isolated-headed' }),
-        { code: 'E_RISK_CONTROL_SOFT' },
-      );
-      assert.equal(browser.launches.length, 4);
-      assert.equal(browser.launches[3].closed, true);
-      assert.equal(browser.derivedContexts[3].closed, true);
-
-      seedConsumerAccount({ identity: 'consumer-2002', displayName: 'Second Consumer' });
-      const controller = new AbortController();
-      const abortFetcher = createSourceProductFetcher({
-        sourceCache: makeMemoryCache(),
-        scrapeCooldown: cooldownClean,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: merchantSession,
-        acquireProxyLease: vi.fn(async () => {
-          throw new PddCliError({ code: 'E_PROXY_UNAVAILABLE', message: 'busy', exitCode: ExitCodes.NETWORK });
-        }),
-        log: makeFakeLogger(),
-      });
-      const abortAcq = await abortFetcher.prepare('123456');
-      const abortPending = abortAcq.fetch({ signal: controller.signal, sourceSessionMode: 'isolated-headed' }).catch((err) => err);
-      await vi.advanceTimersByTimeAsync(100);
-      controller.abort();
-      const abortErr = await abortPending;
-      assert.equal(abortErr.code, 'E_TIMEOUT');
-      assert.equal(browser.launches.length, 5);
-      assert.equal(browser.launches[4].closed, true);
-
-      const preAborted = new AbortController();
-      preAborted.abort();
-      await assert.rejects(
-        (await abortFetcher.prepare('123456')).fetch({ signal: preAborted.signal, sourceSessionMode: 'isolated-headed' }),
-        { code: 'E_TIMEOUT' },
-      );
-      assert.equal(browser.launches.length, 5);
-
-      const cacheHitFetcher = createSourceProductFetcher({
-        sourceCache: makeMemoryCache({ 123456: makeCachedSource() }),
-        scrapeCooldown: cooldownClean,
-        browserPort: browser,
-        log: makeFakeLogger(),
-      });
-      const hitAcq = await cacheHitFetcher.prepare('123456');
-      assert.equal((await hitAcq.fetch({ sourceSessionMode: 'isolated-headed' })).goodsID, '123456');
-      assert.equal(browser.launches.length, 5);
-
-      const noBrowserFetcher = createSourceProductFetcher({
-        sourceCache: makeMemoryCache(),
-        scrapeCooldown: cooldownClean,
-        log: makeFakeLogger(),
-      });
-      await assert.rejects(
-        (await noBrowserFetcher.prepare('123456')).fetch({ sourceSessionMode: 'isolated-headed' }),
-        (err) => err.code === 'E_BROWSER_RUNTIME' && err.detail?.reason === 'browser_profile_missing',
-      );
-      await assert.rejects(
-        (await abortFetcher.prepare('123456')).fetch({ sourceSessionMode: 'bad-mode' }),
-        { code: 'E_CONFIG_INVALID' },
-      );
-      assert.throws(
-        () => createSourceProductFetcher({ scrapeCooldown: cooldownClean, sourceBrowserMode: 'bad-mode' }),
-        { code: 'E_CONFIG_INVALID' },
-      );
-      assert.equal(browser.launches.length, 5);
-
-      const merchantStillUsable = await browser.deriveConsumerContext(merchantSession);
-      await merchantStillUsable.close();
-      assert.equal(browser.launches[0].closed, false);
-    } finally {
-      await merchantSession.close();
-    }
-  });
-
   it('tracks acquisition.cached accurately across cache hit, live cache write success, and cache write failure', async () => {
     seedConsumerAccount();
     const browser = createInMemoryBrowserRuntime();
+    const session = await browser.openSession({ headed: false, ownerTag: 'merchant-cmd' });
     const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
 
-    const hitFetcher = createSourceProductFetcher({
-      sourceCache: makeMemoryCache({ 123456: makeCachedSource() }),
-      scrapeCooldown: cooldown,
-      browserPort: browser,
-      log: makeFakeLogger(),
-    });
-    const hitAcq = await hitFetcher.prepare('123456');
-    assert.equal(hitAcq.cacheHit, true);
-    assert.equal(hitAcq.cached, true);
-    await hitAcq.fetch({ sourceSessionMode: 'isolated-headless' });
-    assert.equal(hitAcq.cached, true);
+    try {
+      const hitFetcher = createSourceProductFetcher({
+        sourceCache: makeMemoryCache({ 123456: makeCachedSource() }),
+        scrapeCooldown: cooldown,
+        browserPort: browser,
+        browserSession: session,
+        log: makeFakeLogger(),
+      });
+      const hitAcq = await hitFetcher.prepare('123456');
+      assert.equal(hitAcq.cacheHit, true);
+      assert.equal(hitAcq.cached, true);
+      await hitAcq.fetch();
+      assert.equal(hitAcq.cached, true);
 
-    const okCache = makeMemoryCache();
-    const okFetcher = createSourceProductFetcher({
-      sourceCache: okCache,
-      scrapeCooldown: cooldown,
-      browserPort: browser,
-      observePage: async (page) => ({ earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() }),
-      log: makeFakeLogger(),
-    });
-    const okAcq = await okFetcher.prepare('123456');
-    assert.equal(okAcq.cacheHit, false);
-    assert.equal(okAcq.cached, false);
-    await okAcq.fetch({ sourceSessionMode: 'isolated-headless' });
-    assert.equal(okAcq.cached, true);
+      const okCache = makeMemoryCache();
+      const okFetcher = createSourceProductFetcher({
+        sourceCache: okCache,
+        scrapeCooldown: cooldown,
+        browserPort: browser,
+        browserSession: session,
+        observePage: async (page) => ({ earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() }),
+        log: makeFakeLogger(),
+      });
+      const okAcq = await okFetcher.prepare('123456');
+      assert.equal(okAcq.cacheHit, false);
+      assert.equal(okAcq.cached, false);
+      await okAcq.fetch();
+      assert.equal(okAcq.cached, true);
 
-    const failingCache = makeMemoryCache();
-    failingCache.faults.write = new Error('ENOSPC');
-    const failWriteFetcher = createSourceProductFetcher({
-      sourceCache: failingCache,
-      scrapeCooldown: cooldown,
-      browserPort: browser,
-      observePage: async (page) => ({ earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() }),
-      log: makeFakeLogger(),
-    });
-    const failAcq = await failWriteFetcher.prepare('123456');
-    assert.equal(failAcq.cacheHit, false);
-    assert.equal(failAcq.cached, false);
-    const fetched = await failAcq.fetch({ sourceSessionMode: 'isolated-headless' });
-    assert.equal(fetched.goodsID, '123456');
-    assert.equal(failAcq.cached, false);
+      const failingCache = makeMemoryCache();
+      failingCache.faults.write = new Error('ENOSPC');
+      const failWriteFetcher = createSourceProductFetcher({
+        sourceCache: failingCache,
+        scrapeCooldown: cooldown,
+        browserPort: browser,
+        browserSession: session,
+        observePage: async (page) => ({ earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() }),
+        log: makeFakeLogger(),
+      });
+      const failAcq = await failWriteFetcher.prepare('123456');
+      assert.equal(failAcq.cacheHit, false);
+      assert.equal(failAcq.cached, false);
+      const fetched = await failAcq.fetch();
+      assert.equal(fetched.goodsID, '123456');
+      assert.equal(failAcq.cached, false);
+    } finally {
+      await session.close();
+    }
   });
 });
 
@@ -1004,24 +739,11 @@ describe('SourceProductFetcher.prepareFromFile', () => {
     };
   }
 
-  it('loads BOM-prefixed direct source objects and v4 envelopes relative to cwd, returning a frozen SourceAcquisition clone with abort and no-op clearCache', async () => {
+  it('loads BOM-prefixed direct source objects relative to cwd, returning a frozen SourceAcquisition clone with abort and no-op clearCache', async () => {
     const dir = makeTempDir();
     const directFile = join(dir, 'direct-source.json');
     const directText = `\uFEFF${JSON.stringify({ ...makeRawDirectSource(), _fiberFound: true, cookies: [{ name: 'c', value: 'v' }] })}`;
     writeFileSync(directFile, directText, 'utf8');
-
-    const envelopeFile = join(dir, 'v4-envelope.json');
-    const envelopeText = serializeSourceCachePayload('123456', makeRawDirectSource(), {
-      cachedAt: '2026-12-07T00:00:00.000Z',
-    });
-    writeFileSync(envelopeFile, envelopeText, 'utf8');
-
-    const minimalEnvelopeFile = join(dir, 'v4-envelope-minimal.json');
-    writeFileSync(
-      minimalEnvelopeFile,
-      JSON.stringify({ version: 4, goods_id: '123456', source: makeRawDirectSource() }),
-      'utf8',
-    );
 
     const fetcher = createSourceProductFetcher({ log: makeFakeLogger() });
 
@@ -1048,15 +770,6 @@ describe('SourceProductFetcher.prepareFromFile', () => {
 
     await directAcq.clearCache();
     assert.equal(readFileSync(directFile, 'utf8'), directText);
-
-    const envAcq = await fetcher.prepareFromFile('v4-envelope.json', { cwd: dir });
-    assert.equal(envAcq.goodsId, '123456');
-    assert.equal(envAcq.cacheHit, false);
-    const envSource = await envAcq.fetch();
-    assert.equal(envSource.goodsID, '123456');
-
-    const minAcq = await fetcher.prepareFromFile('v4-envelope-minimal.json', { cwd: dir });
-    assert.equal((await minAcq.fetch()).goodsID, '123456');
 
     const exactLimitDir = makeTempDir();
     const baseBytes = Buffer.byteLength(JSON.stringify(makeRawDirectSource()), 'utf8');
@@ -1112,7 +825,7 @@ describe('SourceProductFetcher.prepareFromFile', () => {
     }
   });
 
-  it('rejects non-v4 envelopes, mismatched IDs, and incomplete v4 source fields with E_SOURCE_FILE_INVALID and zero image URL leaks', async () => {
+  it('rejects wrapped envelopes, missing/bad IDs, and incomplete source fields with E_SOURCE_FILE_INVALID and zero image URL leaks', async () => {
     const dir = makeTempDir();
     const fetcher = createSourceProductFetcher({ log: makeFakeLogger() });
     const secretCarousel = 'https://img.pddpic.com/secret-carousel-do-not-leak.jpg';
@@ -1136,13 +849,7 @@ describe('SourceProductFetcher.prepareFromFile', () => {
     });
 
     const invalidCases = [
-      ['v3-envelope.json', { version: 3, goods_id: '123456', source: makeSecretSource() }],
-      ['v5-envelope.json', { version: 5, goods_id: '123456', source: makeSecretSource() }],
-      ['string-v4.json', { version: '4', goods_id: '123456', source: makeSecretSource() }],
-      ['null-version.json', { version: null, ...makeSecretSource() }],
-      ['bad-envelope-id.json', { version: 4, goods_id: 'abc', source: makeSecretSource() }],
-      ['missing-envelope-source.json', { version: 4, goods_id: '123456', source: 'invalid' }],
-      ['id-mismatch-envelope.json', { version: 4, goods_id: '123456', source: makeSecretSource({ goodsID: '999999' }) }],
+      ['v4-envelope.json', { version: 4, goods_id: '123456', source: makeSecretSource() }],
       ['missing-direct-id.json', makeSecretSource({ goodsID: undefined })],
       ['bad-direct-id.json', makeSecretSource({ goodsID: 'not-digits' })],
       ['missing-dimensions.json', makeSecretSource({ skuDimensions: [] })],
@@ -1238,53 +945,61 @@ describe('SourceProductFetcher.prepareFromFile', () => {
     const sourceCache = createSourceGoodsCache({ ttlMs: 60_000, now: () => nowMs });
     const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null, now: () => nowMs });
     const browser = createInMemoryBrowserRuntime();
+    const session = await browser.openSession({ headed: false, ownerTag: 'merchant-cmd' });
     let scrapeCount = 0;
 
-    const fetcher = createSourceProductFetcher({
-      sourceCache,
-      scrapeCooldown: cooldown,
-      browserPort: browser,
-      now: () => nowMs,
-      observePage: async (page) => {
-        scrapeCount += 1;
-        return {
-          earlyObservation: null,
-          observation: makeValidObservation({ goodsName: `Scraped Tee v${scrapeCount}` }),
-          pageUrl: page.url(),
-        };
-      },
-      log: makeFakeLogger(),
-    });
+    try {
+      const fetcher = createSourceProductFetcher({
+        sourceCache,
+        scrapeCooldown: cooldown,
+        browserPort: browser,
+        browserSession: session,
+        now: () => nowMs,
+        observePage: async (page) => {
+          scrapeCount += 1;
+          return {
+            earlyObservation: null,
+            observation: makeValidObservation({ goodsName: `Scraped Tee v${scrapeCount}` }),
+            pageUrl: page.url(),
+          };
+        },
+        log: makeFakeLogger(),
+      });
 
-    const acq1 = await fetcher.prepare('123456');
-    assert.equal(acq1.cacheHit, false);
-    const src1 = await acq1.fetch({ sourceSessionMode: 'isolated-headless' });
-    assert.equal(src1.goodsName, 'Scraped Tee v1');
-    assert.equal(acq1.cached, true);
-    assert.equal(scrapeCount, 1);
-    assert.equal(
-      get('SELECT expires_at FROM goods_publish_source_cache WHERE goods_id = ?', '123456')?.expires_at,
-      new Date(nowMs + 60_000).toISOString(),
-    );
+      const acq1 = await fetcher.prepare('123456');
+      assert.equal(acq1.cacheHit, false);
+      const src1 = await acq1.fetch();
+      assert.equal(src1.goodsName, 'Scraped Tee v1');
+      assert.equal(acq1.cached, true);
+      assert.equal(scrapeCount, 1);
+      const row1 = get('SELECT version, payload_json, expires_at FROM goods_publish_source_cache WHERE goods_id = ?', '123456');
+      assert.equal(row1?.version, 4);
+      assert.equal(row1?.expires_at, new Date(nowMs + 60_000).toISOString());
+      const stored1 = JSON.parse(row1.payload_json);
+      assert.equal(Object.hasOwn(stored1, 'version'), false);
+      assert.equal(stored1.goodsID, '123456');
 
-    nowMs += 59_999;
-    const acq2 = await fetcher.prepare('123456');
-    assert.equal(acq2.cacheHit, true);
-    const src2 = await acq2.fetch({ sourceSessionMode: 'isolated-headless' });
-    assert.equal(src2.goodsName, 'Scraped Tee v1');
-    assert.equal(scrapeCount, 1);
-    assert.equal(browser.launches.length, 1);
+      nowMs += 59_999;
+      const acq2 = await fetcher.prepare('123456');
+      assert.equal(acq2.cacheHit, true);
+      const src2 = await acq2.fetch();
+      assert.equal(src2.goodsName, 'Scraped Tee v1');
+      assert.equal(scrapeCount, 1);
+      assert.equal(browser.derivedContexts.length, 1);
 
-    nowMs += 1;
-    const acq3 = await fetcher.prepare('123456');
-    assert.equal(acq3.cacheHit, false);
-    const src3 = await acq3.fetch({ sourceSessionMode: 'isolated-headless' });
-    assert.equal(src3.goodsName, 'Scraped Tee v2');
-    assert.equal(scrapeCount, 2);
-    assert.equal(browser.launches.length, 2);
-    assert.equal(
-      get('SELECT expires_at FROM goods_publish_source_cache WHERE goods_id = ?', '123456')?.expires_at,
-      new Date(nowMs + 60_000).toISOString(),
-    );
+      nowMs += 1;
+      const acq3 = await fetcher.prepare('123456');
+      assert.equal(acq3.cacheHit, false);
+      const src3 = await acq3.fetch();
+      assert.equal(src3.goodsName, 'Scraped Tee v2');
+      assert.equal(scrapeCount, 2);
+      assert.equal(browser.derivedContexts.length, 2);
+      assert.equal(
+        get('SELECT expires_at FROM goods_publish_source_cache WHERE goods_id = ?', '123456')?.expires_at,
+        new Date(nowMs + 60_000).toISOString(),
+      );
+    } finally {
+      await session.close();
+    }
   });
 });

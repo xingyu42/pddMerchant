@@ -554,19 +554,10 @@ export function normalizeSourceForCache(goodsId, source) {
   return projected;
 }
 
-export function serializeSourceCachePayload(goodsId, source, {
-  cachedAt = new Date().toISOString(),
-  pretty = true,
-} = {}) {
+export function serializeSourceCachePayload(goodsId, source, { pretty = false } = {}) {
   const normalizedId = normalizeCacheGoodsId(goodsId);
   const projected = normalizeSourceForCache(normalizedId, source);
-  const payload = {
-    version: SOURCE_CACHE_VERSION,
-    goods_id: normalizedId,
-    cached_at: cachedAt,
-    source: projected,
-  };
-  return pretty ? `${JSON.stringify(payload, null, 2)}\n` : JSON.stringify(payload);
+  return pretty ? `${JSON.stringify(projected, null, 2)}\n` : JSON.stringify(projected);
 }
 
 export function parseSourceCachePayload(goodsId, raw) {
@@ -577,8 +568,5 @@ export function parseSourceCachePayload(goodsId, raw) {
   } catch {
     throw cacheError('E_SOURCE_CACHE_INVALID', 'file is not valid JSON');
   }
-  if (payload?.version !== SOURCE_CACHE_VERSION || String(payload?.goods_id ?? '') !== normalizedId) {
-    throw cacheError('E_SOURCE_CACHE_INVALID', 'version or goods_id mismatch');
-  }
-  return normalizeSourceForCache(normalizedId, payload.source);
+  return normalizeSourceForCache(normalizedId, payload);
 }
