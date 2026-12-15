@@ -98,6 +98,35 @@ function expectedSkuColor(expectedSku, colorDimensionName) {
   return normalizeSkuSpecValue(expectedSku?.specValues?.[colorDimensionName]);
 }
 
+function readOutboundSpecKey(spec) {
+  if (!Array.isArray(spec)) return '';
+  return spec
+    .map((entry) => {
+      const parentId = entry?.parent_id ?? null;
+      const specId = entry?.spec_id ?? null;
+      if (parentId != null || specId != null) {
+        return `${parentId ?? ''}:${specId ?? ''}`;
+      }
+      return normalizeSkuSpecValue(entry?.spec_value ?? entry?.spec_name ?? entry);
+    })
+    .filter(Boolean)
+    .sort()
+    .join('|');
+}
+
+function validateSkuCombinationUniqueness(skus, issues) {
+  const seen = new Set();
+  for (const sku of skus) {
+    const key = readOutboundSpecKey(sku?.spec);
+    if (!key) continue;
+    if (seen.has(key)) {
+      issues.add('sku_combination_duplicate');
+      return;
+    }
+    seen.add(key);
+  }
+}
+
 function validateHeaderAndPricingFields(payload, skus, options, issues) {
   const gallery = Array.isArray(payload?.gallery) ? payload.gallery : [];
   if (!String(payload?.goods_name ?? '').trim()) issues.add('title_empty');
@@ -117,6 +146,7 @@ function validateHeaderAndPricingFields(payload, skus, options, issues) {
   }
 
   if (skus.length === 0) issues.add('no_skus');
+  validateSkuCombinationUniqueness(skus, issues);
   for (const sku of skus) {
     if (!(Number(sku?.multi_price) > 0)) issues.add('sku_group_price_invalid');
     if (!(Number(sku?.price) > 0)) issues.add('sku_single_price_invalid');

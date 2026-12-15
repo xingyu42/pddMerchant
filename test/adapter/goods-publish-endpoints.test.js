@@ -372,6 +372,37 @@ describe('goods-publish page-api endpoints & template specModule/readback', () =
       GOODS_PUBLISH_CREATE_DRAFT.buildPayload({ cat_id: 15068, cat_ids: [14966, 14994, 15068, 0], cats: ['A', 'B', 'C', null] }),
       { cat_id: 15068, cat_ids: [14966, 14994, 15068, 0], cats: ['A', 'B', 'C', null] },
     );
+    for (const result of [
+      { goods_commit_id: '', goods_id: null },
+      { goods_commit_id: ' undefined ', goods_id: 1042 },
+      { goods_commit_id: 2087, goods_id: 'undefined' },
+      { goods_commit_id: 'null', goods_id: 1042 },
+      { goods_commit_id: 2087, goods_id: ' ' },
+    ]) {
+      assert.throws(
+        () => interpretResponse(GOODS_PUBLISH_CREATE_DRAFT, {
+          status: 200,
+          raw: { success: true, errorCode: 0, result },
+        }),
+        (err) => err instanceof PddCliError
+          && err.code === 'E_NETWORK'
+          && err.detail?.endpoint === 'goods.publish.create_draft',
+      );
+    }
+    const trimmed = GOODS_PUBLISH_CREATE_DRAFT.normalize({ goods_commit_id: ' 2087 ', goods_id: ' 1042 ' });
+    assert.equal(trimmed.goods_commit_id, '2087');
+    assert.equal(trimmed.goods_id, '1042');
+    assert.deepEqual(
+      interpretResponse(GOODS_PUBLISH_CREATE_DRAFT, {
+        status: 200,
+        raw: { success: true, errorCode: 0, result: { goods_commit_id: 2087, goods_id: 1042 } },
+      }),
+      {
+        goods_commit_id: '2087',
+        goods_id: 1042,
+        raw: { success: true, errorCode: 0, result: { goods_commit_id: 2087, goods_id: 1042 } },
+      },
+    );
     assert.deepEqual(GOODS_PUBLISH_EDIT_DRAFT.buildPayload({ payload: { goods_name: 'T' } }), { goods_name: 'T' });
     assert.deepEqual(
       GOODS_PUBLISH_COMMIT_DETAIL.buildPayload({ goods_commit_id: '2087', goods_id: '1042' }),

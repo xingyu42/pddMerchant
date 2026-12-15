@@ -12,6 +12,7 @@ import {
   uploadSkuPreviewsViaApi,
 } from '../../src/adapter/goods-publish/api-media-uploader.js';
 import { GOODS_PUBLISH_UPLOAD_SIGNATURE } from '../../src/adapter/endpoints/goods-publish.js';
+import { downloadImagesToTemp } from '../../src/adapter/goods-publish/image-handler.js';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 
 const TINY_PNG = await sharp({
@@ -252,6 +253,63 @@ describe('api-media-uploader', () => {
     assert.equal(res.uploaded.length, 19);
     assert.deepEqual(res.warnings, ['detail_image_download_partial']);
     assert.equal(fake.cleanup.mock.calls.length, 1);
+  });
+
+  it('propagates abort signal into downloads and preserves E_TIMEOUT when cancelled mid-download', async () => {
+    const controller = new AbortController();
+    const downloadImagesImpl = vi.fn(async (_urls, opts) => {
+      assert.equal(opts.signal, controller.signal);
+      controller.abort();
+      throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    });
+    await assert.rejects(
+      uploadImageBatch({
+        urls: ['https://img.pddpic.com/a.jpg', 'https://img.pddpic.com/b.jpg'],
+        signal: controller.signal,
+        downloadImagesImpl,
+      }),
+      (err) => err instanceof PddCliError && err.code === 'E_TIMEOUT' && err.exitCode === ExitCodes.NETWORK,
+    );
+    assert.equal(downloadImagesImpl.mock.calls.length, 1);
+  });
+
+  it('image-handler stops downloading subsequent images when aborted and cleans temp files', async () => {
+    const controller = new AbortController();
+    const fetchCalls = [];
+    const originalFetch = globalThis.fetch;
+    const beforeDirs = new Set(
+      (await import('node:fs')).readdirSync(tmpdir()).filter((name) => name.startsWith('pdd-img-')),
+    );
+    globalThis.fetch = vi.fn(async (url) => {
+      fetchCalls.push(url);
+      if (fetchCalls.length === 1) {
+        controller.abort();
+        return {
+          ok: true,
+          body: new ReadableStream({
+            start(streamController) {
+              streamController.error(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            },
+          }),
+        };
+      }
+      return new Response('ok', { status: 200 });
+    });
+    try {
+      await assert.rejects(
+        downloadImagesToTemp(
+          ['https://img.pddpic.com/a.jpg', 'https://img.pddpic.com/b.jpg'],
+          { signal: controller.signal },
+        ),
+        (err) => err instanceof PddCliError && err.code === 'E_TIMEOUT',
+      );
+      assert.equal(fetchCalls.length, 1);
+      const afterDirs = (await import('node:fs')).readdirSync(tmpdir())
+        .filter((name) => name.startsWith('pdd-img-') && !beforeDirs.has(name));
+      assert.deepEqual(afterDirs, []);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it('uploadSkuPreviewsViaApi enforces strict all-or-nothing upload and redacts URLs/signatures on error', async () => {

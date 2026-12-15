@@ -224,7 +224,7 @@ export const ORDER_LIST = {
 1. 解析商品链接并通过 `SourceProductFetcher.prepare` 读取源商品缓存；检查运费模板；缓存未命中时用消费者登录态抓取并写入缓存。
 2. 校验源数据、SKU 颜色预览图与定价计划（建草稿前纯规划 `planPreDraftPublish`）。
 3. 经 `CategoryResolverPort.resolve` 解析类目搜索文本，经 `MerchantDraftEditorPort.openDraft` 通过页内 `page-api` 校验类目资质与开放状态、调用 `edit/commit/create_new` 建草稿并拉取绑定草稿 ID 的初始属性模板（`template/mall`）。
-4. 构建初始属性计划（`buildInitialPropertyPlan`），由 `MerchantDraftEditorPort.populateAndSaveDraft` 通过单条 API-first 流水线完成最多 5 轮动态属性收敛（`template/with/property`）、规格 ID 解析（`spec_module` / `query/spec/*`）、纯 JS 图片直传（`api-media-uploader.js`）、组装含满件折扣（`fullCountDiscountRate`，默认 0.95）与 `size_spec_id: null` 的编辑 payload、执行写前严格守卫校验（`draft-guard.js`）、提交 `action/edit` 与 `decoration/commit/save` 并通过 `decoration/commit/query/V2` 和 `query/commit/detail` 完成独立读回校验。
+4. 构建初始属性计划（`buildInitialPropertyPlan`），由 `MerchantDraftEditorPort.populateAndSaveDraft` 通过单条 API-first 流水线完成最多 5 轮动态属性收敛（`template/with/property`）、规格 ID 解析（`spec_module` / `query/spec/*`）、纯 JS 图片直传（`api-media-uploader.js`）、通过 `sizespec/*` 创建停用尺码表记录（无尺码维度、类目不支持、缺少有效分组或成功响应缺少记录 ID 时使用 `size_spec_id: null`）、组装含满件折扣（`fullCountDiscountRate`，默认 0.95）的编辑 payload、执行写前严格守卫校验（`draft-guard.js`）、提交 `action/edit` 与 `decoration/commit/save` 并通过 `decoration/commit/query/V2` 和 `query/commit/detail` 完成独立读回校验。
 5. 仅在 `--confirm` 时委托 `MerchantDraftEditorPort.submitDraft` 提交发布；源商品缓存默认保留至 3 天 TTL 过期失效（见 `.trellis/spec/infra/env-paths.md`）。
 
 fixture 模式下通过无磁盘空源缓存、内存冷却、合成源/类目/模板数据与内存 `MerchantDraftEditorPort` 完整穿过上述规划与写安全校验。

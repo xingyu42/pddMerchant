@@ -47,11 +47,15 @@
   - `goods list --low-stock` 模式的 `skus[]` 同步透出 `out_sku_sn`。
 
 - **源商品本地缓存迁入 SQLite 并增加 TTL 过期**：源商品临时缓存从独立目录文件迁入 `data/pdd.db` 的 `goods_publish_source_cache` 表，默认缓存有效期 3 天（可通过 `sourceCacheTtlMs` / `PDD_SOURCE_CACHE_TTL_MS` 配置正整数毫秒，默认 `259200000`）；SQLite `version` 列保留作内部缓存失效版本，`payload_json` 直接存归一化后的纯结构化货源对象；读取时自动删除已过期记录并触发重新抓取，写入新记录时同步清理全表过期条目，上货草稿保存或 `--confirm` 提交成功后保留缓存直至过期。
+- **`goods publish` 纯 API-first 上货链路**：草稿创建、动态属性收敛、SKU 规格 ID 解析、图片直传、详情装修、停用尺码表记录与草稿读回全部改为页内签名 `page-api` 直调，移除旧商品编辑页 DOM 填表与截图式上传路径。
+- **`goods publish --source-file -` 支持从 stdin 管道读取**：`--source-file` 除本地 `.json` 外可用 `-` 从 stdin 读取不超过 1 MiB 的 UTF-8 结构化货源 JSON（容忍 BOM、支持取消/超时），仍跳过消费者抓取、缓存与浏览器副作用。
+- **商品属性 `control_type=18`（材质成分）统一编解码**：支持显式百分比（十分位整数合计 `1000`）或全部省略，写前校验与保存后回查使用同一处理器。
 - **`goods publish` 结构化货源导入**：`goods publish` 新增 `--source-file <file.json>` 与 `--url <url>` 互斥且二选一必填（冲突或同缺在解析阶段以 `E_USAGE` 退出码 2 失败）。`--source-file` 按当前工作目录读取 UTF-8 `.json`（不超过 `1 MiB`，顶层为纯结构化货源对象），在 `prepare_source` 阶段早于运费模板查询与草稿创建完成写安全校验（读写失败返回 `E_SOURCE_FILE_IO`，格式或字段缺失返回 `E_SOURCE_FILE_INVALID`，退出码均为 2），全程跳过消费者账号解析、软封冷却、代理配置与租约、消费端浏览器与临时源缓存读写删。
 - **`pdd run` 单进程多查询执行计划**：新增 `pdd run <command...> [--concurrency <1..4>]` 与 `pdd run --plan <file|-> [--concurrency <1..4>]`（支持 1–50 条查询、UTF-8 JSON 数组或 `{ concurrency?, queries }`、子查询级 `--mall <id>` 与自定义 `id`）。在单个 `MerchantSession` 内共享 1 次浏览器冷启、1 次前置认证预检与 1 个 `EndpointClient` 限流器，普通只读查询按默认 3 路（上限 4 路）有界并发（纯 `mms` `page-api` 读命令共享会话主标签页并发，跨源推广读命令 `promo.roi`、`goods.profit`、`goods.traffic` 使用独立标签页），复合多标签读（`diagnose.shop`、`goods.segment`）、`shops.list`、写命令（`goods.update.*`）及跨店 `--mall` 切换（含后续恢复默认店）经独占串行屏障隔离；支持 `--all-accounts` 与部分失败退出码 `7`（`E_PARTIAL`）保留成功子查询数据；非法计划、排除命令、`--headed` 与 `--all-accounts` 写计划均在鉴权前以 `E_USAGE`（退出码 2，`xhr_count: 0`）拦截，顶层 `--mall` 记 `unused_flag_mall` 告警。
 
 ### Changed
 
+- **商品上下架、推广分时报表与店铺上下文迁移至直接 API**：`goods update status` 改为页内签名 `page-api` 调用 `/vodka/v2/mms/pc/onSale` / `offSale`；推广分时报表 `promo.hourlyReport` 改走 `yingxiao-api` 直调 `/mms-gateway/poseidon/api/report/queryHourlyRangeReport`（复用同源会话的 `Anti-Content` 签名，无需额外页面抓包）；店铺上下文读取改用 `page-api` 直查 `userinfo` / `mallInfo`（主接口未返回有效店铺数据且页内客户端仍可用时，尝试备用接口），店铺切换在单店会话下直接以 `E_MALL_SWITCH_NO_UI` 拒绝并提示改用账号级切换。
 - **全链路性能优化（`page-api` 迁移、共享热页、服务并行化与 CLI 懒加载）**：
   - 将 5 个高频只读端点迁移至签名 `page-api`：`goods.list`、`goods.adStrategy`、`cs.monthTrend`、`cs.monthSalesTrend`、`goods.publish.cost_template_list`，免除重型 SPA 整页跳转与页签点击。
   - 加固传输层：`page-api-client` 在 `window` 上以非枚举 Symbol 缓存已发现的 MMS 请求客户端（传输错误时自动失效重探）并采用 `[25, 50, 100, 200] ms` 步进探测；`endpoint-attempt` 为 `skipIfSameOrigin` 增加同源导航单飞合并，并在无 `trigger` 的自动加载 XHR 端点上跳过阻塞式 `readyEl` 等待；`rate-limiter` 支持 `AbortSignal` 排队取消。

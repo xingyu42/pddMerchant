@@ -208,6 +208,23 @@ describe('api-payload-builder resolveApiSpecIds', () => {
     assert.equal(resolved.dimensions[1].valueMap.get('110').specId, 1445179317);
   });
 
+  it('rejects duplicate normalized spec values such as 110 and 110cm before building a payload', async () => {
+    await assert.rejects(
+      resolveApiSpecIds({
+        catId: 15068,
+        skuDimensions: [
+          { name: '颜色分类', values: [{ id: '1', text: '黑色' }] },
+          { name: '尺码', values: [{ id: '2', text: '110' }, { id: '3', text: '110cm' }] },
+        ],
+        specModule: makeCat15068SpecModule(),
+      }),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_BUSINESS'
+        && err.detail?.issue === 'sku_spec_value_unmapped'
+        && err.detail?.reason === 'duplicate_normalized_value',
+    );
+  });
+
   it('rejects distinct template IDs that match the same normalized size', async () => {
     await assert.rejects(
       resolveApiSpecIds({
@@ -625,6 +642,38 @@ describe('api-payload-builder buildApiEditPayload & validateDraftEditPayload rou
     assert.deepEqual(singlePayload.skus[0].spec, []);
   });
 
+  it('rejects duplicate outbound spec ID combinations before saving the draft', async () => {
+    const specModule = makeCat15068SpecModule();
+    const specResolution = await resolveApiSpecIds({
+      catId: 15068,
+      skuDimensions: [
+        { name: '颜色分类', values: [{ id: '49751', text: '黑色' }] },
+        { name: '参考分类', values: [{ id: '1445166768', text: '90' }] },
+      ],
+      specModule,
+    });
+    const skuPricing = [
+      { sourceSkuId: 's1', specValues: { 颜色分类: '黑色', 参考分类: '90' }, groupPrice: '17.90', singlePrice: '33.40', stock: 10 },
+      { sourceSkuId: 's2', specValues: { 颜色分类: '黑色', 参考分类: '90' }, groupPrice: '18.90', singlePrice: '34.40', stock: 0 },
+    ];
+    assert.throws(
+      () => buildApiEditPayload({
+        draft: { goodsId: '1', goodsCommitId: '2', catId: 15068 },
+        source: { goodsName: '重复规格测试', catID: 15068 },
+        pricingPlan: { marketPrice: '50.00', skuPricing },
+        costTemplateId: 3001,
+        propertyPlan: [],
+        template: { propertysTid: 63525, specModule },
+        specResolution,
+        uploadedCarousel: [{ url: 'https://img.pddpic.com/c1.jpg' }],
+        uploadedSkuPreviewPlan: [],
+      }),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_BUSINESS'
+        && err.detail?.issue === 'sku_combination_duplicate',
+    );
+  });
+
   it('fails closed without leaking image URLs when preview mapping is incomplete', async () => {
     const specResolution = await resolveApiSpecIds({
       catId: 15068,
@@ -842,6 +891,20 @@ describe('api-dynamic-properties readApiDynamicPropertyTemplate', () => {
     assert.equal(malformed.ok, false);
     assert.deepEqual(malformed.issues, ['dynamic_property_template_invalid']);
     assert.equal(malformed.diagnostics.reason, 'response_invalid');
+
+    const mismatchId = await readApiDynamicPropertyTemplate({
+      catId: 15068,
+      currentTemplate: baseTemplate,
+      currentPlan: { plan: [] },
+      fetchTemplateWithProperty: async () => ({
+        ok: true,
+        propertysTid: 99999,
+        properties: baseTemplate.properties,
+      }),
+    });
+    assert.equal(mismatchId.ok, false);
+    assert.deepEqual(mismatchId.issues, ['dynamic_property_template_invalid']);
+    assert.equal(mismatchId.diagnostics.reason, 'template_id_mismatch');
 
     for (const error of [
       new PddCliError({ code: 'E_RATE_LIMIT', exitCode: ExitCodes.RATE_LIMIT, message: 'rate limited' }),

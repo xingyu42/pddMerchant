@@ -1,4 +1,4 @@
-import { PddCliError, ExitCodes } from '../../infra/errors.js';
+import { PddCliError, ExitCodes, responseShapeError } from '../../infra/errors.js';
 import { PDD_HOME } from '../auth-state.js';
 import {
   extractSavedTemplateProperties,
@@ -139,11 +139,19 @@ export const GOODS_PUBLISH_CREATE_DRAFT = {
     cat_ids: params.cat_ids,
     cats: params.cats,
   }),
-  normalize: (raw) => ({
-    goods_commit_id: String(raw?.goods_commit_id ?? raw?.result?.goods_commit_id ?? ''),
-    goods_id: raw?.goods_id ?? raw?.result?.goods_id ?? null,
-    raw,
-  }),
+  normalize: (raw) => {
+    const goodsCommitId = String(raw?.goods_commit_id ?? raw?.result?.goods_commit_id ?? '').trim();
+    const rawGoodsId = raw?.goods_id ?? raw?.result?.goods_id;
+    const goodsId = String(rawGoodsId ?? '').trim();
+    if ([goodsCommitId, goodsId].some((id) => !id || id === 'null' || id === 'undefined')) {
+      throw responseShapeError('goods.publish.create_draft', 'result.goods_commit_id/goods_id');
+    }
+    return {
+      goods_commit_id: goodsCommitId,
+      goods_id: typeof rawGoodsId === 'number' ? rawGoodsId : goodsId,
+      raw,
+    };
+  },
   successRule: WRITE_SUCCESS_RULE,
   errorMapper: mapPublishBusinessError,
 };

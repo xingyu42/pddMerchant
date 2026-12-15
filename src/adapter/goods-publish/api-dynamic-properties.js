@@ -87,6 +87,11 @@ export async function readApiDynamicPropertyTemplate({
   if (!normalized?.ok || normalized.properties.length === 0) {
     return invalidApiDynamicTemplate(currentTemplate, 'response_invalid');
   }
+  if (currentTemplate?.propertysTid != null
+    && normalized.propertysTid != null
+    && String(normalized.propertysTid) !== String(currentTemplate.propertysTid)) {
+    return invalidApiDynamicTemplate(currentTemplate, 'template_id_mismatch');
+  }
 
   const merged = mergeTemplate(
     currentTemplate,

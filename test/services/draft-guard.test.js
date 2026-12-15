@@ -255,6 +255,22 @@ describe('draft-guard', () => {
       assert.ok(unexpectedPct.issues.includes('goods_property_mismatch'));
     });
 
+    it('rejects duplicate outbound parent_id/spec_id spec combinations', () => {
+      const duplicateSpec = [
+        { parent_id: 8640, parent_name: '颜色分类', spec_id: 49751, spec_name: '白色', spec_value: '白色', is_custom: 0 },
+        { parent_id: 1445193069, parent_name: '参考分类', spec_id: 1445179317, spec_name: '110', spec_value: '110', is_custom: 0 },
+      ];
+      const body = makeValidEditBody({
+        skus: [
+          { ...makeValidEditBody().skus[0], spec: duplicateSpec },
+          { ...makeValidEditBody().skus[1], spec: structuredClone(duplicateSpec) },
+        ],
+      });
+      const checked = validateDraftEditPayload(body, makeValidationOptions());
+      assert.equal(checked.ok, false);
+      assert.ok(checked.issues.includes('sku_combination_duplicate'));
+    });
+
     it('round-trips encodePropertyPlanOutbound across controlType 0, 1, and 18 and rejects unsupported controlType fail-closed', () => {
       const fullPlan = [
         ...makeValidPropertyPlan(),

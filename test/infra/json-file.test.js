@@ -140,6 +140,15 @@ describe('infra/json-file', () => {
     );
   });
 
+  it('accepts non-Buffer Uint8Array chunks in streams', async () => {
+    const encoder = new TextEncoder();
+    const parsed = await readBoundedJsonStream(Readable.from([
+      encoder.encode('{"ok":'),
+      encoder.encode('true}'),
+    ]));
+    assert.deepEqual(parsed, { ok: true });
+  });
+
   it('honors AbortSignal on stalled streams', async () => {
     let paused = false;
     let unrefed = false;

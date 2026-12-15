@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
+import { throwIfAborted } from '../../infra/abort.js';
 
 const ALLOWED_DOMAIN = 'pddpic.com';
 
@@ -16,30 +17,50 @@ function isAllowedUrl(urlStr) {
   }
 }
 
-export async function downloadImagesToTemp(urls) {
+function isAbortError(err, signal) {
+  return Boolean(signal?.aborted) || err?.name === 'AbortError' || err?.code === 'ABORT_ERR';
+}
+
+function cleanupDir(tmpDir) {
+  rmSync(tmpDir, { recursive: true, force: true });
+}
+
+export async function downloadImagesToTemp(urls, { signal } = {}) {
+  throwIfAborted(signal);
   const warnings = [];
   const tmpDir = join(tmpdir(), `pdd-img-${randomUUID().slice(0, 8)}`);
   mkdirSync(tmpDir, { recursive: true });
 
   const filePaths = [];
 
-  for (let i = 0; i < urls.length; i++) {
-    const url = urls[i];
+  try {
+    for (let i = 0; i < urls.length; i++) {
+      throwIfAborted(signal);
+      const url = urls[i];
 
-    if (!isAllowedUrl(url)) {
-      warnings.push(`image_url_not_allowed:${i}`);
-      continue;
-    }
+      if (!isAllowedUrl(url)) {
+        warnings.push(`image_url_not_allowed:${i}`);
+        continue;
+      }
 
-    const destPath = join(tmpDir, `${i}.jpg`);
-    try {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      await pipeline(Readable.fromWeb(response.body), createWriteStream(destPath));
-      filePaths.push(destPath);
-    } catch {
-      warnings.push(`image_download_failed:${i}`);
+      const destPath = join(tmpDir, `${i}.jpg`);
+      try {
+        const response = await fetch(url, { signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        await pipeline(Readable.fromWeb(response.body), createWriteStream(destPath), { signal });
+        throwIfAborted(signal);
+        filePaths.push(destPath);
+      } catch (err) {
+        if (isAbortError(err, signal)) {
+          throwIfAborted(signal);
+          throw err;
+        }
+        warnings.push(`image_download_failed:${i}`);
+      }
     }
+  } catch (err) {
+    cleanupDir(tmpDir);
+    throw err;
   }
 
   return {
@@ -47,7 +68,7 @@ export async function downloadImagesToTemp(urls) {
     tmpDir,
     warnings,
     cleanup() {
-      rmSync(tmpDir, { recursive: true, force: true });
+      cleanupDir(tmpDir);
     },
   };
 }

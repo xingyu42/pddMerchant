@@ -51,6 +51,24 @@ function parsePositiveCatId(catId) {
   });
 }
 
+function requireCategoryHierarchy(categoryDetail, catId) {
+  const { catIds = [], cats = [] } = categoryDetail ?? {};
+  const leafIndex = catIds.indexOf(catId);
+  const valid = leafIndex >= 0 && catIds.length === cats.length && catIds.every((id, index) => {
+    if (index > leafIndex) return id === 0 && cats[index] == null;
+    return Number.isSafeInteger(id) && id > 0 && Boolean(cats[index]?.trim());
+  });
+  if (!valid) {
+    throw new PddCliError({
+      code: 'E_BUSINESS',
+      message: '类目层级信息缺失或无效',
+      hint: '未能从商家后台获取有效类目路径，已在创建草稿前停止',
+      detail: { issue: 'category_hierarchy_missing', cat_id: catId },
+      exitCode: ExitCodes.BUSINESS,
+    });
+  }
+}
+
 function readDraftTemplate(page, draft, endpointCtx) {
   return runEndpoint(page, GOODS_PUBLISH_TEMPLATE, {
     cat_id: draft.catId,
@@ -89,6 +107,7 @@ async function openApiMerchantDraft({
       exitCode: ExitCodes.BUSINESS,
     });
   }
+  requireCategoryHierarchy(categoryDetail, numericCatId);
 
   const openCheck = await runEndpoint(
     page,
@@ -119,8 +138,8 @@ async function openApiMerchantDraft({
       endpointCtx,
     );
     return {
-      goodsCommitId: String(created.goods_commit_id).trim(),
-      goodsId: String(created.goods_id).trim(),
+      goodsCommitId: created.goods_commit_id,
+      goodsId: String(created.goods_id),
       catId: numericCatId,
       catIds: categoryDetail.catIds,
       cats: categoryDetail.cats,

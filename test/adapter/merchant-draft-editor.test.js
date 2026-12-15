@@ -148,7 +148,7 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     assert.equal(transport.calls.length, 0);
   });
 
-  it('API-first default executes openDraft, dynamic property convergence, spec resolution, media upload, validated edit, decoration save, and commit detail readback without DOM', async () => {
+  async function openDraftWithSizeChart() {
     const baseTemplateRaw = {
       success: true,
       errorCode: 0,
@@ -232,7 +232,6 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
       { vid: 12962, table_info_vo: { table_value_list: [{ value: '5', unit: '%' }] } },
     ];
     style.goods_properties = [{ vid: 9901 }];
-    let dynamicCalls = 0;
     const transport = createMemoryEndpointTransport({
       responses: {
         [GOODS_PUBLISH_CATEGORY_DETAIL.name]: {
@@ -259,10 +258,7 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
           result: { goods_commit_id: 208700604622, goods_id: 1042058493807 },
         },
         [GOODS_PUBLISH_TEMPLATE.name]: savedTemplate,
-        [GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY.name]: () => {
-          dynamicCalls += 1;
-          return expandedTemplateRaw;
-        },
+        [GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY.name]: expandedTemplateRaw,
         [GOODS_PUBLISH_QUERY_SPEC_BY_NAME.name]: { success: true, errorCode: 0, result: 31958274901 },
         [GOODS_PUBLISH_SIZE_SPEC_CLASS.name]: { success: true, errorCode: 0, result: { cat_id: 15021, leaf_class_id: 20, root_class_id: 19 } },
         [GOODS_PUBLISH_SIZE_SPEC_META.name]: { success: true, errorCode: 0, result: { groups: [{ id: 2, name: '中国码' }, { id: 9, name: '身高' }], elements: [] } },
@@ -385,8 +381,13 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
       warnings: [],
     });
 
+    return { transport, source, ingredients, save };
+  }
+
+  it('API-first default executes openDraft, dynamic property convergence, spec resolution, media upload, validated edit, decoration save, and commit detail readback without DOM', async () => {
+    const { transport, ingredients, save } = await openDraftWithSizeChart();
     const saved = await save();
-    assert.equal(dynamicCalls, 2);
+    assert.equal(transport.calls.filter((call) => call.spec === GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY).length, 2);
     const reads = transport.calls.filter((call) => call.spec === GOODS_PUBLISH_TEMPLATE);
     assert.equal(reads.length, 2);
     assert.deepEqual(reads[1].params, { cat_id: 15021, goods_commit_id: '208700604622', goods_id: '1042058493807' });
@@ -431,6 +432,35 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     ingredients.goods_properties[0].table_info_vo.table_value_list[0].value = '90';
     await assert.rejects(save(), (err) => err.detail?.issue === 'saved_goods_property_mismatch'
       && err.detail?.matchedCount === 3 && err.detail?.expectedCount === 4);
+  });
+
+  it('rejects normalized size collisions after creation and before media upload or edit', async () => {
+    const { transport, source, save } = await openDraftWithSizeChart();
+    source.skuDimensions[1].values.push({ id: '4', text: '110' });
+    source.skus[1].specValues.参考分类 = '110';
+    await assert.rejects(save(), (err) => err.code === 'E_BUSINESS'
+      && err.detail?.reason === 'duplicate_normalized_value');
+    const calls = transport.calls.map((call) => call.spec);
+    assert.equal(calls.filter((spec) => spec === GOODS_PUBLISH_CREATE_DRAFT).length, 1);
+    assert.equal(calls.includes(GOODS_PUBLISH_UPLOAD_SIGNATURE), false);
+    assert.equal(calls.includes(GOODS_PUBLISH_EDIT_DRAFT), false);
+  });
+
+  it.each([
+    ['missing group', GOODS_PUBLISH_SIZE_SPEC_META, { groups: [] }],
+    ['missing record ID', GOODS_PUBLISH_SIZE_SPEC_POST, null],
+  ])('keeps the size chart disabled on a successful response with %s', async (_label, endpoint, result) => {
+    const { transport, save } = await openDraftWithSizeChart();
+    transport.set(endpoint.name, { success: true, errorCode: 0, result });
+    await save();
+    const posted = transport.calls.some((call) => call.spec === GOODS_PUBLISH_SIZE_SPEC_POST);
+    assert.equal(posted, endpoint === GOODS_PUBLISH_SIZE_SPEC_POST);
+    const edit = transport.calls.find((call) => call.spec === GOODS_PUBLISH_EDIT_DRAFT);
+    const body = edit.params.payload;
+    assert.equal(body.size_spec_id, null);
+    assert.equal(body.is_size_spec_sync_detail, 0);
+    assert.equal(Object.hasOwn(body, 'size_parent_spec_id'), false);
+    assert.equal(Object.hasOwn(body, 'is_size_change_casually'), false);
   });
 
   it('API-first fails closed on silent detail decoration drop (floor_list empty/short) and degrades gracefully on query transport failure', async () => {
@@ -655,6 +685,68 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     );
     assert.equal(transport.calls.some((c) => c.spec === GOODS_PUBLISH_EDIT_DRAFT), false);
     assert.equal(transport.calls.some((c) => c.spec === GOODS_PUBLISH_SAVE_DECORATION), false);
+  });
+
+  const categoryPath = {
+    id: 15068,
+    cat_id_1: 14966,
+    cat_id_2: 14994,
+    cat_id_3: 15068,
+    cat_id_4: 0,
+    cat_id_1_name: '童装',
+    cat_id_2_name: '套装',
+    cat_id_3_name: '套装',
+  };
+
+  it.each([
+    ['empty hierarchy', {}],
+    ['missing leaf', { ...categoryPath, cat_id_3: 0, cat_id_3_name: null }],
+    ['wrong leaf', { ...categoryPath, cat_id_3: 15021 }],
+    ['missing middle level', { ...categoryPath, cat_id_2: 0, cat_id_2_name: null }],
+    ['missing level name', { ...categoryPath, cat_id_2_name: '  ' }],
+    ['name without ID', { ...categoryPath, cat_id_4_name: '多余层级' }],
+    ['requested category is a parent', { ...categoryPath, cat_id_4: 15069, cat_id_4_name: '下级' }],
+  ])('stops before create_new for an invalid category path: %s', async (_label, result) => {
+    const transport = createMemoryEndpointTransport({
+      responses: {
+        [GOODS_PUBLISH_CATEGORY_DETAIL.name]: { success: true, errorCode: 0, result },
+        [GOODS_PUBLISH_CATEGORY_IS_OPEN.name]: { success: true, errorCode: 0, result: { 15068: true } },
+      },
+    });
+    const { client } = createTestCtx({ transport });
+    const editor = createLiveMerchantDraftEditor({ endpoint: client, throttleEnabled: false });
+
+    await assert.rejects(
+      editor.openDraft({ catId: 15068, source: {}, page: {} }),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_BUSINESS'
+        && err.detail?.issue === 'category_hierarchy_missing',
+    );
+    assert.equal(transport.calls.some((call) => call.spec === GOODS_PUBLISH_CREATE_DRAFT), false);
+  });
+
+  it.each([
+    ['goods_commit_id', { goods_id: 1042 }],
+    ['goods_id', { goods_commit_id: 2087 }],
+    ['both identifiers', { goods_commit_id: '', goods_id: null }],
+  ])('stops before template loading when create_new lacks %s', async (_label, result) => {
+    const transport = createMemoryEndpointTransport({
+      responses: {
+        [GOODS_PUBLISH_CATEGORY_DETAIL.name]: { success: true, errorCode: 0, result: categoryPath },
+        [GOODS_PUBLISH_CATEGORY_IS_OPEN.name]: { success: true, errorCode: 0, result: { 15068: true } },
+        [GOODS_PUBLISH_CREATE_DRAFT.name]: { success: true, errorCode: 0, result },
+      },
+    });
+    const { client } = createTestCtx({ transport });
+    const editor = createLiveMerchantDraftEditor({ endpoint: client, throttleEnabled: false });
+
+    await assert.rejects(
+      editor.openDraft({ catId: 15068, source: {}, page: {} }),
+      (err) => err instanceof PddCliError && err.code === 'E_NETWORK'
+        && err.detail?.endpoint === GOODS_PUBLISH_CREATE_DRAFT.name,
+    );
+    assert.equal(transport.calls.filter((call) => call.spec === GOODS_PUBLISH_CREATE_DRAFT).length, 1);
+    assert.equal(transport.calls.some((call) => call.spec === GOODS_PUBLISH_TEMPLATE), false);
   });
 
   it('API-first single-SKU publish with empty skuPreviewPlan passes real prepareEditPayload without sku_thumb_url_missing', async () => {

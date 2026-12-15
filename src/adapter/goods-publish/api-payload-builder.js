@@ -196,11 +196,19 @@ export async function resolveApiSpecIds({
     const templateValues = Array.isArray(specModuleProperty?.values) ? specModuleProperty.values : [];
 
     const templateValuesByKey = Map.groupBy(templateValues, (item) => normalizeSkuSpecValue(item?.value));
+    const seenSpecIds = new Set();
     for (const rawValue of rawValues) {
       const rawText = extractDimensionValueText(rawValue);
       if (!rawText) continue;
       const lookupKey = normalizeSkuSpecValue(rawText);
-      if (!lookupKey || valueMap.has(lookupKey)) continue;
+      if (!lookupKey) continue;
+      if (valueMap.has(lookupKey)) {
+        throw specResolutionError(
+          'sku_spec_value_unmapped',
+          '源商品规格值归一化后重复',
+          { dimension_name: sourceName, value_text: rawText, reason: 'duplicate_normalized_value' },
+        );
+      }
 
       const templateMatches = templateValuesByKey.get(lookupKey) ?? [];
       if (templateMatches.length > 1) {
@@ -213,6 +221,14 @@ export async function resolveApiSpecIds({
       const templateHit = templateMatches[0];
       const templateSpecId = templateHit ? parsePositiveInt(templateHit.specId) : null;
       if (templateHit && templateSpecId != null) {
+        if (seenSpecIds.has(templateSpecId)) {
+          throw specResolutionError(
+            'sku_spec_value_unmapped',
+            '多个源商品规格值映射到同一个商家规格 ID',
+            { dimension_name: sourceName, value_text: rawText, reason: 'duplicate_spec_id' },
+          );
+        }
+        seenSpecIds.add(templateSpecId);
         valueMap.set(lookupKey, {
           specId: templateSpecId,
           vid: templateHit.vid ?? null,
@@ -245,6 +261,14 @@ export async function resolveApiSpecIds({
           { dimension_name: sourceName, value_text: queryName, reason: 'invalid_spec_id' },
         );
       }
+      if (seenSpecIds.has(resolvedSpecId)) {
+        throw specResolutionError(
+          'sku_spec_value_unmapped',
+          '多个源商品规格值映射到同一个商家规格 ID',
+          { dimension_name: sourceName, value_text: queryName, reason: 'duplicate_spec_id' },
+        );
+      }
+      seenSpecIds.add(resolvedSpecId);
       valueMap.set(lookupKey, {
         specId: resolvedSpecId,
         vid: null,
@@ -390,6 +414,7 @@ export function buildApiEditPayload({
   const resolvedDimensions = Array.isArray(specResolution?.dimensions) ? specResolution.dimensions : [];
   const previewUrlMap = buildPreviewUrlMap(uploadedSkuPreviewPlan);
   const colorDimensionName = resolvePayloadColorDimensionName(resolvedDimensions, source);
+  const seenSpecCombinations = new Set();
 
   const skus = (pricingPlan?.skuPricing ?? []).map((sku, index) => {
     const spec = resolvedDimensions.map((dim) => {
@@ -410,6 +435,18 @@ export function buildApiEditPayload({
         is_custom: resolved.isCustom,
       };
     });
+    const combinationKey = spec
+      .map((entry) => `${entry.parent_id}:${entry.spec_id}`)
+      .sort()
+      .join('|');
+    if (seenSpecCombinations.has(combinationKey)) {
+      throw payloadBuildError(
+        'sku_combination_duplicate',
+        '多个 SKU 映射到同一个商家规格组合',
+        { sku_index: index },
+      );
+    }
+    seenSpecCombinations.add(combinationKey);
 
     let thumbUrl = '';
     if (previewUrlMap.size > 0) {

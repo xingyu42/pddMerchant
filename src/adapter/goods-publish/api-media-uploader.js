@@ -194,9 +194,12 @@ export async function uploadImageBatch({
 
   let downloaded;
   try {
-    downloaded = await downloadImagesImpl(targetUrls);
+    downloaded = await downloadImagesImpl(targetUrls, { signal });
   } catch (err) {
-    if (shouldStopUpload(err, signal)) throw err;
+    if (shouldStopUpload(err, signal)) {
+      throwIfAborted(signal);
+      throw err;
+    }
     throw mediaUploadError(
       'image_download_failed',
       '源图片下载失败',
