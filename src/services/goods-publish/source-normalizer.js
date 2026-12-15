@@ -1,5 +1,6 @@
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
 import { parseYuanToFen } from '../../infra/units.js';
+import { resolvePreviewColorDimension } from '../../adapter/goods-publish/draft-contract.js';
 import { normalizeTemplateText } from '../../adapter/goods-publish/property-template.js';
 
 const MAX_SOURCE_PROPERTIES = 100;
@@ -101,6 +102,17 @@ export function parseGoodsUrl(url) {
   });
 }
 
+function normalizeSpecId(rawId) {
+  if (typeof rawId === 'number') {
+    return Number.isSafeInteger(rawId) && rawId >= 0 ? String(rawId) : null;
+  }
+  if (typeof rawId === 'string') {
+    const trimmed = rawId.trim();
+    return trimmed || null;
+  }
+  return null;
+}
+
 function normalizeDimensionValue(rawValue) {
   if (typeof rawValue === 'string' || typeof rawValue === 'number') {
     const text = String(rawValue).trim();
@@ -108,9 +120,13 @@ function normalizeDimensionValue(rawValue) {
   }
   const value = asObject(rawValue);
   if (!value) return null;
-  const text = String(value.text ?? value.name ?? value.value ?? value.label ?? '').trim();
+  const text = String(
+    value.text ?? value.name ?? value.value ?? value.label ?? value.spec_value ?? value.specValue ?? '',
+  ).trim();
   if (!text) return null;
-  const id = String(value.id ?? value.valueId ?? value.specValueId ?? text).trim();
+  const id = normalizeSpecId(
+    value.id ?? value.valueId ?? value.value_id ?? value.specValueId ?? value.spec_value_id ?? value.specValueID,
+  ) ?? text;
   return { id, text };
 }
 
@@ -121,35 +137,84 @@ function normalizeDimensions(source, issues) {
   return rawDimensions.slice(0, MAX_SKU_DIMENSIONS).map((rawDimension) => {
     const dimension = asObject(rawDimension);
     if (!dimension) return null;
-    const name = String(dimension.name ?? dimension.key ?? dimension.specName ?? '').trim();
-    const rawValues = dimension.values ?? dimension.options ?? dimension.children ?? dimension.valueList;
+    const name = String(
+      dimension.name ?? dimension.key ?? dimension.specName ?? dimension.spec_name
+      ?? dimension.specKey ?? dimension.spec_key ?? '',
+    ).trim();
+    const rawValues = dimension.values ?? dimension.options ?? dimension.children ?? dimension.valueList
+      ?? dimension.value_list ?? dimension.specValues ?? dimension.spec_values;
     if (!name || !Array.isArray(rawValues)) return null;
     if (rawValues.length > MAX_VALUES_PER_DIMENSION) issues.add('sku_dimension_value_limit_exceeded');
     const values = rawValues.slice(0, MAX_VALUES_PER_DIMENSION).map(normalizeDimensionValue).filter(Boolean);
-    return values.length > 0 ? { name, values } : null;
+    if (values.length === 0) return null;
+    const specKeyId = normalizeSpecId(
+      dimension.specKeyId ?? dimension.spec_key_id ?? dimension.specKeyID
+      ?? dimension.keyId ?? dimension.key_id ?? dimension.parentSpecId ?? dimension.parent_spec_id,
+    );
+    return specKeyId ? { name, specKeyId, values } : { name, values };
   }).filter(Boolean);
 }
 
-function normalizeSpecValues(rawSku) {
+function extractSkuSpecs(rawSku) {
+  const valueIdEntries = new Map();
+  const keyIdEntries = new Map();
+  const listEntries = [];
+
+  const list = rawSku?.specs ?? rawSku?.properties ?? rawSku?.specEntries;
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      const record = asObject(item);
+      if (!record) continue;
+      const name = String(record.name ?? record.key ?? record.specName ?? record.spec_name
+        ?? record.specKey ?? record.spec_key ?? '').trim();
+      const value = String(record.text ?? record.value ?? record.label ?? record.specValue
+        ?? record.spec_value ?? record.value_name ?? '').trim();
+      if (!name || !value) continue;
+      listEntries.push([name, value]);
+      const specKeyId = normalizeSpecId(
+        record.specKeyId ?? record.spec_key_id ?? record.specKeyID
+        ?? record.keyId ?? record.key_id ?? record.parentSpecId ?? record.parent_spec_id,
+      );
+      if (specKeyId) keyIdEntries.set(name, specKeyId);
+      const specValueId = normalizeSpecId(
+        record.specValueId ?? record.spec_value_id ?? record.specValueID
+        ?? record.valueId ?? record.value_id ?? record.id,
+      );
+      if (specValueId) valueIdEntries.set(name, specValueId);
+    }
+  }
+
+  let specValues = null;
   const direct = asObject(rawSku?.specValues) ?? asObject(rawSku?.spec_values);
   if (direct) {
-    return Object.fromEntries(Object.entries(direct).map(([name, value]) => [
-      String(name).trim(),
-      String(asObject(value)?.text ?? asObject(value)?.name ?? asObject(value)?.value ?? value).trim(),
-    ]));
+    specValues = Object.fromEntries(Object.entries(direct).map(([rawName, rawVal]) => {
+      const name = String(rawName).trim();
+      const valObj = asObject(rawVal);
+      const text = String(valObj?.text ?? valObj?.name ?? valObj?.value ?? rawVal).trim();
+      const valId = valObj
+        ? normalizeSpecId(valObj.specValueId ?? valObj.spec_value_id ?? valObj.valueId ?? valObj.value_id ?? valObj.id)
+        : null;
+      if (name && valId && !valueIdEntries.has(name)) valueIdEntries.set(name, valId);
+      return [name, text];
+    }));
+  } else if (listEntries.length > 0) {
+    specValues = Object.fromEntries(listEntries);
   }
-  const list = rawSku?.specs ?? rawSku?.properties;
-  if (!Array.isArray(list)) return null;
-  const entries = list.map((item) => {
-    const record = asObject(item);
-    if (!record) return null;
-    const name = String(record.name ?? record.key ?? record.specName ?? record.spec_name
-      ?? record.specKey ?? record.spec_key ?? '').trim();
-    const value = String(record.text ?? record.value ?? record.label ?? record.specValue
-      ?? record.spec_value ?? record.value_name ?? '').trim();
-    return name && value ? [name, value] : null;
-  }).filter(Boolean);
-  return entries.length > 0 ? Object.fromEntries(entries) : null;
+
+  const directIds = asObject(rawSku?.specValueIds) ?? asObject(rawSku?.spec_value_ids);
+  if (directIds) {
+    for (const [rawName, rawId] of Object.entries(directIds)) {
+      const name = String(rawName).trim();
+      const specValueId = normalizeSpecId(rawId);
+      if (name && specValueId) valueIdEntries.set(name, specValueId);
+    }
+  }
+
+  return {
+    specValues,
+    specValueIds: valueIdEntries.size > 0 ? Object.fromEntries(valueIdEntries) : null,
+    specKeyIds: keyIdEntries,
+  };
 }
 
 function normalizePriceCents(rawSku, centsKey, yuanKeys) {
@@ -182,14 +247,50 @@ function normalizeSku(rawSku, issues) {
   const sourcePriceCents = normalizePriceCents(rawSku, 'sourcePriceCents', ['groupPrice', 'group_price']);
   const sourceNormalPriceCents = normalizePriceCents(rawSku, 'sourceNormalPriceCents', ['normalPrice', 'normal_price']);
   const stock = parseInteger(rawSku?.stock ?? rawSku?.quantity ?? rawSku?.inventory);
-  return {
+  const { specValues, specValueIds, specKeyIds } = extractSkuSpecs(rawSku);
+  const sku = {
     sourceSkuId,
-    specValues: normalizeSpecValues(rawSku),
+    specValues,
     sourcePriceCents,
     sourceNormalPriceCents,
     stock,
     thumbUrl: normalizeThumbUrl(rawSku?.thumbUrl ?? rawSku?.thumb_url, issues),
   };
+  if (specValueIds) sku.specValueIds = specValueIds;
+  return { sku, specKeyIds };
+}
+
+function backfillDimensionSpecIds(skuDimensions, skuMetaList) {
+  if (skuDimensions.length === 0 || skuMetaList.length === 0) return skuDimensions;
+  const keyIdsByDim = new Map();
+  const valueIdsByDim = new Map();
+  for (const { sku, specKeyIds } of skuMetaList) {
+    for (const [name, keyId] of specKeyIds.entries()) {
+      if (!keyIdsByDim.has(name)) keyIdsByDim.set(name, new Set());
+      keyIdsByDim.get(name).add(keyId);
+    }
+    if (sku.specValueIds && sku.specValues) {
+      for (const [name, valueId] of Object.entries(sku.specValueIds)) {
+        const text = sku.specValues[name];
+        if (!text) continue;
+        if (!valueIdsByDim.has(name)) valueIdsByDim.set(name, new Map());
+        const byText = valueIdsByDim.get(name);
+        if (!byText.has(text)) byText.set(text, new Set());
+        byText.get(text).add(valueId);
+      }
+    }
+  }
+  return skuDimensions.map((dimension) => {
+    const keyIds = keyIdsByDim.get(dimension.name);
+    const specKeyId = dimension.specKeyId ?? (keyIds && keyIds.size === 1 ? [...keyIds][0] : undefined);
+    const byText = valueIdsByDim.get(dimension.name);
+    const values = dimension.values.map((value) => {
+      if (value.id !== value.text) return value;
+      const ids = byText?.get(value.text);
+      return ids && ids.size === 1 ? { id: [...ids][0], text: value.text } : value;
+    });
+    return specKeyId ? { name: dimension.name, specKeyId, values } : { name: dimension.name, values };
+  });
 }
 
 function validateCombinations(dimensions, skus, issues) {
@@ -218,11 +319,13 @@ function validateCombinations(dimensions, skus, issues) {
 
 export function normalizeSourceSkuSnapshot(source) {
   const issues = new Set();
-  const skuDimensions = normalizeDimensions(source, issues);
+  const rawDimensions = normalizeDimensions(source, issues);
   const rawSkus = Array.isArray(source?.skus) ? source.skus : [];
   const sourceReferencePriceCents = normalizeReferencePriceCents(source);
   if (rawSkus.length > MAX_SOURCE_SKUS) issues.add('source_sku_limit_exceeded');
-  const skus = rawSkus.slice(0, MAX_SOURCE_SKUS).map((sku) => normalizeSku(sku, issues));
+  const skuMetaList = rawSkus.slice(0, MAX_SOURCE_SKUS).map((sku) => normalizeSku(sku, issues));
+  const skus = skuMetaList.map((entry) => entry.sku);
+  const skuDimensions = backfillDimensionSpecIds(rawDimensions, skuMetaList);
   if (skuDimensions.length === 0 && skus.length === 1 && !skus[0].specValues) {
     skus[0].specValues = {};
   }
@@ -256,19 +359,20 @@ function dimensionValueText(value) {
 
 export function buildSkuPreviewPlan(snapshot) {
   const dimensions = Array.isArray(snapshot?.skuDimensions) ? snapshot.skuDimensions : [];
-  const colorDimensions = dimensions.filter((dimension) => /颜色|花色/.test(String(dimension?.name ?? '')));
-  if (colorDimensions.length === 0) return { ok: false, issues: ['sku_preview_color_dimension_missing'], plan: [] };
-  if (colorDimensions.length !== 1) return { ok: false, issues: ['sku_preview_color_dimension_ambiguous'], plan: [] };
+  const skus = Array.isArray(snapshot?.skus) ? snapshot.skus : [];
+  const resolved = resolvePreviewColorDimension({ skuDimensions: dimensions, skus });
+  if (!resolved.ok) return { ok: false, issues: [resolved.issue], plan: [] };
 
   const issues = new Set();
-  const colorDimension = colorDimensions[0];
-  const colorName = String(colorDimension.name).trim();
+  const colorDimension = resolved.dimension;
+  const colorName = resolved.name;
   const colors = (Array.isArray(colorDimension.values) ? colorDimension.values : [])
     .map(dimensionValueText)
     .filter(Boolean);
+  if (colors.length === 0) issues.add('sku_preview_mapping_missing');
   const groupedUrls = new Map(colors.map((color) => [color, new Set()]));
 
-  for (const sku of Array.isArray(snapshot?.skus) ? snapshot.skus : []) {
+  for (const sku of skus) {
     const color = String(sku?.specValues?.[colorName] ?? '').trim();
     if (!groupedUrls.has(color)) {
       issues.add('sku_preview_mapping_missing');

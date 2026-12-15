@@ -2,76 +2,64 @@ import { throwIfAborted } from '../../infra/abort.js';
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
 import { getLogger } from '../../infra/logger.js';
 import { appendUniqueWarnings } from '../../infra/output.js';
-import { GOODS_PUBLISH_SUBMIT, GOODS_PUBLISH_TEMPLATE } from '../endpoints/goods-publish.js';
+import {
+  GOODS_PUBLISH_CATEGORY_DETAIL,
+  GOODS_PUBLISH_CATEGORY_IS_OPEN,
+  GOODS_PUBLISH_COMMIT_DETAIL,
+  GOODS_PUBLISH_CREATE_DRAFT,
+  GOODS_PUBLISH_EDIT_DRAFT,
+  GOODS_PUBLISH_QUERY_DECORATION,
+  GOODS_PUBLISH_QUERY_SPEC_BY_NAME,
+  GOODS_PUBLISH_QUERY_SPEC_NAME_LIST,
+  GOODS_PUBLISH_SAVE_DECORATION,
+  GOODS_PUBLISH_SIZE_SPEC_CLASS,
+  GOODS_PUBLISH_SIZE_SPEC_META,
+  GOODS_PUBLISH_SIZE_SPEC_POST,
+  GOODS_PUBLISH_SUBMIT,
+  GOODS_PUBLISH_TEMPLATE,
+  GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY,
+  GOODS_PUBLISH_UPLOAD_SIGNATURE,
+} from '../endpoints/goods-publish.js';
 import { interpretResponse } from '../response-interpreter.js';
 import { runEndpoint } from '../run-endpoint.js';
-import { createWriteThrottle } from './draft-editor/write-throttle.js';
-import { selectCategory } from './draft-editor/category-draft.js';
-import { fillGoodsForm } from './draft-editor/sku-media-fill.js';
+import { readApiDynamicPropertyTemplate } from './api-dynamic-properties.js';
 import {
-  disableSizeChart,
-  fillFullCountDiscount,
-  fillGoodsProperties,
-} from './draft-editor/property-final-state.js';
-import { clickSaveDraft } from './draft-editor/save-route.js';
+  uploadCarouselViaApi,
+  uploadDetailViaApi,
+  uploadSkuPreviewsViaApi,
+} from './api-media-uploader.js';
+import {
+  buildApiEditPayload,
+  buildDecorationFloorList,
+  resolveApiSpecIds,
+} from './api-payload-builder.js';
+import { SPEC_DIMENSION_ROLES } from './draft-contract.js';
+import { createWriteThrottle } from './draft-editor/write-throttle.js';
+import { validateExpectedProperties } from './property-handlers.js';
 import { mergeDynamicPropertyTemplate } from './property-template.js';
-import { readDynamicPropertyTemplate as defaultReadDynamicTemplate } from './dynamic-property-template.js';
 import { assertNoRiskControl } from './risk-detector.js';
 
-export function createLiveDraftSession({
-  page,
-  draft,
-  log = getLogger(),
-  checkRisk = assertNoRiskControl,
-  fillForm = fillGoodsForm,
-  readDynamicTemplate = defaultReadDynamicTemplate,
-  fillProperties = fillGoodsProperties,
-  disableChart = disableSizeChart,
-  fillDiscount = fillFullCountDiscount,
-  saveDraftRequest = clickSaveDraft,
-  mergeTemplate = mergeDynamicPropertyTemplate,
-} = {}) {
-  return Object.freeze({
-    fillBaseAndMedia({ source, pricingPlan, pricingValidation, propertyPlan, skuPreviewPlan, warnings }) {
-      return fillForm(page, source, warnings, {
-        pricingPlan,
-        pricingValidation,
-        propertyPlan,
-        skuPreviewPlan,
-      });
-    },
-    readDynamicTemplate(currentTemplate) {
-      return readDynamicTemplate(page, currentTemplate, { mergeTemplate });
-    },
-    fillDependentProperties(dependentPropertyPlan) {
-      return fillProperties(page, dependentPropertyPlan);
-    },
-    disableSizeChart() {
-      return disableChart(page);
-    },
-    fillFullCountDiscount(rate) {
-      return fillDiscount(page, rate, log);
-    },
-    saveDraft(saveOptions) {
-      return saveDraftRequest(page, draft.goodsCommitId, saveOptions);
-    },
-    checkRiskControl(phase) {
-      return checkRisk(page, { phase });
-    },
-  });
-}
-
-function requireConvergeHelper(convergeDynamic) {
-  if (typeof convergeDynamic === 'function') return convergeDynamic;
+function parsePositiveCatId(catId) {
+  const numeric = Number(catId);
+  if (Number.isSafeInteger(numeric) && numeric > 0) return numeric;
   throw new PddCliError({
-    code: 'E_CONFIG_INVALID',
-    message: 'MerchantDraftEditorPort 需要注入 convergeDynamic 函数',
-    exitCode: ExitCodes.GENERAL,
+    code: 'E_BUSINESS',
+    message: '类目 ID 无效，无法创建商家草稿',
+    hint: '请检查源商品类目 ID 是否有效',
+    detail: { issue: 'cat_id_missing' },
+    exitCode: ExitCodes.BUSINESS,
   });
 }
 
-async function openMerchantDraft({
-  categorySearchText,
+function readDraftTemplate(page, draft, endpointCtx) {
+  return runEndpoint(page, GOODS_PUBLISH_TEMPLATE, {
+    cat_id: draft.catId,
+    goods_commit_id: draft.goodsCommitId,
+    goods_id: draft.goodsId,
+  }, endpointCtx);
+}
+
+async function openApiMerchantDraft({
   catId,
   page,
   client,
@@ -80,151 +68,392 @@ async function openMerchantDraft({
   clock,
   effectiveLog,
   throttle,
-  openCategoryDraft,
-  checkRisk,
 }) {
   throwIfAborted(signal);
+  const numericCatId = parsePositiveCatId(catId);
+  const endpointCtx = { client, signal, deadlineAt, clock, log: effectiveLog };
+
+  effectiveLog.info({ catId: numericCatId }, 'goods-publish: Phase C — API category detail + open check');
+  const categoryDetail = await runEndpoint(
+    page,
+    GOODS_PUBLISH_CATEGORY_DETAIL,
+    { cat_id: numericCatId },
+    endpointCtx,
+  );
+  if (categoryDetail?.invalidQualification === true) {
+    throw new PddCliError({
+      code: 'E_BUSINESS',
+      message: '当前店铺无该类目发布资质',
+      hint: '类目资质校验未通过，已在创建草稿前停止',
+      detail: { issue: 'category_qualification_invalid', cat_id: numericCatId },
+      exitCode: ExitCodes.BUSINESS,
+    });
+  }
+
+  const openCheck = await runEndpoint(
+    page,
+    GOODS_PUBLISH_CATEGORY_IS_OPEN,
+    { cat_id: numericCatId },
+    endpointCtx,
+  );
+  if (openCheck?.open !== true) {
+    throw new PddCliError({
+      code: 'E_BUSINESS',
+      message: '当前店铺未开放该商品类目',
+      hint: '类目未对当前店铺开放，已在创建草稿前停止',
+      detail: { issue: 'category_not_open_to_mall', cat_id: numericCatId },
+      exitCode: ExitCodes.BUSINESS,
+    });
+  }
+
   const draft = await throttle.run('publish.create_draft', async () => {
-    effectiveLog.info('goods-publish: Phase C — UI category selection + draft creation');
-    const created = await openCategoryDraft(page, categorySearchText);
-    await checkRisk(page, { phase: 'category' });
-    return created;
+    effectiveLog.info({ catId: numericCatId }, 'goods-publish: creating merchant draft via API');
+    const created = await runEndpoint(
+      page,
+      GOODS_PUBLISH_CREATE_DRAFT,
+      {
+        cat_id: numericCatId,
+        cat_ids: categoryDetail.catIds,
+        cats: categoryDetail.cats,
+      },
+      endpointCtx,
+    );
+    return {
+      goodsCommitId: String(created.goods_commit_id).trim(),
+      goodsId: String(created.goods_id).trim(),
+      catId: numericCatId,
+      catIds: categoryDetail.catIds,
+      cats: categoryDetail.cats,
+      categoryPath: categoryDetail.categoryPath,
+      apiMode: true,
+    };
   }, signal);
 
-  effectiveLog.info('goods-publish: loading merchant property template');
-  const initialTemplate = await runEndpoint(page, GOODS_PUBLISH_TEMPLATE, {
-    cat_id: catId,
-    goods_commit_id: draft.goodsCommitId,
-    goods_id: draft.goodsId,
-  }, {
-    client,
-    signal,
-    deadlineAt,
-    clock,
-    log: effectiveLog,
-  });
+  effectiveLog.info({ catId: numericCatId }, 'goods-publish: loading merchant property template via API');
+  const initialTemplate = await readDraftTemplate(page, draft, endpointCtx);
   return { draft, initialTemplate };
 }
 
-async function convergeSessionProperties({
-  session,
-  plan,
-  initialTemplate,
-  initialPropertyPlan,
-  throttle,
-  signal,
-  convergeDynamic,
-}) {
-  const converge = requireConvergeHelper(convergeDynamic);
-  return converge({
-    sourceProperties: plan.source.goodsProperties,
-    initialTemplate,
-    initialPlan: initialPropertyPlan,
-    readDynamicTemplate: (currentTemplate) => session.readDynamicTemplate(currentTemplate),
-    fillDependentProperties: (dependentPlan) => throttle.run(
-      'publish.fill_dependent_properties',
-      async () => {
-        await session.fillDependentProperties(dependentPlan);
-        await session.checkRiskControl('form:dependent-properties');
-      },
-      signal,
-    ),
-  });
-}
-
-async function finalizeAndSaveSession({
-  session,
-  plan,
-  initialTemplate,
-  initialPropertyPlan,
-  uploadedSkuPreviewPlan,
-  warnings,
+async function verifySavedDecoration({
+  draft,
+  expectedCount,
+  page,
+  endpointCtx,
   signal,
   effectiveLog,
-  throttle,
-  convergeDynamic,
-  preparePayload,
-  verifyDetail,
 }) {
-  const { propertyPlan: convergedPlan } = await convergeSessionProperties({
-    session, plan, initialTemplate, initialPropertyPlan, throttle, signal, convergeDynamic,
-  });
+  let queryResult;
+  try {
+    queryResult = await runEndpoint(
+      page,
+      GOODS_PUBLISH_QUERY_DECORATION,
+      { goods_commit_id: draft.goodsCommitId, goods_id: draft.goodsId },
+      endpointCtx,
+    );
+  } catch (err) {
+    if (err?.code === 'E_TIMEOUT' || signal?.aborted) throw err;
+    effectiveLog.warn(
+      { goodsCommitId: draft.goodsCommitId, expected_count: expectedCount },
+      'goods-publish: detail decoration verification unavailable',
+    );
+    return { ok: true, skipped: true, warnings: ['detail_decoration_verification_unavailable'] };
+  }
 
-  const chartResult = await session.disableSizeChart();
-  effectiveLog.info({ changed: chartResult.changed }, 'goods-publish: size chart disabled before draft save');
-  await session.checkRiskControl('form:size-chart-disabled');
-
-  await throttle.run('publish.fill_full_count_discount', async () => {
-    await session.fillFullCountDiscount(plan.fullCountDiscountRate);
-    await session.checkRiskControl('form:full-count-discount');
-  }, signal);
-
-  appendUniqueWarnings(warnings, convergedPlan.warnings);
-
-  const saved = await throttle.run('publish.save_draft', async () => {
-    effectiveLog.info({ costTemplateId: plan.costTemplateId }, 'goods-publish: Phase E — saving draft');
-    return session.saveDraft({
-      costTemplateId: plan.costTemplateId,
-      expectedSkuPricing: plan.pricingPlan?.skuPricing,
-      expectedPropertyPlan: convergedPlan.plan,
-      expectedSkuPreviewPlan: uploadedSkuPreviewPlan,
-      expectedFullCountDiscountRate: plan.fullCountDiscountRate,
-      strictPayload: true,
-      strictVerify: true,
-      prepareEditPayload: preparePayload,
-      verifyDraftDetail: verifyDetail,
+  const floorList = Array.isArray(queryResult?.floorList) ? queryResult.floorList : [];
+  const actualCount = floorList.length;
+  if (actualCount < expectedCount) {
+    throw new PddCliError({
+      code: 'E_BUSINESS',
+      message: '详情图保存后回查数量不足',
+      hint: '详情图楼层未被平台持久化，已阻止继续发布',
+      detail: {
+        issue: 'detail_decoration_verification_failed',
+        expected_count: expectedCount,
+        actual_count: actualCount,
+      },
+      exitCode: ExitCodes.BUSINESS,
     });
-  }, signal);
-
-  appendUniqueWarnings(warnings, saved.verification?.warnings);
-  return { propertyMapping: convergedPlan, uploadedSkuPreviewPlan, saved, warnings };
+  }
+  effectiveLog.info(
+    { goodsCommitId: draft.goodsCommitId, expected_count: expectedCount, actual_count: actualCount },
+    'goods-publish: detail decoration verified OK',
+  );
+  return { ok: true, skipped: false, warnings: [] };
 }
 
-async function populateAndSaveMerchantDraft({
+async function verifySavedApiDraft({
+  draft,
+  plan,
+  page,
+  endpointCtx,
+  signal,
+  verify,
+  effectiveLog,
+}) {
+  let detailResp;
+  try {
+    detailResp = await runEndpoint(
+      page,
+      GOODS_PUBLISH_COMMIT_DETAIL,
+      { goods_commit_id: draft.goodsCommitId, goods_id: draft.goodsId },
+      endpointCtx,
+    );
+  } catch (err) {
+    if (err?.code === 'E_TIMEOUT' || signal?.aborted) throw err;
+    const verification = verify(err);
+    effectiveLog.warn({ goodsCommitId: draft.goodsCommitId, ...verification?.observation }, 'goods-publish: API draft verification unavailable');
+    return verification;
+  }
+
+  const verification = verify(detailResp?.raw ?? detailResp?.detail ?? detailResp, {
+    goodsCommitId: draft.goodsCommitId,
+    expectedCostTemplateId: plan.costTemplateId,
+    expectedFullCountDiscountRate: plan.fullCountDiscountRate,
+    strictVerify: true,
+  });
+  if (verification?.skipped) {
+    effectiveLog.warn({ goodsCommitId: draft.goodsCommitId, ...verification.observation }, 'goods-publish: API draft verification unavailable');
+  } else {
+    effectiveLog.info({ goodsCommitId: draft.goodsCommitId }, 'goods-publish: API draft verified OK');
+  }
+  return verification;
+}
+
+async function createDisabledSizeSpec({ catId, specResolution, page, endpointCtx, effectiveLog }) {
+  const sizeDim = (specResolution?.dimensions ?? []).find((dim) => dim.role === SPEC_DIMENSION_ROLES.SIZE);
+  if (!sizeDim || sizeDim.valueMap.size === 0) return null;
+
+  const classRes = await runEndpoint(page, GOODS_PUBLISH_SIZE_SPEC_CLASS, { cat_id: catId }, endpointCtx);
+  const classId = classRes?.leafClassId;
+  if (!classId) return null;
+
+  const metaRes = await runEndpoint(page, GOODS_PUBLISH_SIZE_SPEC_META, { class_id: classId }, endpointCtx);
+  const groups = metaRes?.groups ?? [];
+  if (groups.length === 0) return null;
+
+  const entries = [...sizeDim.valueMap.values()];
+  const preferredGroupName = entries.find((entry) => entry.groupName)?.groupName ?? '';
+  const group = groups.find((item) => item?.name === preferredGroupName) ?? groups[0];
+  const groupId = Number(group?.id);
+  if (!Number.isSafeInteger(groupId) || groupId <= 0) return null;
+
+  const posted = await runEndpoint(page, GOODS_PUBLISH_SIZE_SPEC_POST, {
+    payload: {
+      content: {
+        meta: { groups: [{ id: groupId }], elements: [] },
+        records: entries.map((entry) => ({ values: { [String(groupId)]: entry.value } })),
+        pic_url: '',
+      },
+      status: 1,
+      class_id: classId,
+    },
+  }, endpointCtx);
+  if (!posted?.sizeSpecId) return null;
+
+  effectiveLog.info(
+    { catId, classId, groupId, sizeSpecId: posted.sizeSpecId },
+    'goods-publish: disabled size chart created via API',
+  );
+  return {
+    sizeSpecId: posted.sizeSpecId,
+    sizeParentSpecId: sizeDim.parentSpecId,
+  };
+}
+
+async function populateAndSaveApiMerchantDraft({
   draft,
   plan,
   initialTemplate,
   initialPropertyPlan,
   page,
+  client,
   signal,
+  deadlineAt,
+  clock,
   warnings,
   effectiveLog,
   throttle,
-  createDraftSession,
   convergeDynamic,
   preparePayload,
   verifyDetail,
+  readApiDynamicTemplate,
+  uploadCarousel,
+  uploadDetail,
+  uploadSkuPreviews,
 }) {
   throwIfAborted(signal);
-  const session = createDraftSession({ page, draft, log: effectiveLog, signal });
-  const { uploadedSkuPreviewPlan } = await throttle.run('publish.fill_form', async () => {
-    effectiveLog.info({ ...draft }, 'goods-publish: Phase D — filling form');
-    const filled = await session.fillBaseAndMedia({
-      source: plan.source,
-      pricingPlan: plan.pricingPlan,
-      pricingValidation: plan.pricingValidation,
-      propertyPlan: initialPropertyPlan.plan,
-      skuPreviewPlan: plan.skuPreviewPlan,
-      warnings,
-    });
-    await session.checkRiskControl('form');
-    return filled;
+  const catId = parsePositiveCatId(draft?.catId ?? plan?.source?.catID3 ?? plan?.source?.catID);
+  const endpointCtx = { client, signal, deadlineAt, clock, log: effectiveLog };
+
+  appendUniqueWarnings(warnings, plan.pricingValidation?.warnings);
+  let latestPlanEntries = [...(initialPropertyPlan?.plan ?? [])];
+  const { template: convergedTemplate, propertyPlan: convergedPlan } = await convergeDynamic({
+    sourceProperties: plan.source.goodsProperties,
+    initialTemplate,
+    initialPlan: initialPropertyPlan,
+    readDynamicTemplate: (currentTemplate) => readApiDynamicTemplate({
+      catId,
+      currentTemplate,
+      currentPlan: latestPlanEntries,
+      fetchTemplateWithProperty: (payload) => runEndpoint(
+        page,
+        GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY,
+        payload,
+        endpointCtx,
+      ),
+      mergeTemplate: mergeDynamicPropertyTemplate,
+    }),
+    fillDependentProperties: async (addedPlan) => {
+      latestPlanEntries = [...latestPlanEntries, ...(Array.isArray(addedPlan) ? addedPlan : [])];
+    },
+  });
+  appendUniqueWarnings(warnings, convergedPlan.warnings);
+
+  const specResolution = await resolveApiSpecIds({
+    catId,
+    skuDimensions: plan.source.skuDimensions,
+    skus: plan.source.skus,
+    specModule: convergedTemplate?.specModule ?? initialTemplate?.specModule ?? null,
+    querySpecByName: (params) => runEndpoint(page, GOODS_PUBLISH_QUERY_SPEC_BY_NAME, params, endpointCtx),
+    querySpecNameList: (params) => runEndpoint(page, GOODS_PUBLISH_QUERY_SPEC_NAME_LIST, params, endpointCtx),
+  });
+
+  const getSignature = ({ bucketTag }) => runEndpoint(
+    page,
+    GOODS_PUBLISH_UPLOAD_SIGNATURE,
+    { bucket_tag: bucketTag },
+    endpointCtx,
+  );
+  const mediaOpts = {
+    getSignature,
+    imageTransform: Boolean(plan.imageTransform),
+    signal,
+    log: effectiveLog,
+  };
+
+  const carouselResult = await uploadCarousel(plan.source.carousel, mediaOpts);
+  appendUniqueWarnings(warnings, carouselResult.warnings);
+
+  const hasSkuPreviews = Array.isArray(plan.skuPreviewPlan) && plan.skuPreviewPlan.length > 0;
+  const uploadedSkuPreviewPlan = hasSkuPreviews
+    ? await uploadSkuPreviews(plan.skuPreviewPlan, mediaOpts)
+    : [];
+
+  const hasDetailImgs = Array.isArray(plan.source.detailImgs) && plan.source.detailImgs.length > 0;
+  let uploadedDetail = [];
+  if (hasDetailImgs) {
+    const detailResult = await uploadDetail(plan.source.detailImgs, mediaOpts);
+    appendUniqueWarnings(warnings, detailResult.warnings);
+    uploadedDetail = detailResult.uploaded ?? [];
+  }
+
+  const sizeSpec = await createDisabledSizeSpec({
+    catId,
+    specResolution,
+    page,
+    endpointCtx,
+    effectiveLog,
+  });
+
+  const rawEditPayload = buildApiEditPayload({
+    draft: { ...draft, catId },
+    source: plan.source,
+    pricingPlan: plan.pricingPlan,
+    fullCountDiscountRate: plan.fullCountDiscountRate,
+    costTemplateId: plan.costTemplateId,
+    propertyPlan: convergedPlan.plan,
+    template: convergedTemplate,
+    specResolution,
+    uploadedCarousel: carouselResult.uploaded,
+    uploadedSkuPreviewPlan,
+    sizeSpec,
+  });
+  const prepared = preparePayload(rawEditPayload, {
+    costTemplateId: plan.costTemplateId,
+    expectedCostTemplateId: plan.costTemplateId,
+    expectedSkuPricing: plan.pricingPlan?.skuPricing,
+    expectedPropertyPlan: convergedPlan.plan,
+    expectedSkuPreviewPlan: hasSkuPreviews ? uploadedSkuPreviewPlan : undefined,
+    expectedFullCountDiscountRate: plan.fullCountDiscountRate,
+    strictPayload: true,
+  });
+
+  await throttle.run('publish.save_draft', async () => {
+    effectiveLog.info({ costTemplateId: plan.costTemplateId }, 'goods-publish: Phase E — saving draft via API');
+    return runEndpoint(
+      page,
+      GOODS_PUBLISH_EDIT_DRAFT,
+      {
+        goods_commit_id: draft.goodsCommitId,
+        goods_id: draft.goodsId,
+        payload: prepared.body,
+      },
+      endpointCtx,
+    );
   }, signal);
 
-  return finalizeAndSaveSession({
-    session,
+  if (convergedPlan.plan.length) {
+    const { savedProperties } = await readDraftTemplate(page, { ...draft, catId }, endpointCtx);
+    const issues = new Set();
+    const counts = validateExpectedProperties(savedProperties.regular, convergedPlan.plan, issues);
+    if (issues.size) {
+      throw new PddCliError({
+        code: 'E_BUSINESS',
+        message: '草稿保存后回查的商品属性与发布计划不一致',
+        hint: '请检查草稿中的商品属性和材质比例，已停止提交',
+        detail: { issue: 'saved_goods_property_mismatch', issues: [...issues], ...counts },
+        exitCode: ExitCodes.BUSINESS,
+      });
+    }
+  }
+
+  if (uploadedDetail.length > 0) {
+    const decorationFloorList = buildDecorationFloorList(uploadedDetail);
+    await throttle.run('publish.save_decoration', async () => {
+      effectiveLog.info({ detail_count: uploadedDetail.length }, 'goods-publish: saving detail decoration via API');
+      return runEndpoint(
+        page,
+        GOODS_PUBLISH_SAVE_DECORATION,
+        {
+          goods_id: draft.goodsId,
+          goods_commit_id: draft.goodsCommitId,
+          decoration_floor_list: decorationFloorList,
+        },
+        endpointCtx,
+      );
+    }, signal);
+    const decoVerification = await verifySavedDecoration({
+      draft,
+      expectedCount: uploadedDetail.length,
+      page,
+      endpointCtx,
+      signal,
+      effectiveLog,
+    });
+    appendUniqueWarnings(warnings, decoVerification.warnings);
+  }
+
+  const verification = await verifySavedApiDraft({
+    draft,
     plan,
-    initialTemplate,
-    initialPropertyPlan,
-    uploadedSkuPreviewPlan,
-    warnings,
+    page,
+    endpointCtx,
     signal,
+    verify: verifyDetail,
     effectiveLog,
-    throttle,
-    convergeDynamic,
-    preparePayload,
-    verifyDetail,
   });
+  appendUniqueWarnings(warnings, verification?.warnings);
+
+  return {
+    propertyMapping: convergedPlan,
+    uploadedSkuPreviewPlan,
+    saved: {
+      success: true,
+      payload_validation: prepared.validation?.summary ?? null,
+      verification,
+    },
+    warnings,
+  };
 }
 
 async function submitMerchantDraft(draft, {
@@ -267,12 +496,14 @@ export function createLiveMerchantDraftEditor(options = {}) {
     page: boundPage = null,
     clock,
     log = getLogger(),
-    createDraftSession = createLiveDraftSession,
-    openCategoryDraft = selectCategory,
     checkRisk = assertNoRiskControl,
     convergeDynamic = null,
     preparePayload = null,
     verifyDetail = null,
+    readApiDynamicTemplate = readApiDynamicPropertyTemplate,
+    uploadCarousel = uploadCarouselViaApi,
+    uploadDetail = uploadDetailViaApi,
+    uploadSkuPreviews = uploadSkuPreviewsViaApi,
   } = options;
   const throttle = options.writeThrottle ?? createWriteThrottle({
     tokensPerMinute: options.writeRateTokensPerMinute ?? 20,
@@ -283,16 +514,30 @@ export function createLiveMerchantDraftEditor(options = {}) {
   });
 
   return Object.freeze({
-    openDraft({ categorySearchText, catId, page = boundPage, client = endpoint, signal, deadlineAt, clock: callClock, log: callLog } = {}) {
-      return openMerchantDraft({
-        categorySearchText, catId, page, client, signal, deadlineAt,
-        clock: callClock ?? clock, effectiveLog: callLog ?? log, throttle, openCategoryDraft, checkRisk,
+    openDraft({ catId, page = boundPage, client = endpoint, signal, deadlineAt, clock: callClock, log: callLog } = {}) {
+      return openApiMerchantDraft({
+        catId, page, client, signal, deadlineAt,
+        clock: callClock ?? clock, effectiveLog: callLog ?? log, throttle,
       });
     },
-    populateAndSaveDraft({ draft, plan, initialTemplate, initialPropertyPlan, page = boundPage, signal, warnings = [], log: callLog } = {}) {
-      return populateAndSaveMerchantDraft({
-        draft, plan, initialTemplate, initialPropertyPlan, page, signal, warnings,
-        effectiveLog: callLog ?? log, throttle, createDraftSession, convergeDynamic, preparePayload, verifyDetail,
+    populateAndSaveDraft({
+      draft,
+      plan,
+      initialTemplate,
+      initialPropertyPlan,
+      page = boundPage,
+      client = endpoint,
+      signal,
+      deadlineAt,
+      clock: callClock,
+      warnings = [],
+      log: callLog,
+    } = {}) {
+      return populateAndSaveApiMerchantDraft({
+        draft, plan, initialTemplate, initialPropertyPlan, page, client, signal, deadlineAt,
+        clock: callClock ?? clock, warnings, effectiveLog: callLog ?? log, throttle,
+        convergeDynamic, preparePayload, verifyDetail, readApiDynamicTemplate,
+        uploadCarousel, uploadDetail, uploadSkuPreviews,
       });
     },
     submitDraft(draft, { page = boundPage, client = endpoint, signal, deadlineAt, clock: callClock, log: callLog } = {}) {

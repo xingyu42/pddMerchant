@@ -1,6 +1,10 @@
-import { describe, it } from 'vitest';
+import { describe, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { PDD_HOME } from '../../src/adapter/auth-state.js';
+import { EndpointClient } from '../../src/adapter/endpoint-client.js';
+import { resolveEndpointStrategy } from '../../src/adapter/endpoint-strategy-resolver.js';
+import { interpretResponse } from '../../src/adapter/response-interpreter.js';
+import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 import {
   GOODS_LIST,
   GOODS_UPDATE_STATUS,
@@ -37,7 +41,7 @@ describe('goods list server-side filter payload contract', () => {
 });
 
 describe('goods update write endpoints page-api contract', () => {
-  it('runs price, stock and title writes via page-api from PDD_HOME while keeping status on legacy DOM flow', () => {
+  it('runs status, price, stock and title writes via page-api from PDD_HOME without legacy DOM triggers', () => {
     for (const [spec, apiUrl] of [
       [GOODS_UPDATE_PRICE, '/guide-api/mms/sync/edit/price'],
       [GOODS_UPDATE_STOCK, '/guide-api/mms/sync/edit/quantity'],
@@ -48,12 +52,41 @@ describe('goods update write endpoints page-api contract', () => {
       assert.equal(spec.apiUrl, apiUrl, spec.name);
       assert.equal(typeof spec.buildPayload, 'function', spec.name);
       assert.equal(spec.trigger, undefined, spec.name);
+      assert.equal(spec.readOnly, undefined, spec.name);
     }
-    assert.equal(GOODS_UPDATE_STATUS.strategy, undefined);
-    assert.equal(typeof GOODS_UPDATE_STATUS.trigger, 'function');
+
+    assert.equal(GOODS_UPDATE_STATUS.name, 'goods.update.status');
+    assert.equal(GOODS_UPDATE_STATUS.strategy, 'page-api');
+    assert.equal(GOODS_UPDATE_STATUS.nav.url, PDD_HOME);
+    assert.equal(typeof GOODS_UPDATE_STATUS.apiUrl, 'function');
+    assert.equal(typeof GOODS_UPDATE_STATUS.buildPayload, 'function');
+    assert.equal(GOODS_UPDATE_STATUS.trigger, undefined);
+    assert.equal(GOODS_UPDATE_STATUS.requiredTrigger, undefined);
+    assert.equal(GOODS_UPDATE_STATUS.urlPattern, undefined);
+    assert.equal(GOODS_UPDATE_STATUS.readOnly, undefined);
+    assert.deepEqual(resolveEndpointStrategy(GOODS_UPDATE_STATUS), {
+      strategy: 'page-api',
+      explicit: true,
+      ambiguous: false,
+    });
+    assert.equal(GOODS_UPDATE_STATUS.apiUrl({ status: 'onsale' }), '/vodka/v2/mms/pc/onSale');
+    assert.equal(GOODS_UPDATE_STATUS.apiUrl({ status: 'offline' }), '/vodka/v2/mms/pc/offSale');
+  });
+
+  it('fails closed with E_USAGE when GOODS_UPDATE_STATUS receives an unexpected status', () => {
+    for (const params of [undefined, {}, { status: '' }, { status: 'paused' }, { status: 'toString' }]) {
+      assert.throws(() => GOODS_UPDATE_STATUS.apiUrl(params), (error) => {
+        assert.ok(error instanceof PddCliError);
+        assert.equal(error.code, 'E_USAGE');
+        assert.equal(error.exitCode, ExitCodes.USAGE);
+        return true;
+      });
+    }
   });
 
   it('builds exact write payloads and reads fail_goods_num from both raw and page-api wrapped envelopes', () => {
+    assert.deepEqual(GOODS_UPDATE_STATUS.buildPayload({ goods_id: 123 }), { goodsId: 123 });
+    assert.deepEqual(GOODS_UPDATE_STATUS.buildPayload({ goods_id: 123, status: 'onsale' }), { goodsId: 123 });
     assert.deepEqual(GOODS_UPDATE_PRICE.buildPayload({ goods_id: 101, sku_id: 'sku-1', price: 2990 }), {
       goods_list: [{ goods_id: 101, sku_info_list: [{ sku_id: 'sku-1', price: 2990, multi_price: 2990 }] }],
     });
@@ -64,9 +97,69 @@ describe('goods update write endpoints page-api contract', () => {
       goods_id2_name: { 101: 'Synthetic Tea' },
     });
 
+    const statusSuccess = { success: true, errorCode: 0, result: {} };
+    assert.deepEqual(GOODS_UPDATE_STATUS.normalize(statusSuccess), { success: true, raw: statusSuccess });
     assert.equal(GOODS_UPDATE_PRICE.normalize({ success: true, fail_goods_num: 2 }).fail_goods_num, 2);
     assert.equal(GOODS_UPDATE_PRICE.normalize({ success: true, errorCode: 0, result: { fail_goods_num: 1 } }).fail_goods_num, 1);
     assert.equal(GOODS_UPDATE_STOCK.normalize({ success: true, errorCode: 0, result: { fail_goods_num: 3 } }).fail_goods_num, 3);
     assert.equal(GOODS_UPDATE_STOCK.normalize({ success: true }).fail_goods_num, 0);
+  });
+
+  it('interprets GOODS_UPDATE_STATUS success envelopes and maps upstream business error codes', () => {
+    const okRaw = { success: true, errorCode: 0, result: {} };
+    assert.deepEqual(
+      interpretResponse(GOODS_UPDATE_STATUS, { status: 200, raw: okRaw, retries: 0, url: '/vodka/v2/mms/pc/onSale' }),
+      { success: true, raw: okRaw },
+    );
+
+    for (const [errorCode, errorMsg] of [
+      [1000001, '商品已下架'],
+      [1000002, '商品已上架'],
+      [1000163, '低价风险提醒'],
+    ]) {
+      assert.throws(
+        () => interpretResponse(GOODS_UPDATE_STATUS, {
+          status: 200,
+          raw: { success: false, errorCode, errorMsg },
+          retries: 0,
+          url: '/vodka/v2/mms/pc/onSale',
+        }),
+        (error) => {
+          assert.ok(error instanceof PddCliError);
+          assert.equal(error.code, 'E_BUSINESS');
+          assert.equal(error.exitCode, ExitCodes.BUSINESS);
+          assert.equal(error.message, errorMsg);
+          assert.equal(error.detail.errorCode, errorCode);
+          return true;
+        },
+      );
+    }
+  });
+
+  it('dispatches GOODS_UPDATE_STATUS through EndpointClient as page-api POST and rejects invalid status before transport', async () => {
+    const send = vi.fn(async () => ({ status: 200, raw: { success: true, errorCode: 0, result: {} } }));
+    const client = new EndpointClient({ transport: { send, requiresPage: false, skipRateLimit: true } });
+
+    const onsale = await client.call(GOODS_UPDATE_STATUS, { goods_id: 123, status: 'onsale' });
+    assert.equal(onsale.success, true);
+    assert.deepEqual(send.mock.calls[0][2].pageApiRequest, {
+      apiUrl: '/vodka/v2/mms/pc/onSale',
+      method: 'POST',
+      payload: { goodsId: 123 },
+    });
+
+    const offline = await client.call(GOODS_UPDATE_STATUS, { goods_id: 456, status: 'offline' });
+    assert.equal(offline.success, true);
+    assert.deepEqual(send.mock.calls[1][2].pageApiRequest, {
+      apiUrl: '/vodka/v2/mms/pc/offSale',
+      method: 'POST',
+      payload: { goodsId: 456 },
+    });
+
+    await assert.rejects(
+      () => client.call(GOODS_UPDATE_STATUS, { goods_id: 789, status: 'invalid' }),
+      (error) => error instanceof PddCliError && error.code === 'E_USAGE' && error.exitCode === ExitCodes.USAGE,
+    );
+    assert.equal(send.mock.calls.length, 2);
   });
 });

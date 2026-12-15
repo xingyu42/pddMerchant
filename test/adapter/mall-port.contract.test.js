@@ -1,11 +1,51 @@
 import assert from 'node:assert/strict';
-import { afterEach, describe, it } from 'vitest';
-import { createLiveMallPort, SWITCHER_TRIGGER_SELECTORS } from '../../src/adapter/mall-port.js';
+import { afterEach, describe, it, vi } from 'vitest';
+import { createLiveMallPort } from '../../src/adapter/mall-port.js';
+import { currentLiveMall, detectLiveMallContext, listMalls } from '../../src/adapter/mall-reader.js';
+import { switchTo } from '../../src/adapter/mall-writer.js';
 import { createFixtureMallPort } from '../../src/adapter/fixtures/mall.js';
 import { FixtureStore } from '../../src/adapter/fixtures/core.js';
 import { createInMemoryMallPort } from '../helpers/in-memory-ports.js';
 import { createCliSandbox } from '../helpers/isolated-cli.js';
 import { toShopListView } from '../../src/services/views/shops.js';
+
+const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+function installWebpackPageApiWindow(client) {
+  const webpackRequire = {
+    c: { reqMod: { exports: client } },
+    m: {},
+  };
+  const runtime = [];
+  runtime.push = (entry) => {
+    const callback = entry[2];
+    if (typeof callback === 'function') callback(webpackRequire);
+  };
+  Object.defineProperty(globalThis, 'window', {
+    value: { webpackChunk_mall_test: runtime },
+    configurable: true,
+    writable: true,
+  });
+}
+
+function restoreGlobalWindow() {
+  if (originalWindowDescriptor) {
+    Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
+  } else {
+    delete globalThis.window;
+  }
+}
+
+function createMockPageApiClient({ post = vi.fn(), get = vi.fn() } = {}) {
+  return {
+    fetch: vi.fn(),
+    get,
+    post,
+    put: vi.fn(),
+    del: vi.fn(),
+    redirectToLogin: vi.fn(),
+  };
+}
 
 function createFakeMallPage({
   activeId = '900001',
@@ -14,15 +54,11 @@ function createFakeMallPage({
     { mallId: 900001, mallName: 'Shop A' },
     { mallId: 900002, mallName: 'Shop B' },
   ],
-  hasSwitcher = true,
-  switchOutcome = 'success',
 } = {}) {
   const state = { activeId, activeName, malls };
   const page = {
     url: () => 'https://mms.pinduoduo.com/home',
     context: () => ({ cookies: async () => [] }),
-    keyboard: { press: async () => {} },
-    waitForLoadState: async () => {},
     async evaluate(fn, arg) {
       const previous = {
         __PRELOADED_STATE__: globalThis.__PRELOADED_STATE__,
@@ -40,41 +76,13 @@ function createFakeMallPage({
         globalThis.__PRELOADED_STATE__ = previous.__PRELOADED_STATE__;
       }
     },
-    getByTestId(testId) {
-      return {
-        async click() {
-          if (!hasSwitcher) throw new Error('missing switcher');
-          const targetId = testId.replace('mall-option-', '');
-          const found = state.malls.find((item) => String(item.mallId) === targetId);
-          if (!found) throw new Error('option not found');
-          if (switchOutcome === 'success') {
-            state.activeId = String(found.mallId);
-            state.activeName = found.mallName;
-          } else if (switchOutcome === 'mismatch') {
-            state.activeId = '999999';
-          }
-        },
-      };
-    },
-    locator(selector) {
-      return {
-        first() {
-          return {
-            async click() {
-              if (!hasSwitcher) throw new Error('missing switcher');
-              if (SWITCHER_TRIGGER_SELECTORS.includes(selector)) return;
-              throw new Error(`selector not matched: ${selector}`);
-            },
-          };
-        },
-      };
-    },
   };
   return { page, state };
 }
 
 const sandboxes = [];
 afterEach(() => {
+  restoreGlobalWindow();
   while (sandboxes.length > 0) {
     sandboxes.pop().dispose();
   }
@@ -176,8 +184,20 @@ describe.each(ADAPTER_FACTORIES)('MallPort shared contract ($name)', ({ create }
     );
   });
 
-  it('switchMall updates active mall and rejects unknown mall IDs with E_MALL_NOT_FOUND', async () => {
+  it('switchMall handles same-mall idempotency and adapter-appropriate cross-mall behavior', async () => {
     const { port, target } = create();
+    const same = await port.switchMall(target, '900001', { strict: true });
+    assert.equal(same.id, '900001');
+    assert.equal(same.name, 'Shop A');
+
+    if (target) {
+      await assert.rejects(
+        port.switchMall(target, '900002', { strict: true }),
+        { code: 'E_MALL_SWITCH_NO_UI' },
+      );
+      return;
+    }
+
     await assert.rejects(
       port.switchMall(target, '999999', { strict: true }),
       { code: 'E_MALL_NOT_FOUND' },
@@ -203,7 +223,7 @@ describe.each(ADAPTER_FACTORIES)('MallPort shared contract ($name)', ({ create }
 });
 
 describe('Live & Fixture MallPort boundary behaviors', () => {
-  it('Live MallPort probes url/cookie fallback and reports switcher errors deterministically', async () => {
+  it('Live MallPort probes url fallback and rejects cross-mall switch immediately', async () => {
     const port = createLiveMallPort();
     const urlPage = {
       url: () => 'https://mms.pinduoduo.com/orders?mall_id=900003',
@@ -213,16 +233,10 @@ describe('Live & Fixture MallPort boundary behaviors', () => {
     assert.equal(detected.activeId, '900003');
     assert.equal(detected.source, 'url');
 
-    const noUi = createFakeMallPage({ hasSwitcher: false });
+    const hydrated = createFakeMallPage();
     await assert.rejects(
-      port.switchMall(noUi.page, '900002', { strict: true }),
+      port.switchMall(hydrated.page, '900002', { strict: true }),
       { code: 'E_MALL_SWITCH_NO_UI' },
-    );
-
-    const mismatch = createFakeMallPage({ switchOutcome: 'mismatch' });
-    await assert.rejects(
-      port.switchMall(mismatch.page, '900002', { strict: true }),
-      { code: 'E_MALL_SWITCH_FAILED' },
     );
   });
 
@@ -233,5 +247,208 @@ describe('Live & Fixture MallPort boundary behaviors', () => {
     const port = createFixtureMallPort({ fixtureStore: new FixtureStore({ fixtureDir: emptyDir }) });
     await assert.rejects(port.detectCurrentMall(null), { code: 'E_FIXTURE_MISSING' });
     await assert.rejects(port.listMalls(null), { code: 'E_FIXTURE_MISSING' });
+  });
+});
+
+describe('Live mall-reader & mall-writer page-api and single-mall contracts', () => {
+  const fastDiscovery = { attempts: 1, intervalMs: 0 };
+
+  it('detects live mall via POST /janus/api/userinfo and strips all PII fields', async () => {
+    const post = vi.fn(async () => ({
+      success: true,
+      errorCode: 0,
+      result: {
+        id: 100088,
+        username: 'secret_owner_user',
+        mobile: '13800138000',
+        company_phone: '021-55556666',
+        company_address: 'Secret Street No. 1',
+        refund_address: 'Secret Warehouse No. 2',
+        logo: 'https://img.example.com/private-logo.png',
+        mall_id: 445301049,
+        mall: {
+          id: 445301049,
+          mall_id: 445301049,
+          mall_name: '绘梦童坊',
+          logo: 'https://img.example.com/private-mall-logo.png',
+        },
+      },
+    }));
+    const get = vi.fn();
+    installWebpackPageApiWindow(createMockPageApiClient({ post, get }));
+
+    const page = {
+      url: () => 'https://mms.pinduoduo.com/home/',
+      context: () => ({ cookies: async () => [] }),
+      evaluate: (fn, arg) => fn(arg),
+    };
+
+    const detected = await detectLiveMallContext(page, { pageApiDiscovery: fastDiscovery });
+    assert.deepEqual(detected, {
+      activeId: '445301049',
+      activeName: '绘梦童坊',
+      malls: [{ id: '445301049', name: '绘梦童坊', is_current: true }],
+      source: 'page-api',
+    });
+    assert.deepEqual(post.mock.calls, [['/janus/api/userinfo', {}]]);
+    assert.equal(get.mock.calls.length, 0);
+
+    const current = await currentLiveMall(page, { pageApiDiscovery: fastDiscovery });
+    assert.deepEqual(current, { id: '445301049', name: '绘梦童坊', source: 'page-api' });
+
+    const malls = await listMalls(page, { pageApiDiscovery: fastDiscovery });
+    assert.deepEqual(malls, [{ id: '445301049', name: '绘梦童坊', is_current: true }]);
+
+    const serialized = JSON.stringify({ detected, current, malls });
+    for (const pii of [
+      '13800138000',
+      '021-55556666',
+      'Secret Street No. 1',
+      'Secret Warehouse No. 2',
+      'private-logo.png',
+      'private-mall-logo.png',
+      'secret_owner_user',
+      '100088',
+    ]) {
+      assert.equal(serialized.includes(pii), false, `expected PII "${pii}" to be stripped`);
+    }
+  });
+
+  it('falls back to GET /earth/api/mallInfo/commonMallInfo when userinfo fails and keeps PII stripped', async () => {
+    const post = vi.fn(async () => {
+      const err = new Error('userinfo rejected');
+      err.errorCode = 40005;
+      err.errorMsg = 'denied for 13800138000';
+      throw err;
+    });
+    const get = vi.fn(async () => ({
+      mall_id: 445301049,
+      mall_name: '绘梦童坊',
+      company_phone: '021-88889999',
+      company_address: 'Hidden Fallback Address',
+      refund_address: 'Hidden Refund Address',
+      logo: 'https://img.example.com/fallback-logo.png',
+    }));
+    installWebpackPageApiWindow(createMockPageApiClient({ post, get }));
+
+    const page = {
+      url: () => 'https://mms.pinduoduo.com/home/',
+      context: () => ({ cookies: async () => [] }),
+      evaluate: (fn, arg) => fn(arg),
+    };
+
+    const detected = await detectLiveMallContext(page, { pageApiDiscovery: fastDiscovery });
+    assert.deepEqual(detected, {
+      activeId: '445301049',
+      activeName: '绘梦童坊',
+      malls: [{ id: '445301049', name: '绘梦童坊', is_current: true }],
+      source: 'page-api',
+    });
+    assert.deepEqual(post.mock.calls, [['/janus/api/userinfo', {}]]);
+    assert.deepEqual(get.mock.calls, [['/earth/api/mallInfo/commonMallInfo']]);
+
+    const serialized = JSON.stringify(detected);
+    for (const pii of ['13800138000', '021-88889999', 'Hidden Fallback Address', 'Hidden Refund Address', 'fallback-logo.png']) {
+      assert.equal(serialized.includes(pii), false, `expected PII "${pii}" to be stripped`);
+    }
+  });
+
+  it('avoids PII in errors when both userinfo and commonMallInfo fail', async () => {
+    const page = {
+      url: () => 'https://mms.pinduoduo.com/home/',
+      context: () => ({ cookies: async () => [] }),
+      evaluate: (fn, arg) => fn(arg),
+    };
+
+    const failingPost = vi.fn(async () => {
+      const err = new Error('fail');
+      err.errorCode = 50001;
+      err.errorMsg = 'mobile=13900139000 address=SecretRoad';
+      throw err;
+    });
+    const failingGet = vi.fn(async () => {
+      const err = new Error('fail');
+      err.errorCode = 50002;
+      err.errorMsg = 'company_address=SecretRoad2';
+      throw err;
+    });
+    installWebpackPageApiWindow(createMockPageApiClient({ post: failingPost, get: failingGet }));
+
+    await assert.rejects(
+      currentLiveMall(page, { pageApiDiscovery: fastDiscovery }),
+      (err) => {
+        assert.equal(err.code, 'E_MALL_CONTEXT_MISSING');
+        const text = JSON.stringify({ message: err.message, hint: err.hint, detail: err.detail });
+        assert.equal(text.includes('13900139000'), false);
+        assert.equal(text.includes('SecretRoad'), false);
+        return true;
+      },
+    );
+  });
+
+  it('uses zero-RTT state when both mall_id and mall_name are hydrated without calling page-api', async () => {
+    const post = vi.fn();
+    const get = vi.fn();
+    installWebpackPageApiWindow(createMockPageApiClient({ post, get }));
+
+    const page = {
+      url: () => 'https://mms.pinduoduo.com/home/',
+      context: () => ({ cookies: async () => [] }),
+      evaluate(fn, arg) {
+        const previous = globalThis.__mms;
+        globalThis.__mms = {
+          user: { userInfo: { _userInfo: { mall_id: 445301049, mall: { mall_name: '绘梦童坊' } } } },
+        };
+        try {
+          return fn(arg);
+        } finally {
+          globalThis.__mms = previous;
+        }
+      },
+    };
+
+    const detected = await detectLiveMallContext(page, { pageApiDiscovery: fastDiscovery });
+    assert.equal(detected.activeId, '445301049');
+    assert.equal(detected.activeName, '绘梦童坊');
+    assert.equal(detected.source, 'state');
+    assert.equal(post.mock.calls.length, 0);
+    assert.equal(get.mock.calls.length, 0);
+  });
+
+  it('switchTo keeps idempotent fast-path and fails fast on real single-mall page-api sessions without DOM clicking', async () => {
+    const post = vi.fn(async () => ({
+      success: true,
+      errorCode: 0,
+      result: { mall_id: 445301049, mall: { mall_name: '绘梦童坊' } },
+    }));
+    installWebpackPageApiWindow(createMockPageApiClient({ post }));
+
+    const locatorSpy = vi.fn(() => {
+      throw new Error('locator must not be touched for page-api single-mall sessions');
+    });
+    const page = {
+      url: () => 'https://mms.pinduoduo.com/home/',
+      context: () => ({ cookies: async () => [] }),
+      evaluate: (fn, arg) => fn(arg),
+      locator: locatorSpy,
+    };
+
+    const same = await switchTo(page, '445301049', { strict: true, pageApiDiscovery: fastDiscovery });
+    assert.deepEqual(same, { id: '445301049', name: '绘梦童坊', source: 'page-api' });
+    assert.equal(locatorSpy.mock.calls.length, 0);
+
+    const startedAt = Date.now();
+    await assert.rejects(
+      switchTo(page, '900002', { strict: true, pageApiDiscovery: fastDiscovery }),
+      (err) => {
+        assert.equal(err.code, 'E_MALL_SWITCH_NO_UI');
+        assert.match(err.hint, /--account <slug>/);
+        assert.match(err.hint, /pdd accounts use <slug>/);
+        assert.match(err.hint, /pdd login/);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - startedAt < 500, 'page-api cross-mall switch must fail fast');
+    assert.equal(locatorSpy.mock.calls.length, 0);
   });
 });

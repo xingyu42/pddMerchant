@@ -177,30 +177,21 @@ export async function createFixtureBundle({ seal, clock, parsedEnv, env, overrid
     });
     const draftEditor = createLazyAsyncPort(['openDraft', 'populateAndSaveDraft', 'submitDraft'], async () => {
       const [
-        { createFixtureDraftSession, createFixtureOpenCategoryDraft },
-        { createLiveMerchantDraftEditor },
-        { convergeDynamicProperties, fullCountDiscountPayloadValue },
+        { createFixtureMerchantDraftEditor },
+        { convergeDynamicProperties },
         { prepareEditPayload, verifyDraftDetail },
       ] = await Promise.all([
         import('../../adapter/fixtures/goods-publish.js'),
-        import('../../adapter/goods-publish/merchant-draft-editor.js'),
         import('../../services/goods-publish/draft-planner.js'),
         import('../../services/goods-publish/draft-guard.js'),
       ]);
-      return createLiveMerchantDraftEditor({
+      return createFixtureMerchantDraftEditor({
+        fixtureStore,
         endpoint: endpointPort,
-        mode: 'fixture',
         clock,
-        openCategoryDraft: createFixtureOpenCategoryDraft({ fixtureStore }),
-        checkRisk: async () => {},
         convergeDynamic: convergeDynamicProperties,
         preparePayload: prepareEditPayload,
         verifyDetail: verifyDraftDetail,
-        createDraftSession: ({ draft }) => createFixtureDraftSession({
-          draft,
-          fixtureStore,
-          fullCountDiscountPayload: fullCountDiscountPayloadValue,
-        }),
       });
     });
     return Object.freeze({ sourceFetcher, categoryResolver, draftEditor });

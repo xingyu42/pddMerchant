@@ -1,16 +1,34 @@
 import assert from 'node:assert/strict';
 import { describe, it, vi } from 'vitest';
 import {
-  createLiveDraftSession,
   createLiveMerchantDraftEditor,
 } from '../../src/adapter/goods-publish/merchant-draft-editor.js';
-import { GOODS_PUBLISH_SUBMIT, GOODS_PUBLISH_TEMPLATE } from '../../src/adapter/endpoints/goods-publish.js';
-import { convergeDynamicProperties } from '../../src/services/goods-publish/draft-planner.js';
+import {
+  GOODS_PUBLISH_CATEGORY_DETAIL,
+  GOODS_PUBLISH_CATEGORY_IS_OPEN,
+  GOODS_PUBLISH_COMMIT_DETAIL,
+  GOODS_PUBLISH_CREATE_DRAFT,
+  GOODS_PUBLISH_EDIT_DRAFT,
+  GOODS_PUBLISH_QUERY_DECORATION,
+  GOODS_PUBLISH_QUERY_SPEC_BY_NAME,
+  GOODS_PUBLISH_SAVE_DECORATION,
+  GOODS_PUBLISH_SIZE_SPEC_CLASS,
+  GOODS_PUBLISH_SIZE_SPEC_META,
+  GOODS_PUBLISH_SIZE_SPEC_POST,
+  GOODS_PUBLISH_SUBMIT,
+  GOODS_PUBLISH_TEMPLATE,
+  GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY,
+  GOODS_PUBLISH_UPLOAD_SIGNATURE,
+} from '../../src/adapter/endpoints/goods-publish.js';
+import {
+  buildInitialPropertyPlan,
+  convergeDynamicProperties,
+} from '../../src/services/goods-publish/draft-planner.js';
 import { prepareEditPayload, verifyDraftDetail } from '../../src/services/goods-publish/draft-guard.js';
 import { createMemoryEndpointTransport, createTestCtx } from '../helpers/test-ctx.js';
 import { captchaDetected, ExitCodes, PddCliError } from '../../src/infra/errors.js';
 
-function makeInitialTemplate() {
+function makeInitialTemplate(goodsProperties = []) {
   return {
     id: 9001,
     modules: [
@@ -28,6 +46,7 @@ function makeInitialTemplate() {
             value_type: 0,
             choose_max_num: 1,
             values: [{ vid: 10011, value: '棉' }],
+            goods_properties: goodsProperties,
           },
         ],
       },
@@ -35,180 +54,7 @@ function makeInitialTemplate() {
   };
 }
 
-describe('MerchantDraftEditorPort (LiveMerchantDraftEditor + DraftSession)', () => {
-  it('openDraft selects category, checks risk control, loads initialTemplate via EndpointPort, and returns { draft, initialTemplate }', async () => {
-    const order = [];
-    const { client } = createTestCtx({
-      responses: {
-        [GOODS_PUBLISH_TEMPLATE.name]: makeInitialTemplate(),
-      },
-    });
-    const fakePage = { token: 'opaque-merchant-page' };
-
-    const editor = createLiveMerchantDraftEditor({
-      endpoint: client,
-      throttleEnabled: false,
-      openCategoryDraft: async (page, searchText) => {
-        order.push('openCategoryDraft');
-        assert.equal(page, fakePage);
-        assert.equal(searchText, '服饰 > 女装 > T恤');
-        return { goodsCommitId: '7001', goodsId: '5001' };
-      },
-      checkRisk: async (page, { phase }) => {
-        order.push(`risk:${phase}`);
-        assert.equal(page, fakePage);
-      },
-    });
-
-    const opened = await editor.openDraft({
-      categorySearchText: '服饰 > 女装 > T恤',
-      catId: 1003,
-      page: fakePage,
-    });
-
-    assert.deepEqual(opened.draft, { goodsCommitId: '7001', goodsId: '5001' });
-    assert.equal(opened.initialTemplate.ok, true);
-    assert.equal(opened.initialTemplate.propertysTid, 9001);
-    assert.deepEqual(order, ['openCategoryDraft', 'risk:category']);
-  });
-
-  it('populateAndSaveDraft drives declarative DraftSession through 5-round convergence, size-chart, discount, and save guards', async () => {
-    const order = [];
-    const session = {
-      fillBaseAndMedia: vi.fn(async () => {
-        order.push('fillBaseAndMedia');
-        return {
-          uploadedSkuPreviewPlan: [{ merchantColor: '白色', uploadedImageUrl: 'https://img.pddpic.com/w.jpg' }],
-        };
-      }),
-      readDynamicTemplate: vi.fn(async (currentTemplate) => {
-        order.push('readDynamicTemplate');
-        if (session.readDynamicTemplate.mock.calls.length === 1) {
-          return {
-            ok: true,
-            issues: [],
-            propertysTid: currentTemplate.propertysTid,
-            properties: [
-              ...currentTemplate.properties,
-              {
-                templateModuleId: 8001,
-                templatePid: 1002,
-                pid: 2002,
-                refPid: '102',
-                name: '材质',
-                required: true,
-                important: false,
-                controlType: 1,
-                valueType: 0,
-                chooseMaxNum: 1,
-                values: [{ vid: 10021, value: '棉' }],
-              },
-            ],
-          };
-        }
-        return currentTemplate;
-      }),
-      fillDependentProperties: vi.fn(async (addedPlan) => {
-        order.push(`fillDependent:${addedPlan.map((item) => item.name).join(',')}`);
-      }),
-      disableSizeChart: vi.fn(async () => {
-        order.push('disableSizeChart');
-        return { changed: true, disabled: true };
-      }),
-      fillFullCountDiscount: vi.fn(async (rate) => {
-        order.push(`fillFullCountDiscount:${rate}`);
-        return { rate, displayValue: '8.8', payloadValue: 88 };
-      }),
-      saveDraft: vi.fn(async (saveOpts) => {
-        order.push('saveDraft');
-        assert.equal(saveOpts.strictPayload, true);
-        assert.equal(saveOpts.strictVerify, true);
-        assert.equal(typeof saveOpts.prepareEditPayload, 'function');
-        assert.equal(typeof saveOpts.verifyDraftDetail, 'function');
-        assert.deepEqual(saveOpts.expectedPropertyPlan.map((p) => p.name), ['面料俗称', '材质']);
-        return {
-          success: true,
-          verification: { ok: true, issues: [], skipped: true, warnings: ['draft_verification_unavailable'] },
-        };
-      }),
-      checkRiskControl: vi.fn(async (phase) => {
-        order.push(`risk:${phase}`);
-      }),
-    };
-
-    const editor = createLiveMerchantDraftEditor({
-      throttleEnabled: false,
-      createDraftSession: () => session,
-      convergeDynamic: convergeDynamicProperties,
-      preparePayload: prepareEditPayload,
-      verifyDetail: verifyDraftDetail,
-    });
-
-    const initialTemplate = {
-      ok: true,
-      issues: [],
-      propertysTid: 9001,
-      properties: [
-        {
-          templateModuleId: 8001,
-          templatePid: 1001,
-          pid: 2001,
-          refPid: '101',
-          name: '面料俗称',
-          required: true,
-          important: false,
-          controlType: 1,
-          valueType: 0,
-          chooseMaxNum: 1,
-          values: [{ vid: 10011, value: '棉' }],
-        },
-      ],
-    };
-    const initialPropertyPlan = {
-      ok: true,
-      issues: [],
-      warnings: [],
-      skippedCount: 0,
-      propertysTid: 9001,
-      plan: [...initialTemplate.properties],
-    };
-
-    const result = await editor.populateAndSaveDraft({
-      draft: { goodsCommitId: '7001', goodsId: '5001' },
-      plan: {
-        source: {
-          goodsProperties: [
-            { name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' },
-            { name: '材质', values: ['棉'], refPid: '102', referenceId: '2' },
-          ],
-        },
-        costTemplateId: 3001,
-        pricingPlan: { skuPricing: [] },
-        pricingValidation: { ok: true, warnings: [] },
-        skuPreviewPlan: [],
-        fullCountDiscountRate: 0.88,
-      },
-      initialTemplate,
-      initialPropertyPlan,
-    });
-
-    assert.deepEqual(order, [
-      'fillBaseAndMedia',
-      'risk:form',
-      'readDynamicTemplate',
-      'fillDependent:材质',
-      'risk:form:dependent-properties',
-      'readDynamicTemplate',
-      'disableSizeChart',
-      'risk:form:size-chart-disabled',
-      'fillFullCountDiscount:0.88',
-      'risk:form:full-count-discount',
-      'saveDraft',
-    ]);
-    assert.deepEqual(result.warnings, ['draft_verification_unavailable']);
-    assert.equal(result.propertyMapping.plan.length, 2);
-  });
-
+describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
   it('submitDraft runs pre/post risk checks, abortable write throttle, and EndpointPort with draft-saved-submit-rejected hint', async () => {
     const order = [];
     const transport = createMemoryEndpointTransport({
@@ -302,50 +148,592 @@ describe('MerchantDraftEditorPort (LiveMerchantDraftEditor + DraftSession)', () 
     assert.equal(transport.calls.length, 0);
   });
 
-  it('createLiveDraftSession delegates form operations and risk checks cleanly to page adapters', async () => {
-    const calls = [];
-    const fakePage = { token: 'p' };
-    const session = createLiveDraftSession({
-      page: fakePage,
-      draft: { goodsCommitId: '7001', goodsId: '5001' },
-      fillForm: async (page, source, warnings, opts) => {
-        calls.push(['fillForm', page, source.goodsName, warnings.length, opts.propertyPlan.length]);
-        return { uploadedSkuPreviewPlan: [] };
+  it('API-first default executes openDraft, dynamic property convergence, spec resolution, media upload, validated edit, decoration save, and commit detail readback without DOM', async () => {
+    const baseTemplateRaw = {
+      success: true,
+      errorCode: 0,
+      result: {
+        id: 63525,
+        modules: [{
+          id: 92007,
+          propertys: [
+            {
+              id: 671401,
+              pid: 7,
+              ref_pid: '321',
+              name_alias: '面料俗称',
+              required: true,
+              is_important: false,
+              control_type: 1,
+              value_type: 0,
+              choose_max_num: 1,
+              values: { content: [{ vid: 100, value: '棉' }] },
+            },
+            {
+              id: 671428,
+              pid: 16,
+              ref_pid: '3292',
+              name_alias: '材质成分',
+              required: true,
+              is_important: false,
+              control_type: 18,
+              value_type: 0,
+              choose_max_num: 7,
+              values: { content: [{ vid: 10571, value: '棉' }, { vid: 12962, value: '氨纶' }] },
+            },
+          ],
+        }],
+        spec_module: {
+          id: 92008,
+          properties: [
+            {
+              id: 671071,
+              pid: 232,
+              ref_pid: '843',
+              name_alias: '颜色分类',
+              spec_id: 8640,
+              required: true,
+              choose_max_num: 50,
+              values: [{ vid: 5001, value: '黑色', spec_id: 49751, group: { id: 1, name: '黑系' } }],
+            },
+            {
+              id: 671072,
+              pid: 251,
+              ref_pid: '951',
+              name_alias: '参考分类',
+              spec_id: 1445193069,
+              required: true,
+              choose_max_num: 50,
+              values: [{ vid: 6001, value: '110', spec_id: 1445179317, group: { id: 15, name: '身高' } }],
+            },
+          ],
+        },
       },
-      readDynamicTemplate: async (page, tpl) => {
-        calls.push(['readDynamicTemplate', page, tpl.propertysTid]);
-        return tpl;
-      },
-      fillProperties: async (page, plan) => { calls.push(['fillProperties', page, plan.length]); },
-      disableChart: async (page) => { calls.push(['disableChart', page]); return { changed: false, disabled: true }; },
-      fillDiscount: async (page, rate) => { calls.push(['fillDiscount', page, rate]); return { rate }; },
-      saveDraftRequest: async (page, commitId) => { calls.push(['saveDraft', page, commitId]); return { success: true }; },
-      checkRisk: async (page, { phase }) => { calls.push(['checkRisk', page, phase]); },
+    };
+    const expandedTemplateRaw = structuredClone(baseTemplateRaw);
+    expandedTemplateRaw.result.modules[0].propertys.push({
+      id: 671499,
+      pid: 99,
+      ref_pid: '999',
+      name_alias: '风格',
+      required: true,
+      is_important: false,
+      control_type: 1,
+      value_type: 0,
+      choose_max_num: 1,
+      values: { content: [{ vid: 9901, value: '休闲' }] },
     });
 
-    await session.fillBaseAndMedia({
-      source: { goodsName: 'Tee' },
-      pricingPlan: {},
-      pricingValidation: { ok: true, warnings: [] },
-      propertyPlan: [{}],
-      skuPreviewPlan: [],
+    const savedTemplate = structuredClone(expandedTemplateRaw);
+    const [fabric, ingredients, style] = savedTemplate.result.modules[0].propertys;
+    fabric.goods_properties = [{ vid: 100 }];
+    ingredients.goods_properties = [
+      { vid: 10571, table_info_vo: { table_value_list: [{ value: '95', unit: '%' }] } },
+      { vid: 12962, table_info_vo: { table_value_list: [{ value: '5', unit: '%' }] } },
+    ];
+    style.goods_properties = [{ vid: 9901 }];
+    let dynamicCalls = 0;
+    const transport = createMemoryEndpointTransport({
+      responses: {
+        [GOODS_PUBLISH_CATEGORY_DETAIL.name]: {
+          success: true,
+          errorCode: 0,
+          result: {
+            id: 15021,
+            cat_id_1: 14966,
+            cat_id_2: 14974,
+            cat_id_3: 15021,
+            cat_id_4: 0,
+            cat_id_1_name: '童装/婴儿装/亲子装',
+            cat_id_2_name: '儿童家居服',
+            cat_id_3_name: '家居服套装',
+            cat_id_4_name: '',
+            price_range_ratio: 2.3,
+            cat_qualification_detail: { inValid: false },
+          },
+        },
+        [GOODS_PUBLISH_CATEGORY_IS_OPEN.name]: { success: true, errorCode: 0, result: { 15021: true } },
+        [GOODS_PUBLISH_CREATE_DRAFT.name]: {
+          success: true,
+          errorCode: 0,
+          result: { goods_commit_id: 208700604622, goods_id: 1042058493807 },
+        },
+        [GOODS_PUBLISH_TEMPLATE.name]: savedTemplate,
+        [GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY.name]: () => {
+          dynamicCalls += 1;
+          return expandedTemplateRaw;
+        },
+        [GOODS_PUBLISH_QUERY_SPEC_BY_NAME.name]: { success: true, errorCode: 0, result: 31958274901 },
+        [GOODS_PUBLISH_SIZE_SPEC_CLASS.name]: { success: true, errorCode: 0, result: { cat_id: 15021, leaf_class_id: 20, root_class_id: 19 } },
+        [GOODS_PUBLISH_SIZE_SPEC_META.name]: { success: true, errorCode: 0, result: { groups: [{ id: 2, name: '中国码' }, { id: 9, name: '身高' }], elements: [] } },
+        [GOODS_PUBLISH_SIZE_SPEC_POST.name]: { success: true, errorCode: 0, result: 363859086 },
+        [GOODS_PUBLISH_UPLOAD_SIGNATURE.name]: { success: true, error_code: 1000000, result: { signature: 'SIGN_OK' } },
+        [GOODS_PUBLISH_EDIT_DRAFT.name]: { success: true, errorCode: 0, result: true },
+        [GOODS_PUBLISH_SAVE_DECORATION.name]: { success: true, errorCode: 0, result: true },
+        [GOODS_PUBLISH_QUERY_DECORATION.name]: {
+          success: true,
+          errorCode: 0,
+          result: {
+            floor_list: [
+              { type: 'image', content_list: [{ img_url: 'https://img.pddpic.com/d-up-1.jpg', width: 750, height: 1000 }] },
+              { type: 'image', content_list: [{ img_url: 'https://img.pddpic.com/d-up-2.jpg', width: 750, height: 1000 }] },
+            ],
+          },
+        },
+        [GOODS_PUBLISH_COMMIT_DETAIL.name]: {
+          success: true,
+          errorCode: 0,
+          result: {
+            id: 208700604622,
+            goods_name: '纯棉儿童家居服套装',
+            cost_template_id: 545736332677433,
+            galleries: [{ url: 'https://img.pddpic.com/c-up-1.jpg', type: 1 }],
+            sku: [{ multi_price: 1790, price: 3340, quantity_delta: 10 }],
+            two_pieces_discount: 95,
+            size_spec_id: null,
+          },
+        },
+      },
+    });
+    const { client } = createTestCtx({ transport });
+
+    const editor = createLiveMerchantDraftEditor({
+      endpoint: client,
+      throttleEnabled: false,
+      convergeDynamic: convergeDynamicProperties,
+      preparePayload: prepareEditPayload,
+      verifyDetail: verifyDraftDetail,
+      uploadCarousel: async (urls, opts) => {
+        const sig = await opts.getSignature({ bucketTag: 'mms-material-img' });
+        assert.equal(sig.signature, 'SIGN_OK');
+        assert.equal(urls.length, 1);
+        return {
+          uploaded: [{ sourceIndex: 0, url: 'https://img.pddpic.com/c-up-1.jpg', width: 800, height: 800 }],
+          warnings: [],
+        };
+      },
+      uploadSkuPreviews: async (previewPlan) => previewPlan.map((item, idx) => ({
+        merchantColor: item.merchantColor,
+        uploadedImageUrl: `https://img.pddpic.com/sku-up-${idx + 1}.jpg`,
+        width: 500,
+        height: 500,
+      })),
+      uploadDetail: async () => ({
+        uploaded: [
+          { sourceIndex: 0, url: 'https://img.pddpic.com/d-up-1.jpg', width: 750, height: 1000 },
+          { sourceIndex: 1, url: 'https://img.pddpic.com/d-up-2.jpg', width: 750, height: 1000 },
+        ],
+        warnings: ['detail_image_download_partial'],
+      }),
+    });
+
+    const source = {
+      goodsName: '纯棉儿童家居服套装',
+      catID: 15021,
+      catID1: 14966,
+      catID2: 14974,
+      catID3: 15021,
+      carousel: ['https://img.pddpic.com/c-src-1.jpg'],
+      detailImgs: ['https://img.pddpic.com/d-src-1.jpg', 'https://img.pddpic.com/d-src-2.jpg'],
+      skuDimensions: [
+        { name: '颜色分类', values: [{ id: '1', text: '黑色' }, { id: '2', text: '雾霾蓝' }] },
+        { name: '参考分类', values: [{ id: '3', text: '110cm' }] },
+      ],
+      skus: [
+        { sourceSkuId: 's1', specValues: { 颜色分类: '黑色', 参考分类: '110cm' }, thumbUrl: 'https://img.pddpic.com/s1.jpg' },
+        { sourceSkuId: 's2', specValues: { 颜色分类: '雾霾蓝', 参考分类: '110cm' }, thumbUrl: 'https://img.pddpic.com/s2.jpg' },
+      ],
+      goodsProperties: [
+        { name: '面料俗称', values: ['棉'], refPid: '321' },
+        { name: '材质成分', values: ['棉 95%', '氨纶 5%'], refPid: '3292' },
+        { name: '风格', values: ['休闲'], refPid: '999' },
+      ],
+    };
+
+    transport.queue(GOODS_PUBLISH_TEMPLATE.name, baseTemplateRaw);
+    const opened = await editor.openDraft({ catId: 15021, source, page: {} });
+    assert.equal(opened.draft.apiMode, true);
+    assert.equal(opened.draft.goodsCommitId, '208700604622');
+    assert.equal(opened.draft.goodsId, '1042058493807');
+    assert.equal(opened.draft.categoryPath, '童装/婴儿装/亲子装 > 儿童家居服 > 家居服套装');
+    assert.equal(opened.initialTemplate.specModule?.moduleId, 92008);
+
+    const initialPropertyPlan = buildInitialPropertyPlan(source.goodsProperties, opened.initialTemplate);
+    assert.equal(initialPropertyPlan.ok, true);
+
+    const save = () => editor.populateAndSaveDraft({
+      draft: opened.draft,
+      plan: {
+        source,
+        costTemplateId: 545736332677433,
+        pricingPlan: {
+          marketPrice: '59.00',
+          skuPricing: [
+            { sourceSkuId: 's1', specValues: { 颜色分类: '黑色', 参考分类: '110cm' }, groupPrice: '17.90', singlePrice: '33.40', stock: 10 },
+            { sourceSkuId: 's2', specValues: { 颜色分类: '雾霾蓝', 参考分类: '110cm' }, groupPrice: '17.90', singlePrice: '33.40', stock: 0 },
+          ],
+        },
+        skuPreviewPlan: [
+          { merchantColor: '黑色', sourceImageUrl: 'https://img.pddpic.com/s1.jpg' },
+          { merchantColor: '雾霾蓝', sourceImageUrl: 'https://img.pddpic.com/s2.jpg' },
+        ],
+        fullCountDiscountRate: 0.95,
+      },
+      initialTemplate: opened.initialTemplate,
+      initialPropertyPlan,
+      page: {},
       warnings: [],
     });
-    await session.readDynamicTemplate({ propertysTid: 9001 });
-    await session.fillDependentProperties([{}]);
-    await session.disableSizeChart();
-    await session.fillFullCountDiscount(0.95);
-    await session.saveDraft({});
-    await session.checkRiskControl('form');
 
-    assert.deepEqual(calls, [
-      ['fillForm', fakePage, 'Tee', 0, 1],
-      ['readDynamicTemplate', fakePage, 9001],
-      ['fillProperties', fakePage, 1],
-      ['disableChart', fakePage],
-      ['fillDiscount', fakePage, 0.95],
-      ['saveDraft', fakePage, '7001'],
-      ['checkRisk', fakePage, 'form'],
-    ]);
+    const saved = await save();
+    assert.equal(dynamicCalls, 2);
+    const reads = transport.calls.filter((call) => call.spec === GOODS_PUBLISH_TEMPLATE);
+    assert.equal(reads.length, 2);
+    assert.deepEqual(reads[1].params, { cat_id: 15021, goods_commit_id: '208700604622', goods_id: '1042058493807' });
+    assert.equal(saved.propertyMapping.plan.length, 3);
+    assert.equal(saved.saved.success, true);
+    assert.equal(saved.saved.verification.ok, true);
+    assert.equal(saved.saved.verification.skipped, false);
+    assert.ok(saved.warnings.includes('detail_image_download_partial'));
+
+    const editCall = transport.calls.find((call) => call.spec === GOODS_PUBLISH_EDIT_DRAFT);
+    assert.ok(editCall);
+    const editBody = editCall.params.payload;
+    assert.equal(editBody.market_price_in_yuan, '59.00');
+    assert.equal(editBody.skus[0].multi_price_in_yuan, '17.90');
+    assert.equal(editBody.skus[0].price_in_yuan, '33.40');
+    assert.equal(editBody.size_spec_id, 363859086);
+    assert.equal(editBody.size_parent_spec_id, 1445193069);
+    assert.equal(editBody.is_size_change_casually, 0);
+    assert.equal(Object.hasOwn(editBody, 'validate_message'), false);
+    assert.equal(Object.hasOwn(editBody, 'crawlerInfo'), false);
+
+    const sizeSpecPostCall = transport.calls.find((call) => call.spec === GOODS_PUBLISH_SIZE_SPEC_POST);
+    assert.ok(sizeSpecPostCall);
+    assert.deepEqual(sizeSpecPostCall.params.payload, {
+      content: {
+        meta: { groups: [{ id: 9 }], elements: [] },
+        records: [{ values: { 9: '110' } }],
+        pic_url: '',
+      },
+      status: 1,
+      class_id: 20,
+    });
+
+    const decoCall = transport.calls.find((call) => call.spec === GOODS_PUBLISH_SAVE_DECORATION);
+    assert.ok(decoCall);
+    assert.equal(decoCall.params.decoration_floor_list.length, 2);
+    assert.equal(decoCall.params.decoration_floor_list[0].content_list.length, 1);
+    assert.equal(decoCall.params.decoration_floor_list[0].content_list[0].img_url, 'https://img.pddpic.com/d-up-1.jpg');
+    assert.equal(decoCall.params.decoration_floor_list[1].content_list.length, 1);
+    assert.equal(decoCall.params.decoration_floor_list[1].content_list[0].img_url, 'https://img.pddpic.com/d-up-2.jpg');
+    assert.equal(transport.calls.some((call) => call.spec === GOODS_PUBLISH_QUERY_DECORATION), true);
+    ingredients.goods_properties[0].table_info_vo.table_value_list[0].value = '90';
+    await assert.rejects(save(), (err) => err.detail?.issue === 'saved_goods_property_mismatch'
+      && err.detail?.matchedCount === 3 && err.detail?.expectedCount === 4);
+  });
+
+  it('API-first fails closed on silent detail decoration drop (floor_list empty/short) and degrades gracefully on query transport failure', async () => {
+    const tpl = {
+      ok: true,
+      issues: [],
+      propertysTid: 9001,
+      properties: [{
+        templateModuleId: 8001,
+        templatePid: 1001,
+        pid: 2001,
+        refPid: '101',
+        name: '面料俗称',
+        required: true,
+        important: false,
+        controlType: 1,
+        valueType: 0,
+        chooseMaxNum: 1,
+        values: [{ vid: 10011, value: '棉' }],
+      }],
+      specModule: null,
+    };
+    const makeTransport = (queryDecoResponse) => createMemoryEndpointTransport({
+      responses: {
+        [GOODS_PUBLISH_TEMPLATE.name]: makeInitialTemplate([{ vid: 10011 }]),
+        [GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY.name]: makeInitialTemplate(),
+        [GOODS_PUBLISH_EDIT_DRAFT.name]: { success: true, errorCode: 0, result: true },
+        [GOODS_PUBLISH_SAVE_DECORATION.name]: { success: true, errorCode: 0, result: true },
+        [GOODS_PUBLISH_QUERY_DECORATION.name]: queryDecoResponse,
+        [GOODS_PUBLISH_COMMIT_DETAIL.name]: {
+          success: true,
+          errorCode: 0,
+          result: {
+            id: 7003,
+            goods_name: 'Deco Check Tee',
+            cost_template_id: 3001,
+            galleries: [{ url: 'https://img.pddpic.com/c.jpg', type: 1 }],
+            sku: [{ multi_price: 1000, price: 2000, quantity_delta: 5 }],
+          },
+        },
+      },
+    });
+    const baseArgs = {
+      draft: { goodsCommitId: '7003', goodsId: '5003', catId: 15068, catIds: [1, 2, 15068, 0], cats: ['A', 'B', 'C', null], apiMode: true },
+      plan: {
+        source: {
+          goodsName: 'Deco Check Tee',
+          carousel: ['https://img.pddpic.com/c.jpg'],
+          detailImgs: ['https://img.pddpic.com/d1.jpg?tok=SECRET_D1', 'https://img.pddpic.com/d2.jpg?tok=SECRET_D2'],
+          skuDimensions: [],
+          skus: [{ sourceSkuId: 's1', specValues: {}, groupPrice: '10.00', singlePrice: '20.00', stock: 5 }],
+          goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101' }],
+        },
+        costTemplateId: 3001,
+        pricingPlan: {
+          marketPrice: '50.00',
+          skuPricing: [{ sourceSkuId: 's1', specValues: {}, groupPrice: '10.00', singlePrice: '20.00', stock: 5 }],
+        },
+        skuPreviewPlan: [],
+      },
+      initialTemplate: tpl,
+      initialPropertyPlan: { ok: true, issues: [], warnings: [], skippedCount: 0, propertysTid: 9001, plan: tpl.properties },
+      page: {},
+      warnings: [],
+    };
+    const makeEditor = (client) => createLiveMerchantDraftEditor({
+      endpoint: client,
+      throttleEnabled: false,
+      convergeDynamic: convergeDynamicProperties,
+      preparePayload: prepareEditPayload,
+      verifyDetail: verifyDraftDetail,
+      uploadCarousel: async () => ({
+        uploaded: [{ sourceIndex: 0, url: 'https://img.pddpic.com/c.jpg', width: 500, height: 500 }],
+        warnings: [],
+      }),
+      uploadDetail: async () => ({
+        uploaded: [
+          { sourceIndex: 0, url: 'https://img.pddpic.com/d1.jpg?tok=SECRET_D1', width: 750, height: 1000 },
+          { sourceIndex: 1, url: 'https://img.pddpic.com/d2.jpg?tok=SECRET_D2', width: 750, height: 1000 },
+        ],
+        warnings: [],
+      }),
+    });
+
+    // Silent server drop (result: null -> floorList: []) must fail closed without leaking URLs
+    const dropCtx = createTestCtx({
+      transport: makeTransport({ success: true, errorCode: 0, result: null }),
+    });
+    await assert.rejects(
+      makeEditor(dropCtx.client).populateAndSaveDraft({ ...baseArgs, warnings: [] }),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_BUSINESS'
+        && err.detail?.issue === 'detail_decoration_verification_failed'
+        && err.detail?.expected_count === 2
+        && err.detail?.actual_count === 0
+        && !JSON.stringify({ message: err.message, hint: err.hint, detail: err.detail }).includes('SECRET_D1')
+        && !JSON.stringify({ message: err.message, hint: err.hint, detail: err.detail }).includes('pddpic.com'),
+    );
+
+    const warnCtx = createTestCtx({
+      transport: makeTransport(() => { throw new Error('network hiccup'); }),
+    });
+    const degraded = await makeEditor(warnCtx.client).populateAndSaveDraft({ ...baseArgs, warnings: [] });
+    assert.equal(degraded.saved.success, true);
+    assert.ok(degraded.warnings.includes('detail_decoration_verification_unavailable'));
+  });
+
+  it('API-first fails closed on invalidQualification, category_not_open_to_mall, and pre-write payload guard without calling EDIT_DRAFT', async () => {
+    const transport = createMemoryEndpointTransport({
+      responses: {
+        [GOODS_PUBLISH_CATEGORY_DETAIL.name]: {
+          success: true,
+          errorCode: 0,
+          result: {
+            id: 15068,
+            cat_id_1: 14966,
+            cat_id_2: 14994,
+            cat_id_3: 15068,
+            cat_id_4: 0,
+            cat_id_1_name: '童装',
+            cat_id_2_name: '套装',
+            cat_id_3_name: '套装',
+            cat_qualification_detail: { inValid: true },
+          },
+        },
+      },
+    });
+    const { client } = createTestCtx({ transport });
+    const editor = createLiveMerchantDraftEditor({ endpoint: client, throttleEnabled: false });
+
+    await assert.rejects(
+      editor.openDraft({ catId: 15068, source: {}, page: {} }),
+      (err) => err instanceof PddCliError && err.detail?.issue === 'category_qualification_invalid',
+    );
+    assert.equal(transport.calls.length, 1);
+
+    transport.reset();
+    transport.set(GOODS_PUBLISH_CATEGORY_DETAIL.name, {
+      success: true,
+      errorCode: 0,
+      result: {
+        id: 15068,
+        cat_id_1: 14966,
+        cat_id_2: 14994,
+        cat_id_3: 15068,
+        cat_id_1_name: '童装',
+        cat_id_2_name: '套装',
+        cat_id_3_name: '套装',
+        cat_qualification_detail: { inValid: false },
+      },
+    });
+    transport.set(GOODS_PUBLISH_CATEGORY_IS_OPEN.name, { success: true, errorCode: 0, result: { 15068: false } });
+    await assert.rejects(
+      editor.openDraft({ catId: 15068, source: {}, page: {} }),
+      (err) => err instanceof PddCliError && err.detail?.issue === 'category_not_open_to_mall',
+    );
+    assert.equal(transport.calls.some((c) => c.spec === GOODS_PUBLISH_CREATE_DRAFT), false);
+
+    transport.reset();
+    const tpl = {
+      ok: true,
+      issues: [],
+      propertysTid: 9001,
+      properties: [{
+        templateModuleId: 8001,
+        templatePid: 1001,
+        pid: 2001,
+        refPid: '101',
+        name: '面料俗称',
+        required: true,
+        important: false,
+        controlType: 1,
+        valueType: 0,
+        chooseMaxNum: 1,
+        values: [{ vid: 10011, value: '棉' }],
+      }],
+      specModule: null,
+    };
+    transport.set(GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY.name, makeInitialTemplate());
+    const guardEditor = createLiveMerchantDraftEditor({
+      endpoint: client,
+      throttleEnabled: false,
+      convergeDynamic: convergeDynamicProperties,
+      preparePayload: () => {
+        throw new PddCliError({
+          code: 'E_BUSINESS',
+          message: 'guard blocked',
+          detail: { issues: ['goods_property_mismatch'] },
+          exitCode: ExitCodes.BUSINESS,
+        });
+      },
+      verifyDetail: verifyDraftDetail,
+      uploadCarousel: async () => ({
+        uploaded: [{ sourceIndex: 0, url: 'https://img.pddpic.com/c.jpg', width: 500, height: 500 }],
+        warnings: [],
+      }),
+    });
+
+    await assert.rejects(
+      guardEditor.populateAndSaveDraft({
+        draft: { goodsCommitId: '7001', goodsId: '5001', catId: 15068, catIds: [1, 2, 15068, 0], cats: ['A', 'B', 'C', null], apiMode: true },
+        plan: {
+          source: {
+            goodsName: 'Tee',
+            carousel: ['https://img.pddpic.com/c.jpg'],
+            skuDimensions: [],
+            skus: [],
+            goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101' }],
+          },
+          costTemplateId: 3001,
+          pricingPlan: {
+            marketPrice: '50.00',
+            skuPricing: [{ sourceSkuId: 's1', specValues: {}, groupPrice: '10.00', singlePrice: '20.00', stock: 5 }],
+          },
+          skuPreviewPlan: [],
+        },
+        initialTemplate: tpl,
+        initialPropertyPlan: { ok: true, issues: [], warnings: [], skippedCount: 0, propertysTid: 9001, plan: tpl.properties },
+        page: {},
+      }),
+      (err) => err instanceof PddCliError && err.detail?.issues?.includes('goods_property_mismatch'),
+    );
+    assert.equal(transport.calls.some((c) => c.spec === GOODS_PUBLISH_EDIT_DRAFT), false);
+    assert.equal(transport.calls.some((c) => c.spec === GOODS_PUBLISH_SAVE_DECORATION), false);
+  });
+
+  it('API-first single-SKU publish with empty skuPreviewPlan passes real prepareEditPayload without sku_thumb_url_missing', async () => {
+    const tpl = {
+      ok: true,
+      issues: [],
+      propertysTid: 9001,
+      properties: [{
+        templateModuleId: 8001,
+        templatePid: 1001,
+        pid: 2001,
+        refPid: '101',
+        name: '面料俗称',
+        required: true,
+        important: false,
+        controlType: 1,
+        valueType: 0,
+        chooseMaxNum: 1,
+        values: [{ vid: 10011, value: '棉' }],
+      }],
+      specModule: null,
+    };
+    const transport = createMemoryEndpointTransport({
+      responses: {
+        [GOODS_PUBLISH_TEMPLATE.name]: makeInitialTemplate([{ vid: 10011 }]),
+        [GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY.name]: makeInitialTemplate(),
+        [GOODS_PUBLISH_EDIT_DRAFT.name]: { success: true, errorCode: 0, result: true },
+        [GOODS_PUBLISH_COMMIT_DETAIL.name]: {
+          success: true,
+          errorCode: 0,
+          result: {
+            id: 7002,
+            goods_name: 'Single SKU Tee',
+            cost_template_id: 3001,
+            galleries: [{ url: 'https://img.pddpic.com/c-single.jpg', type: 1 }],
+            sku: [{ multi_price: 1000, price: 2000, quantity_delta: 5 }],
+          },
+        },
+      },
+    });
+    const { client } = createTestCtx({ transport });
+    const editor = createLiveMerchantDraftEditor({
+      endpoint: client,
+      throttleEnabled: false,
+      convergeDynamic: convergeDynamicProperties,
+      preparePayload: prepareEditPayload,
+      verifyDetail: verifyDraftDetail,
+      uploadCarousel: async () => ({
+        uploaded: [{ sourceIndex: 0, url: 'https://img.pddpic.com/c-single.jpg', width: 500, height: 500 }],
+        warnings: [],
+      }),
+    });
+
+    const result = await editor.populateAndSaveDraft({
+      draft: { goodsCommitId: '7002', goodsId: '5002', catId: 15068, catIds: [1, 2, 15068, 0], cats: ['A', 'B', 'C', null], apiMode: true },
+      plan: {
+        source: {
+          goodsName: 'Single SKU Tee',
+          carousel: ['https://img.pddpic.com/c-single.jpg'],
+          detailImgs: [],
+          skuDimensions: [],
+          skus: [{ sourceSkuId: 's1', specValues: {}, groupPrice: '10.00', singlePrice: '20.00', stock: 5 }],
+          goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101' }],
+        },
+        costTemplateId: 3001,
+        pricingPlan: {
+          marketPrice: '50.00',
+          skuPricing: [{ sourceSkuId: 's1', specValues: {}, groupPrice: '10.00', singlePrice: '20.00', stock: 5 }],
+        },
+        skuPreviewPlan: [],
+      },
+      initialTemplate: tpl,
+      initialPropertyPlan: { ok: true, issues: [], warnings: [], skippedCount: 0, propertysTid: 9001, plan: tpl.properties },
+      page: {},
+    });
+
+    assert.equal(result.saved.success, true);
+    assert.equal(result.saved.verification.ok, true);
+    assert.deepEqual(result.uploadedSkuPreviewPlan, []);
+    assert.equal(transport.calls.some((c) => c.spec === GOODS_PUBLISH_EDIT_DRAFT), true);
   });
 });

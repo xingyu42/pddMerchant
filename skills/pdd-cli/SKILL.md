@@ -122,7 +122,7 @@ pdd goods update price  --goods-id <id> --price-yuan <元> [--sku-id <id>] [--co
 pdd goods update stock  --goods-id <id> --quantity <n> [--sku-id <id>] [--confirm]
 pdd goods update title  --goods-id <id> --title "<新标题>" [--confirm]
 pdd goods update batch  --changes '[{"goods_id":1001,"field":"price_yuan","value":29.9}]' [--confirm]
-pdd goods publish <--url <链接或goods_id>|--source-file <file.json>> [--cost-template <id>] [--confirm]
+pdd goods publish <--url <链接或goods_id>|--source-file <file.json|->> [--cost-template <id>] [--confirm]
 ```
 
 - `goods list` 默认省略 `skus`（适合 `--size 50` 扫目录），支持 `--goods-id <id>`（可重复或逗号分隔）与 `--keyword <text>` 服务端筛选，加 `--with-skus` 单次请求展开 `skus[]`，加 `--low-stock` 筛低库存；商品字段与库存口径见 [reports.md](reports.md#goods-list)。
@@ -132,7 +132,7 @@ pdd goods publish <--url <链接或goods_id>|--source-file <file.json>> [--cost-
   2. 不带 `--confirm` 预演，确认返回 `dry_run:true`，把预演 `headline` 发给用户。
   3. 用户明确同意后再带 `--confirm` 执行。
   4. 完成标准：`ok:true` 且 `dry_run:false`；`batch` 逐项检查 `results[].ok`。
-- `goods publish` 不带 `--confirm` 创建草稿、带 `--confirm` 提交发布，先用 `pdd goods templates` 查运费模板。`--url` 与 `--source-file` 二选一互斥（`--source-file` 按当前工作目录读 ≤1 MiB 纯结构化货源 JSON，跳过抓取与缓存）。源缓存 TTL 与代理配置见 [operations.md](operations.md)「环境、数据与代理」。
+- `goods publish` 走纯 API-first 链路（页内 `page-api` 直调，不打开商品编辑页）；不带 `--confirm` 创建草稿、带 `--confirm` 提交发布，先用 `pdd goods templates` 查运费模板。`--url` 与 `--source-file` 二选一互斥（`--source-file` 支持按当前工作目录读取 `.json` 文件或传 `-` 从 stdin 管道读取 ≤1 MiB 纯结构化货源 JSON，跳过抓取与缓存）。源缓存 TTL 与代理配置见 [operations.md](operations.md)「环境、数据与代理」。
 
 ### 商品成本
 

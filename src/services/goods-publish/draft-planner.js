@@ -3,22 +3,22 @@ import { parseYuanToFen } from '../../infra/units.js';
 import {
   checkDiscountRateValue,
   validateFullCountDiscountRate,
-  fullCountDiscountPayloadValue,
 } from '../../adapter/goods-publish/draft-contract.js';
 import {
-  normalizeTemplateText,
   normalizeTemplatePropertyName,
   normalizeGoodsPropertyTemplate,
   mergeDynamicPropertyTemplate,
 } from '../../adapter/goods-publish/property-template.js';
+import { getPropertyHandler } from '../../adapter/goods-publish/property-handlers.js';
 import {
   buildSkuPreviewPlan,
   normalizeSourceGoodsProperties,
 } from './source-normalizer.js';
 
 const MAX_DYNAMIC_PROPERTY_ROUNDS = 5;
+const MAX_DIAGNOSTIC_NAMES = 20;
 const PROPERTY_NAME_ALIASES = new Map([
-  ['面料/材质', ['面料俗称', '材质']],
+  ['面料/材质', ['面料俗称', '材质', '材质成分']],
 ]);
 
 const PRICING_DEFAULTS = Object.freeze({
@@ -266,15 +266,6 @@ export function planPreDraftPublish(source, { fullCountDiscountRate, pricingCons
   };
 }
 
-function normalizeSourceValue(value) {
-  const normalized = normalizeTemplateText(value);
-  // 仅处理源站偶发的 “棉/棉” 重复写法；无斜杠或各段不一致时保留原样。
-  if (!normalized.includes('/')) return normalized;
-  const parts = normalized.split('/').map(normalizeTemplateText).filter(Boolean);
-  if (parts.length > 1 && new Set(parts).size === 1) return parts[0];
-  return normalized;
-}
-
 function propertyCandidates(sourceProperty, templateProperties) {
   const sourceName = normalizeTemplatePropertyName(sourceProperty.name);
   const aliasTargets = PROPERTY_NAME_ALIASES.get(sourceName);
@@ -296,36 +287,33 @@ function propertyCandidates(sourceProperty, templateProperties) {
   return [...new Map(candidates.map((item) => [String(item.templatePid), item])).values()];
 }
 
-function matchPropertyValues(sourceProperty, templateProperty) {
-  const selected = [];
-  if (templateProperty.controlType === 0 && templateProperty.values.length === 0) {
-    for (const rawValue of sourceProperty.values) {
-      const text = normalizeSourceValue(rawValue);
-      if (text) selected.push({ vid: null, value: text });
-    }
-    const uniqueFree = [...new Map(selected.map((item) => [item.value, item])).values()];
-    return uniqueFree.length > 0 && uniqueFree.length <= templateProperty.chooseMaxNum
-      ? uniqueFree
-      : null;
-  }
-
-  for (const rawValue of sourceProperty.values) {
-    const expected = normalizeSourceValue(rawValue);
-    const matches = templateProperty.values.filter(
-      (candidate) => normalizeTemplateText(candidate.value) === expected,
-    );
-    if (matches.length !== 1) return null;
-    selected.push(matches[0]);
-  }
-  const unique = [...new Map(selected.map((item) => [String(item.vid), item])).values()];
-  if (unique.length === 0 || unique.length > templateProperty.chooseMaxNum) return null;
-  return unique;
-}
-
 function criticalPropertyIssue(property) {
   if (property.required) return 'required_property_unmapped';
   if (property.important) return 'important_property_unmapped';
   return null;
+}
+
+function recordUnmappedCritical(property, unmappedRequiredNames, unmappedImportantNames) {
+  const name = normalizeTemplatePropertyName(property?.name);
+  if (!name) return;
+  if (property.required) unmappedRequiredNames.add(name);
+  else if (property.important) unmappedImportantNames.add(name);
+}
+
+function buildPropertyDiagnostics({
+  unsupportedControlTypes = new Set(),
+  unmappedRequiredNames = new Set(),
+  unmappedImportantNames = new Set(),
+} = {}) {
+  const requiredNames = [...unmappedRequiredNames];
+  const importantNames = [...unmappedImportantNames];
+  return {
+    unsupported_control_types: [...unsupportedControlTypes].sort((left, right) => left - right),
+    unmapped_required_names: requiredNames.slice(0, MAX_DIAGNOSTIC_NAMES),
+    unmapped_important_names: importantNames.slice(0, MAX_DIAGNOSTIC_NAMES),
+    unmapped_required_count: requiredNames.length,
+    unmapped_important_count: importantNames.length,
+  };
 }
 
 function toPlannedProperty(templateProperty, sourceProperty, values) {
@@ -350,29 +338,64 @@ export function buildInitialPropertyPlan(rawSourceProperties, rawTemplate) {
     ? rawTemplate
     : normalizeGoodsPropertyTemplate(rawTemplate);
   if (!template.ok) {
-    return { ok: false, issues: ['property_template_invalid'], warnings: [], plan: [], skippedCount: 0 };
+    return {
+      ok: false,
+      issues: ['property_template_invalid'],
+      warnings: [],
+      plan: [],
+      skippedCount: 0,
+      propertysTid: null,
+      diagnostics: buildPropertyDiagnostics(),
+    };
   }
 
   const sourceProperties = normalizeSourceGoodsProperties(rawSourceProperties);
   const issues = new Set();
   const matchedTemplatePids = new Set();
+  const unsupportedControlTypes = new Set();
+  const unmappedRequiredNames = new Set();
+  const unmappedImportantNames = new Set();
   const plan = [];
   let skippedCount = 0;
 
+  const directTargetPids = new Set();
+  for (const sourceProperty of sourceProperties) {
+    const sourceName = normalizeTemplatePropertyName(sourceProperty.name);
+    if (PROPERTY_NAME_ALIASES.has(sourceName)) continue;
+    const directCandidates = propertyCandidates(sourceProperty, template.properties);
+    for (const item of directCandidates ?? []) {
+      directTargetPids.add(String(item.templatePid));
+    }
+  }
+
   if (sourceProperties.length === 0) issues.add('source_properties_missing');
   for (const sourceProperty of sourceProperties) {
-    const candidates = propertyCandidates(sourceProperty, template.properties);
+    const sourceName = normalizeTemplatePropertyName(sourceProperty.name);
+    const isAliasSource = PROPERTY_NAME_ALIASES.has(sourceName);
+    const rawCandidates = propertyCandidates(sourceProperty, template.properties);
+    const candidates = isAliasSource && rawCandidates
+      ? rawCandidates.filter((item) => !directTargetPids.has(String(item.templatePid)))
+      : rawCandidates;
     if (!candidates || candidates.length === 0) {
       skippedCount += 1;
       continue;
     }
     for (const templateProperty of candidates) {
       matchedTemplatePids.add(String(templateProperty.templatePid));
-      const values = matchPropertyValues(sourceProperty, templateProperty);
+      const handler = getPropertyHandler(templateProperty.controlType);
+      if (!handler.supported && Number.isSafeInteger(templateProperty.controlType)) {
+        unsupportedControlTypes.add(templateProperty.controlType);
+      }
+      const values = handler.matchValues(sourceProperty, templateProperty);
       if (!values) {
         const issue = criticalPropertyIssue(templateProperty);
-        if (issue) issues.add(issue);
-        else skippedCount += 1;
+        if (issue) {
+          issues.add(issue);
+          if (!handler.supported) issues.add('unsupported_control_type');
+          recordUnmappedCritical(templateProperty, unmappedRequiredNames, unmappedImportantNames);
+        } else {
+          skippedCount += 1;
+        }
         continue;
       }
       plan.push(toPlannedProperty(templateProperty, sourceProperty, values));
@@ -380,9 +403,17 @@ export function buildInitialPropertyPlan(rawSourceProperties, rawTemplate) {
   }
 
   for (const templateProperty of template.properties) {
+    const handler = getPropertyHandler(templateProperty.controlType);
+    if (!handler.supported && Number.isSafeInteger(templateProperty.controlType)) {
+      unsupportedControlTypes.add(templateProperty.controlType);
+    }
     if (matchedTemplatePids.has(String(templateProperty.templatePid))) continue;
     const issue = criticalPropertyIssue(templateProperty);
-    if (issue) issues.add(issue);
+    if (issue) {
+      issues.add(issue);
+      if (!handler.supported) issues.add('unsupported_control_type');
+      recordUnmappedCritical(templateProperty, unmappedRequiredNames, unmappedImportantNames);
+    }
   }
   const warnings = skippedCount > 0 ? ['property_mapping_partial'] : [];
   return {
@@ -392,19 +423,46 @@ export function buildInitialPropertyPlan(rawSourceProperties, rawTemplate) {
     plan: issues.size === 0 ? plan : [],
     skippedCount,
     propertysTid: template.propertysTid,
+    diagnostics: buildPropertyDiagnostics({
+      unsupportedControlTypes,
+      unmappedRequiredNames,
+      unmappedImportantNames,
+    }),
   };
 }
 
 export function propertyMappingError(mapping) {
+  const diag = mapping?.diagnostics ?? {};
+  const detail = {
+    issues: mapping.issues,
+    mapped_property_count: mapping.plan?.length ?? 0,
+    skipped_property_count: mapping.skippedCount ?? 0,
+  };
+  if (Array.isArray(diag.unsupported_control_types) && diag.unsupported_control_types.length > 0) {
+    detail.unsupported_control_types = diag.unsupported_control_types;
+  }
+  if (Array.isArray(diag.unmapped_required_names) && diag.unmapped_required_names.length > 0) {
+    detail.unmapped_required_names = diag.unmapped_required_names;
+    detail.unmapped_required_count = diag.unmapped_required_count ?? diag.unmapped_required_names.length;
+  }
+  if (Array.isArray(diag.unmapped_important_names) && diag.unmapped_important_names.length > 0) {
+    detail.unmapped_important_names = diag.unmapped_important_names;
+    detail.unmapped_important_count = diag.unmapped_important_count ?? diag.unmapped_important_names.length;
+  }
+  if (diag.reason) {
+    detail.drift_reason = diag.reason;
+  }
+  if (Array.isArray(diag.drifted_properties) && diag.drifted_properties.length > 0) {
+    detail.drifted_properties = diag.drifted_properties;
+  }
+  if (Array.isArray(diag.unresolved_labels) && diag.unresolved_labels.length > 0) {
+    detail.unresolved_labels = diag.unresolved_labels;
+  }
   return new PddCliError({
     code: 'E_BUSINESS',
     message: '商品属性无法与商家后台模板安全匹配',
     hint: '平台必填或重要属性缺失，或属性模板结构已变化；不会自动选择相近候选',
-    detail: {
-      issues: mapping.issues,
-      mapped_property_count: mapping.plan?.length ?? 0,
-      skipped_property_count: mapping.skippedCount ?? 0,
-    },
+    detail,
     exitCode: ExitCodes.BUSINESS,
   });
 }
@@ -426,6 +484,7 @@ export function reconcileDynamicTemplate({
       ok: false,
       converged: false,
       issues: mergedTemplate?.issues ?? ['dynamic_property_template_invalid'],
+      diagnostics: mergedTemplate?.diagnostics ?? null,
       template: baseTemplate,
       propertyPlan: null,
       addedPlan: [],
@@ -439,6 +498,7 @@ export function reconcileDynamicTemplate({
       ok: false,
       converged: false,
       issues: nextPlan.issues,
+      diagnostics: nextPlan.diagnostics,
       template: mergedTemplate,
       propertyPlan: nextPlan,
       addedPlan: [],
@@ -459,6 +519,7 @@ export function reconcileDynamicTemplate({
     ok: true,
     converged: addedPlan.length === 0,
     issues: [],
+    diagnostics: nextPlan.diagnostics,
     template: mergedTemplate,
     propertyPlan: nextPlan,
     addedPlan,
@@ -493,6 +554,7 @@ export async function convergeDynamicProperties({
         issues: step.issues,
         plan: currentPlan.plan,
         skippedCount: currentPlan.skippedCount,
+        diagnostics: step.diagnostics,
       });
     }
     currentTemplate = step.template;
@@ -508,6 +570,7 @@ export async function convergeDynamicProperties({
     issues: ['dynamic_property_template_unstable'],
     plan: currentPlan.plan,
     skippedCount: currentPlan.skippedCount,
+    diagnostics: currentPlan.diagnostics,
   });
 }
 
@@ -515,5 +578,4 @@ export {
   normalizeGoodsPropertyTemplate,
   mergeDynamicPropertyTemplate,
   validateFullCountDiscountRate,
-  fullCountDiscountPayloadValue,
 };

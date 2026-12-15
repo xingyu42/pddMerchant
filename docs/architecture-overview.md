@@ -177,10 +177,13 @@ export const ORDER_LIST = {
 | `source-scraper.js` | 消费端商品页浏览器观测（提取原始 SKU 维度、属性、价格、图片与风控状态） |
 | `qingguo-proxy.js` | 仅用于源商品抓取的青果代理（ADR 0001） |
 | `category-resolver.js` | 实例级 `CategoryResolverPort`，外部类目 API 解析类目搜索文本 |
-| `merchant-draft-editor.js` | `MerchantDraftEditorPort`（`openDraft` / `populateAndSaveDraft` / `submitDraft`）与声明式 `DraftSession` |
-| `draft-editor/` | 商家发布表单填充私有子模块（类目建草稿、SKU/媒体、属性与终态、保存路由、私有可中止写节流） |
-| `property-template.js` / `dynamic-property-template.js` | 平台属性模板归一化、动态属性投影与合并 |
-| `image-handler.js` | 图片下载与上传 |
+| `merchant-draft-editor.js` | API-first `MerchantDraftEditorPort`（`openDraft` / `populateAndSaveDraft` / `submitDraft`） |
+| `api-media-uploader.js` | 纯 JS 图片签名获取与直传（轮播图、SKU 预览图、详情图） |
+| `api-payload-builder.js` | 规格 ID 解析、草稿编辑 payload 与详情图楼层构造 |
+| `api-dynamic-properties.js` | 经 `/draco-ms/mms/template/with/property` 的动态属性模板查询与合并 |
+| `property-template.js` / `property-handlers.js` / `draft-contract.js` | 平台属性模板归一化、属性控件处理器注册表与规格维度角色分类契约 |
+| `draft-editor/write-throttle.js` | 私有可中止写操作令牌桶节流 |
+| `image-handler.js` | 源图片下载与可选本地预处理（`downloadImagesToTemp`） |
 | `risk-detector.js` | 风控弹窗检测 |
 
 #### 3.4.5 常驻进程相关
@@ -220,11 +223,11 @@ export const ORDER_LIST = {
 
 1. 解析商品链接并通过 `SourceProductFetcher.prepare` 读取源商品缓存；检查运费模板；缓存未命中时用消费者登录态抓取并写入缓存。
 2. 校验源数据、SKU 颜色预览图与定价计划（建草稿前纯规划 `planPreDraftPublish`）。
-3. 经 `CategoryResolverPort.resolve` 解析类目搜索文本，经 `MerchantDraftEditorPort.openDraft` 选择类目建草稿并提取绑定草稿 ID 的初始属性模板。
-4. 构建初始属性计划（`buildInitialPropertyPlan`），由 `MerchantDraftEditorPort.populateAndSaveDraft` 驱动 `DraftSession` 填充表单、完成最多 5 轮动态属性收敛、停用尺码表、写入满件折扣（`fullCountDiscountRate`，默认 0.95）并严格校验保存请求与草稿详情。
+3. 经 `CategoryResolverPort.resolve` 解析类目搜索文本，经 `MerchantDraftEditorPort.openDraft` 通过页内 `page-api` 校验类目资质与开放状态、调用 `edit/commit/create_new` 建草稿并拉取绑定草稿 ID 的初始属性模板（`template/mall`）。
+4. 构建初始属性计划（`buildInitialPropertyPlan`），由 `MerchantDraftEditorPort.populateAndSaveDraft` 通过单条 API-first 流水线完成最多 5 轮动态属性收敛（`template/with/property`）、规格 ID 解析（`spec_module` / `query/spec/*`）、纯 JS 图片直传（`api-media-uploader.js`）、组装含满件折扣（`fullCountDiscountRate`，默认 0.95）与 `size_spec_id: null` 的编辑 payload、执行写前严格守卫校验（`draft-guard.js`）、提交 `action/edit` 与 `decoration/commit/save` 并通过 `decoration/commit/query/V2` 和 `query/commit/detail` 完成独立读回校验。
 5. 仅在 `--confirm` 时委托 `MerchantDraftEditorPort.submitDraft` 提交发布；源商品缓存默认保留至 3 天 TTL 过期失效（见 `.trellis/spec/infra/env-paths.md`）。
 
-fixture 模式下通过无磁盘空源缓存、内存冷却、合成源/类目/模板数据与内存 `DraftSession` 完整穿过上述规划与写安全校验。
+fixture 模式下通过无磁盘空源缓存、内存冷却、合成源/类目/模板数据与内存 `MerchantDraftEditorPort` 完整穿过上述规划与写安全校验。
 
 ---
 

@@ -5,9 +5,19 @@ import { join } from 'node:path';
 import { afterEach, describe, it, vi } from 'vitest';
 import { loadAuthState, saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import {
+  GOODS_PUBLISH_CATEGORY_DETAIL,
+  GOODS_PUBLISH_CATEGORY_IS_OPEN,
+  GOODS_PUBLISH_COMMIT_DETAIL,
   GOODS_PUBLISH_COST_TEMPLATE_LIST,
+  GOODS_PUBLISH_CREATE_DRAFT,
+  GOODS_PUBLISH_EDIT_DRAFT,
+  GOODS_PUBLISH_QUERY_DECORATION,
+  GOODS_PUBLISH_QUERY_SPEC_BY_NAME,
+  GOODS_PUBLISH_QUERY_SPEC_NAME_LIST,
+  GOODS_PUBLISH_SAVE_DECORATION,
   GOODS_PUBLISH_SUBMIT,
   GOODS_PUBLISH_TEMPLATE,
+  GOODS_PUBLISH_UPLOAD_SIGNATURE,
 } from '../../src/adapter/endpoints/goods-publish.js';
 import { createLiveMerchantDraftEditor } from '../../src/adapter/goods-publish/merchant-draft-editor.js';
 import { mergeDynamicPropertyTemplate } from '../../src/adapter/goods-publish/property-template.js';
@@ -24,7 +34,6 @@ import { publishGoods, publishGoodsFromLink } from '../../src/services/goods-pub
 import { prepareEditPayload, verifyDraftDetail } from '../../src/services/goods-publish/draft-guard.js';
 import {
   convergeDynamicProperties,
-  fullCountDiscountPayloadValue,
 } from '../../src/services/goods-publish/draft-planner.js';
 import { createSourceProductFetcher } from '../../src/services/goods-publish/source-product-fetcher.js';
 import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
@@ -303,149 +312,180 @@ function makeFakeLogger() {
   return { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 }
 
-function toOutgoingProperties(propertyPlan = []) {
-  return propertyPlan.flatMap((property) =>
-    (property.values ?? []).map((value) => ({
-      template_module_id: property.templateModuleId,
-      template_pid: property.templatePid,
-      pid: property.pid,
-      vid: value.vid ?? null,
-      value: value.value ?? '',
-    })),
-  );
-}
-
-function buildOutgoingSkus(skuPricing, uploadedSkuPreviewPlan) {
-  const previewByColor = new Map(
-    (uploadedSkuPreviewPlan ?? []).map((item) => [String(item.merchantColor).trim(), item.uploadedImageUrl]),
-  );
-  return (skuPricing ?? []).map((sku) => {
-    const colorEntry = Object.entries(sku.specValues ?? {}).filter(([name]) => /颜色|花色/.test(name));
-    const color = colorEntry.length === 1 ? String(colorEntry[0][1]).trim() : '';
-    const thumbUrl = previewByColor.get(color) ?? '';
-    return {
-      spec: Object.values(sku.specValues ?? {}),
-      multi_price: Math.round(Number(sku.groupPrice) * 100),
-      price: Math.round(Number(sku.singlePrice) * 100),
-      quantity: sku.stock,
-      ...(thumbUrl ? { thumb_url: thumbUrl } : {}),
-    };
-  });
-}
-
-function createMemoryDraftSessionHarness({
+function createApiDraftHarness({
   order,
   readDynamicTemplateImpl,
-  disableSizeChartImpl,
-  saveDraftOverride,
+  uploadCarouselImpl,
   editPayloadOverride,
   draftDetailResponse,
 } = {}) {
   const spies = {
-    fillBaseAndMedia: vi.fn(),
-    readDynamicTemplate: vi.fn(),
-    fillDependentProperties: vi.fn(),
-    disableSizeChart: vi.fn(),
-    fillFullCountDiscount: vi.fn(),
-    saveDraft: vi.fn(),
+    readApiDynamicTemplate: vi.fn(),
+    uploadCarousel: vi.fn(),
+    uploadSkuPreviews: vi.fn(),
+    uploadDetail: vi.fn(),
+    preparePayload: vi.fn(),
+    editDraft: vi.fn(),
+    saveDecoration: vi.fn(),
+    createDraft: vi.fn(),
   };
 
-  function createDraftSession({ draft }) {
-    const state = { goods_name: '', gallery: [], skus: [], goods_properties: [], two_pieces_discount: undefined };
-    return {
-      async fillBaseAndMedia({ source, pricingPlan, propertyPlan, skuPreviewPlan }) {
-        order?.push('fillBaseAndMedia');
-        const uploadedSkuPreviewPlan = (skuPreviewPlan ?? []).map((item, idx) => ({
-          merchantColor: item.merchantColor,
-          uploadedImageUrl: `https://img.pddpic.com/uploaded-${idx + 1}.jpg`,
-        }));
-        state.goods_name = source.goodsName;
-        state.gallery = [...(source.carousel ?? [])];
-        state.skus = buildOutgoingSkus(pricingPlan?.skuPricing, uploadedSkuPreviewPlan);
-        state.goods_properties = toOutgoingProperties(propertyPlan);
-        spies.fillBaseAndMedia({ source, pricingPlan, propertyPlan, skuPreviewPlan, uploadedSkuPreviewPlan });
-        return { uploadedSkuPreviewPlan };
-      },
-      async readDynamicTemplate(currentTemplate) {
-        order?.push('readDynamicTemplate');
-        const res = readDynamicTemplateImpl
-          ? await readDynamicTemplateImpl(currentTemplate)
-          : currentTemplate;
-        spies.readDynamicTemplate(currentTemplate, res);
-        return res;
-      },
-      async fillDependentProperties(dependentPlan) {
-        order?.push('fillDependentProperties');
-        spies.fillDependentProperties(dependentPlan);
-        state.goods_properties.push(...toOutgoingProperties(dependentPlan));
-      },
-      async disableSizeChart() {
-        order?.push('disableSizeChart');
-        const res = disableSizeChartImpl ? await disableSizeChartImpl() : { changed: false, disabled: true };
-        spies.disableSizeChart(res);
-        return res;
-      },
-      async fillFullCountDiscount(rate) {
-        order?.push('fillFullCountDiscount');
-        const payloadValue = fullCountDiscountPayloadValue(rate);
-        state.two_pieces_discount = payloadValue;
-        const res = { rate, displayValue: (payloadValue / 10).toFixed(1), payloadValue };
-        spies.fillFullCountDiscount(rate, res);
-        return res;
-      },
-      async saveDraft(saveOptions) {
-        order?.push('saveDraft');
-        spies.saveDraft(saveOptions);
-        if (saveDraftOverride) return saveDraftOverride(saveOptions);
+  let specIdSeq = 0;
+  const state = {
+    savedPayload: null,
+    savedDecorationFloors: [],
+  };
 
-        let body = {
-          goods_name: state.goods_name,
-          gallery: state.gallery,
-          skus: state.skus,
-          goods_properties: state.goods_properties,
-          ...(state.two_pieces_discount != null ? { two_pieces_discount: state.two_pieces_discount } : {}),
-        };
-        if (editPayloadOverride) {
-          body = typeof editPayloadOverride === 'function'
-            ? editPayloadOverride(body)
-            : { ...body, ...editPayloadOverride };
-        }
-        const prepared = saveOptions.prepareEditPayload(JSON.stringify(body), {
-          costTemplateId: saveOptions.costTemplateId,
-          expectedCostTemplateId: saveOptions.costTemplateId,
-          expectedSkuPricing: saveOptions.expectedSkuPricing,
-          expectedPropertyPlan: saveOptions.expectedPropertyPlan,
-          expectedSkuPreviewPlan: saveOptions.expectedSkuPreviewPlan,
-          expectedFullCountDiscountRate: saveOptions.expectedFullCountDiscountRate,
-          strictPayload: Boolean(saveOptions.strictPayload),
-        });
-        const detail = typeof draftDetailResponse === 'function'
-          ? await draftDetailResponse(prepared.body)
-          : (draftDetailResponse ?? {
-            success: true,
-            error_code: 1000000,
-            result: {
-              goods_name: prepared.body.goods_name,
-              cost_template_id: prepared.body.cost_template_id,
-              gallery: prepared.body.gallery,
-              ...(prepared.body.two_pieces_discount != null
-                ? { two_pieces_discount: prepared.body.two_pieces_discount }
-                : {}),
-            },
-          });
-        const verification = saveOptions.verifyDraftDetail(detail, {
-          goodsCommitId: draft.goodsCommitId,
-          expectedCostTemplateId: saveOptions.costTemplateId,
-          expectedFullCountDiscountRate: saveOptions.expectedFullCountDiscountRate,
-          strictVerify: Boolean(saveOptions.strictVerify),
-        });
-        return { success: true, payload_validation: prepared.validation?.summary ?? null, verification };
-      },
-      async checkRiskControl() {},
-    };
+  function handleEndpoint(spec, params) {
+    if (spec === GOODS_PUBLISH_CATEGORY_DETAIL) {
+      return {
+        success: true,
+        errorCode: 0,
+        result: {
+          id: Number(params?.cat_id || 1003),
+          cat_id_1: 1001,
+          cat_id_2: 1002,
+          cat_id_3: Number(params?.cat_id || 1003),
+          cat_id_4: 0,
+          cat_id_1_name: '服饰',
+          cat_id_2_name: '女装',
+          cat_id_3_name: 'T恤',
+          cat_id_4_name: '',
+          cat_qualification_detail: { inValid: false },
+        },
+      };
+    }
+    if (spec === GOODS_PUBLISH_CATEGORY_IS_OPEN) {
+      return { success: true, errorCode: 0, result: { [params?.cat_id ?? 1003]: true } };
+    }
+    if (spec === GOODS_PUBLISH_CREATE_DRAFT) {
+      state.savedPayload = null;
+      spies.createDraft(params);
+      return { success: true, errorCode: 0, result: { goods_commit_id: '7001', goods_id: '5001' } };
+    }
+    if (spec === GOODS_PUBLISH_TEMPLATE && state.savedPayload) {
+      const properties = state.savedPayload.goods_properties.map((entry) => ({
+        ...makeRawProperty(entry.template_pid, entry.pid, entry.ref_pid, '测试属性', []),
+        goods_properties: [entry],
+      }));
+      return { success: true, result: makeRawTemplate(properties) };
+    }
+    if (spec === GOODS_PUBLISH_QUERY_SPEC_NAME_LIST) {
+      return {
+        success: true,
+        errorCode: 0,
+        result: [
+          { id: 8640, label: '颜色', key: 'type1', is_recommended: true },
+          { id: 8641, label: '颜色分类', key: 'type1', is_recommended: true },
+          { id: 1445193069, label: '尺码', key: 'type2', is_recommended: true },
+        ],
+      };
+    }
+    if (spec === GOODS_PUBLISH_QUERY_SPEC_BY_NAME) {
+      specIdSeq += 1;
+      return { success: true, errorCode: 0, result: 31958274900 + specIdSeq };
+    }
+    if (spec === GOODS_PUBLISH_UPLOAD_SIGNATURE) {
+      return { success: true, error_code: 1000000, result: { signature: 'TEST_SIGN' } };
+    }
+    if (spec === GOODS_PUBLISH_EDIT_DRAFT) {
+      order?.push('editDraft');
+      state.savedPayload = params?.payload ?? null;
+      spies.editDraft(params);
+      return { success: true, errorCode: 0, result: true };
+    }
+    if (spec === GOODS_PUBLISH_SAVE_DECORATION) {
+      order?.push('saveDecoration');
+      state.savedDecorationFloors = Array.isArray(params?.decoration_floor_list)
+        ? params.decoration_floor_list
+        : [];
+      spies.saveDecoration(params);
+      return { success: true, errorCode: 0, result: true };
+    }
+    if (spec === GOODS_PUBLISH_QUERY_DECORATION) {
+      order?.push('queryDecoration');
+      return { success: true, errorCode: 0, result: { floor_list: state.savedDecorationFloors } };
+    }
+    if (spec === GOODS_PUBLISH_COMMIT_DETAIL) {
+      order?.push('commitDetail');
+      if (typeof draftDetailResponse === 'function') {
+        return draftDetailResponse(state.savedPayload);
+      }
+      if (draftDetailResponse !== undefined) {
+        return draftDetailResponse;
+      }
+      const saved = state.savedPayload ?? {};
+      return {
+        success: true,
+        error_code: 1000000,
+        result: {
+          id: saved.goods_commit_id ?? '7001',
+          goods_name: saved.goods_name ?? '',
+          cost_template_id: saved.cost_template_id ?? null,
+          galleries: Array.isArray(saved.gallery) ? saved.gallery : [],
+          sku: Array.isArray(saved.skus) ? saved.skus : [],
+          ...(saved.two_pieces_discount != null ? { two_pieces_discount: saved.two_pieces_discount } : {}),
+          size_spec_id: saved.size_spec_id ?? null,
+        },
+      };
+    }
+    return undefined;
   }
 
-  return { spies, createDraftSession };
+  const editorHooks = {
+    readApiDynamicTemplate: async ({ currentTemplate, currentPlan }) => {
+      order?.push('readApiDynamicTemplate');
+      const res = readDynamicTemplateImpl
+        ? await readDynamicTemplateImpl(currentTemplate, currentPlan)
+        : currentTemplate;
+      spies.readApiDynamicTemplate(currentTemplate, res, currentPlan);
+      return res;
+    },
+    uploadCarousel: async (urls, opts) => {
+      order?.push('uploadCarousel');
+      const res = uploadCarouselImpl
+        ? await uploadCarouselImpl(urls, opts)
+        : {
+          uploaded: (urls ?? []).map((url, idx) => ({ sourceIndex: idx, url, width: 800, height: 800 })),
+          warnings: [],
+        };
+      spies.uploadCarousel(urls, res);
+      return res;
+    },
+    uploadSkuPreviews: async (previewPlan) => {
+      order?.push('uploadSkuPreviews');
+      const uploaded = (previewPlan ?? []).map((item, idx) => ({
+        merchantColor: item.merchantColor,
+        uploadedImageUrl: `https://img.pddpic.com/uploaded-${idx + 1}.jpg`,
+        width: 500,
+        height: 500,
+      }));
+      spies.uploadSkuPreviews(previewPlan, uploaded);
+      return uploaded;
+    },
+    uploadDetail: async (urls) => {
+      order?.push('uploadDetail');
+      const res = {
+        uploaded: (urls ?? []).map((url, idx) => ({ sourceIndex: idx, url, width: 750, height: 1000 })),
+        warnings: [],
+      };
+      spies.uploadDetail(urls, res);
+      return res;
+    },
+    preparePayload: (rawBody, opts) => {
+      order?.push('preparePayload');
+      let body = rawBody;
+      if (editPayloadOverride) {
+        body = typeof editPayloadOverride === 'function'
+          ? editPayloadOverride(body)
+          : { ...body, ...editPayloadOverride };
+      }
+      spies.preparePayload(body, opts);
+      return prepareEditPayload(body, opts);
+    },
+  };
+
+  return { spies, handleEndpoint, editorHooks };
 }
 
 async function makePublishCtx({
@@ -464,7 +504,7 @@ async function makePublishCtx({
   loadConsumerAuthState,
   deleteConsumerAuthState,
   openBrowserSession = true,
-  sessionHarnessOptions = {},
+  editorHarnessOptions = {},
   categoryResult = {
     root: '服饰',
     cates: ['服饰', '女装', 'T恤'],
@@ -507,6 +547,8 @@ async function makePublishCtx({
   }));
   const effectiveObserve = observePage ?? defaultObserve;
 
+  const editorHarness = createApiDraftHarness(editorHarnessOptions);
+
   const transport = createMemoryEndpointTransport({
     onEndpoint: async (spec, params, ctx) => {
       if (onEndpoint) {
@@ -514,8 +556,10 @@ async function makePublishCtx({
         if (override !== undefined) return override;
       }
       if (spec === GOODS_PUBLISH_COST_TEMPLATE_LIST) return { cost_template_list: costTemplates };
-      if (spec === GOODS_PUBLISH_TEMPLATE) return initialTemplate;
       if (spec === GOODS_PUBLISH_SUBMIT) return submitResponse;
+      const handled = editorHarness.handleEndpoint(spec, params);
+      if (handled !== undefined) return handled;
+      if (spec === GOODS_PUBLISH_TEMPLATE) return initialTemplate;
       throw new Error(`Unexpected endpoint spec: ${spec?.name}`);
     },
   });
@@ -540,8 +584,6 @@ async function makePublishCtx({
     },
   });
 
-  const sessionHarness = createMemoryDraftSessionHarness(sessionHarnessOptions);
-  const openCategoryDraft = vi.fn(async () => ({ goodsCommitId: '7001', goodsId: '5001' }));
   const categoryResolver = { resolve: vi.fn(async () => categoryResult) };
 
   const sourceFetcher = createSourceProductFetcher({
@@ -564,12 +606,14 @@ async function makePublishCtx({
   const draftEditor = createLiveMerchantDraftEditor({
     endpoint: baseCtx.client,
     mode: 'fixture',
-    openCategoryDraft,
     checkRisk: vi.fn(async () => {}),
     convergeDynamic: convergeDynamicProperties,
-    preparePayload: prepareEditPayload,
+    preparePayload: editorHarness.editorHooks.preparePayload,
     verifyDetail: verifyDraftDetail,
-    createDraftSession: sessionHarness.createDraftSession,
+    readApiDynamicTemplate: editorHarness.editorHooks.readApiDynamicTemplate,
+    uploadCarousel: editorHarness.editorHooks.uploadCarousel,
+    uploadSkuPreviews: editorHarness.editorHooks.uploadSkuPreviews,
+    uploadDetail: editorHarness.editorHooks.uploadDetail,
     log,
   });
 
@@ -589,8 +633,7 @@ async function makePublishCtx({
       acquireProxyLease: effectiveAcquireLease,
       observePage: effectiveObserve,
       categoryResolve: categoryResolver.resolve,
-      openCategoryDraft,
-      session: sessionHarness.spies,
+      editor: editorHarness.spies,
     },
   };
 }
@@ -1091,7 +1134,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
     });
   });
 
-  describe('5-round same-page dynamic property convergence', () => {
+  describe('5-round API dynamic property convergence', () => {
     it('always inspects dynamic property template once even with zero skipped initial properties', async () => {
       seedConsumerAccount();
       const { ctx, spies } = await makePublishCtx();
@@ -1099,8 +1142,8 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       const result = await publishGoodsFromLink(ctx, '123456');
 
       assert.equal(result.data.status, '草稿');
-      assert.equal(spies.session.readDynamicTemplate.mock.calls.length, 1);
-      assert.equal(spies.session.fillDependentProperties.mock.calls.length, 0);
+      assert.equal(spies.editor.readApiDynamicTemplate.mock.calls.length, 1);
+      assert.equal(spies.editor.editDraft.mock.calls.length, 1);
     });
 
     it('converges across 4 dependent property rounds plus stabilization check and sends full converged plan to save', async () => {
@@ -1124,7 +1167,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       let round = 0;
       const { ctx, spies } = await makePublishCtx({
         sourceGoodsCache: sourceCache,
-        sessionHarnessOptions: {
+        editorHarnessOptions: {
           readDynamicTemplateImpl: async (currentTemplate) => {
             const added = dynamicByRound[round++];
             if (!added) return currentTemplate;
@@ -1135,22 +1178,17 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
 
       const result = await publishGoodsFromLink(ctx, '123456');
 
-      assert.equal(spies.session.readDynamicTemplate.mock.calls.length, 5);
-      assert.equal(spies.session.fillDependentProperties.mock.calls.length, 4);
+      assert.equal(spies.editor.readApiDynamicTemplate.mock.calls.length, 5);
+      const [, prepareOpts] = spies.editor.preparePayload.mock.calls[0];
       assert.deepEqual(
-        spies.session.fillDependentProperties.mock.calls.map(([plan]) => plan.map((item) => item.name)),
-        [['材质'], ['成分含量'], ['风格'], ['领型']],
-      );
-      const savedOptions = spies.session.saveDraft.mock.calls[0][0];
-      assert.deepEqual(
-        savedOptions.expectedPropertyPlan.map((item) => item.name),
+        prepareOpts.expectedPropertyPlan.map((item) => item.name),
         ['面料俗称', '材质', '成分含量', '风格', '领型'],
       );
       assert.deepEqual(result.data.property_mapping, { mapped_count: 5, skipped_count: 0 });
       assert.deepEqual(result.warnings, []);
     });
 
-    it('fails with dynamic_property_template_unstable after 5 non-converging rounds before size-chart or save', async () => {
+    it('fails with dynamic_property_template_unstable after 5 non-converging rounds before media upload or save', async () => {
       const cached = makeNormalizedCachedSource({
         goodsProperties: [
           { name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' },
@@ -1173,7 +1211,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       let round = 0;
       const { ctx, spies } = await makePublishCtx({
         sourceGoodsCache: sourceCache,
-        sessionHarnessOptions: {
+        editorHarnessOptions: {
           readDynamicTemplateImpl: async (currentTemplate) => {
             const added = dynamicByRound[round++];
             return mergeDynamicPropertyTemplate(currentTemplate, [{ templateModuleId: 8001, ...added }]);
@@ -1189,19 +1227,17 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           && err.detail?.issues?.includes('dynamic_property_template_unstable'),
       );
 
-      assert.equal(spies.session.readDynamicTemplate.mock.calls.length, 5);
-      assert.equal(spies.session.fillDependentProperties.mock.calls.length, 5);
-      assert.equal(spies.session.disableSizeChart.mock.calls.length, 0);
-      assert.equal(spies.session.fillFullCountDiscount.mock.calls.length, 0);
-      assert.equal(spies.session.saveDraft.mock.calls.length, 0);
+      assert.equal(spies.editor.readApiDynamicTemplate.mock.calls.length, 5);
+      assert.equal(spies.editor.uploadCarousel.mock.calls.length, 0);
+      assert.equal(spies.editor.editDraft.mock.calls.length, 0);
       assert.notEqual(sourceCache.peek('123456'), null);
     });
 
-    it('fails closed on dynamic_property_template_invalid before size-chart or save', async () => {
+    it('fails closed on dynamic_property_template_invalid before media upload or save', async () => {
       const invalidCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
       const { ctx, spies } = await makePublishCtx({
         sourceGoodsCache: invalidCache,
-        sessionHarnessOptions: {
+        editorHarnessOptions: {
           readDynamicTemplateImpl: async () => ({
             ok: false,
             issues: ['dynamic_property_template_invalid'],
@@ -1217,16 +1253,16 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           && err.code === 'E_BUSINESS'
           && err.detail?.issues?.includes('dynamic_property_template_invalid'),
       );
-      assert.equal(spies.session.disableSizeChart.mock.calls.length, 0);
-      assert.equal(spies.session.saveDraft.mock.calls.length, 0);
+      assert.equal(spies.editor.uploadCarousel.mock.calls.length, 0);
+      assert.equal(spies.editor.editDraft.mock.calls.length, 0);
       assert.notEqual(invalidCache.peek('123456'), null);
     });
 
-    it('fails closed on an unmapped newly revealed required property before size-chart or save', async () => {
+    it('fails closed on an unmapped newly revealed required property before media upload or save', async () => {
       const missingReqCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
       const { ctx, spies } = await makePublishCtx({
         sourceGoodsCache: missingReqCache,
-        sessionHarnessOptions: {
+        editorHarnessOptions: {
           readDynamicTemplateImpl: async (currentTemplate) => ({
             ok: true,
             issues: [],
@@ -1245,8 +1281,8 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           && err.code === 'E_BUSINESS'
           && err.detail?.issues?.includes('required_property_unmapped'),
       );
-      assert.equal(spies.session.disableSizeChart.mock.calls.length, 0);
-      assert.equal(spies.session.saveDraft.mock.calls.length, 0);
+      assert.equal(spies.editor.uploadCarousel.mock.calls.length, 0);
+      assert.equal(spies.editor.editDraft.mock.calls.length, 0);
       assert.notEqual(missingReqCache.peek('123456'), null);
     });
 
@@ -1266,7 +1302,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.deepEqual(partialResult.warnings, ['property_mapping_partial']);
     });
 
-    it('stops before fillBaseAndMedia when initial template has an unmapped important property', async () => {
+    it('stops before populateAndSaveDraft when initial template has an unmapped important property', async () => {
       const cache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
       const { ctx, spies } = await makePublishCtx({
         sourceGoodsCache: cache,
@@ -1282,13 +1318,13 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           && err.code === 'E_BUSINESS'
           && err.detail?.issues?.includes('important_property_unmapped'),
       );
-      assert.equal(spies.session.fillBaseAndMedia.mock.calls.length, 0);
-      assert.equal(spies.session.saveDraft.mock.calls.length, 0);
+      assert.equal(spies.editor.uploadCarousel.mock.calls.length, 0);
+      assert.equal(spies.editor.editDraft.mock.calls.length, 0);
     });
   });
 
   describe('strict outbound payload check, draft verification, and deferred v4 cache cleanup', () => {
-    it('enforces save-phase ordering and strict payload expectations, keeping draftOnly safe from submit', async () => {
+    it('enforces API save-phase ordering and strict payload expectations, keeping draftOnly safe from submit', async () => {
       const order = [];
       const sourceCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
       const { ctx, transport, spies } = await makePublishCtx({
@@ -1298,9 +1334,8 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         ],
         sourceGoodsCache: sourceCache,
         fullCountDiscountRate: 0.88,
-        sessionHarnessOptions: {
+        editorHarnessOptions: {
           order,
-          disableSizeChartImpl: async () => ({ changed: true, disabled: true }),
           draftDetailResponse: { success: false, error_code: 5000 },
         },
       });
@@ -1308,19 +1343,23 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       const result = await publishGoodsFromLink(ctx, '123456', { draftOnly: true, costTemplateId: '3002' });
 
       assert.deepEqual(order, [
-        'fillBaseAndMedia',
-        'readDynamicTemplate',
-        'disableSizeChart',
-        'fillFullCountDiscount',
-        'saveDraft',
+        'readApiDynamicTemplate',
+        'uploadCarousel',
+        'uploadSkuPreviews',
+        'uploadDetail',
+        'preparePayload',
+        'editDraft',
+        'saveDecoration',
+        'queryDecoration',
+        'commitDetail',
       ]);
-      assert.equal(spies.session.fillFullCountDiscount.mock.calls[0][0], 0.88);
-      const [saveOpts] = spies.session.saveDraft.mock.calls[0];
-      assert.equal(saveOpts.costTemplateId, 3002);
-      assert.equal(saveOpts.strictPayload, true);
-      assert.equal(saveOpts.strictVerify, true);
-      assert.equal(saveOpts.expectedFullCountDiscountRate, 0.88);
-      assert.deepEqual(saveOpts.expectedSkuPricing, [
+      const [editBody, prepareOpts] = spies.editor.preparePayload.mock.calls[0];
+      assert.equal(editBody.two_pieces_discount, 88);
+      assert.equal(editBody.size_spec_id, null);
+      assert.equal(prepareOpts.costTemplateId, 3002);
+      assert.equal(prepareOpts.strictPayload, true);
+      assert.equal(prepareOpts.expectedFullCountDiscountRate, 0.88);
+      assert.deepEqual(prepareOpts.expectedSkuPricing, [
         {
           sourceSkuId: 'sku-w',
           specValues: { 颜色: '白色' },
@@ -1338,9 +1377,9 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           stock: 0,
         },
       ]);
-      assert.deepEqual(saveOpts.expectedSkuPreviewPlan, [
-        { merchantColor: '白色', uploadedImageUrl: 'https://img.pddpic.com/uploaded-1.jpg' },
-        { merchantColor: '黑色', uploadedImageUrl: 'https://img.pddpic.com/uploaded-2.jpg' },
+      assert.deepEqual(prepareOpts.expectedSkuPreviewPlan, [
+        { merchantColor: '白色', uploadedImageUrl: 'https://img.pddpic.com/uploaded-1.jpg', width: 500, height: 500 },
+        { merchantColor: '黑色', uploadedImageUrl: 'https://img.pddpic.com/uploaded-2.jpg', width: 500, height: 500 },
       ]);
 
       assert.equal(result.data.status, '草稿');
@@ -1351,11 +1390,32 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.notEqual(sourceCache.peek('123456'), null);
     });
 
+    it('reports the price spread warning once in the publish result', async () => {
+      const source = makeNormalizedCachedSource();
+      source.skus[0].sourcePriceCents = 100;
+      const { ctx } = await makePublishCtx({ sourceGoodsCache: createMemorySourceCache({ 123456: source }) });
+      const result = await publishGoodsFromLink(ctx, '123456');
+      assert.deepEqual(result.warnings, ['SKU price ratio 16.0 exceeds limit 5']);
+    });
+
+    it('blocks confirmed submission when the saved template lost a planned property', async () => {
+      const { ctx, transport } = await makePublishCtx({
+        sourceGoodsCache: createMemorySourceCache({ 123456: makeNormalizedCachedSource() }),
+        onEndpoint: (spec) => spec === GOODS_PUBLISH_TEMPLATE ? makeRawTemplate() : undefined,
+      });
+      await assert.rejects(
+        publishGoodsFromLink(ctx, '123456', { draftOnly: false }),
+        (err) => err.code === 'E_BUSINESS' && err.detail?.issue === 'saved_goods_property_mismatch',
+      );
+      assert.equal(transport.calls.some((call) => call.spec === GOODS_PUBLISH_EDIT_DRAFT), true);
+      assert.equal(transport.calls.some((call) => call.spec === GOODS_PUBLISH_SUBMIT), false);
+    });
+
     it('fails strict draft detail verification when available response confirms missing fields and retains v4 cache', async () => {
       const sourceCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
       const { ctx, transport } = await makePublishCtx({
         sourceGoodsCache: sourceCache,
-        sessionHarnessOptions: {
+        editorHarnessOptions: {
           draftDetailResponse: {
             success: true,
             error_code: 1000000,
@@ -1376,14 +1436,14 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.notEqual(sourceCache.peek('123456'), null);
     });
 
-    it('retains v4 cache when strict save payload fails, reuses cache on retry without scraping, and clears cache after draft success', async () => {
+    it('retains v4 cache when strict save payload fails, reuses cache on retry without scraping, and retains cache after draft success', async () => {
       seedConsumerAccount();
       const sourceCache = createMemorySourceCache();
       const beforeRepoState = captureRepoIsolationState('123456');
 
       const fail = await makePublishCtx({
         sourceGoodsCache: sourceCache,
-        sessionHarnessOptions: {
+        editorHarnessOptions: {
           editPayloadOverride: { goods_properties: [] },
         },
       });
@@ -1512,7 +1572,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           && err.detail?.issues?.includes('source_properties_missing'),
       );
       assert.equal(missingProps.spies.categoryResolve.mock.calls.length, 0);
-      assert.equal(missingProps.spies.openCategoryDraft.mock.calls.length, 0);
+      assert.equal(missingProps.spies.editor.createDraft.mock.calls.length, 0);
 
       const missingColorCache = createMemorySourceCache({
         123456: makeNormalizedCachedSource({
@@ -1537,7 +1597,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           && err.detail?.issues?.includes('sku_preview_color_dimension_missing'),
       );
       assert.equal(missingColor.spies.categoryResolve.mock.calls.length, 0);
-      assert.equal(missingColor.spies.openCategoryDraft.mock.calls.length, 0);
+      assert.equal(missingColor.spies.editor.createDraft.mock.calls.length, 0);
     });
 
     it('stops invalid pricing plan and invalid fullCountDiscountRate before category resolution and draft creation', async () => {
@@ -1552,7 +1612,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           && err.detail?.issues?.includes('pricing_plan_invalid'),
       );
       assert.equal(badRef.spies.categoryResolve.mock.calls.length, 0);
-      assert.equal(badRef.spies.openCategoryDraft.mock.calls.length, 0);
+      assert.equal(badRef.spies.editor.createDraft.mock.calls.length, 0);
 
       const validCache = createMemorySourceCache({
         123456: makeNormalizedCachedSource(),
@@ -1563,7 +1623,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         (err) => err instanceof PddCliError && err.code === 'E_CONFIG_INVALID',
       );
       assert.equal(badDiscount.spies.categoryResolve.mock.calls.length, 0);
-      assert.equal(badDiscount.spies.openCategoryDraft.mock.calls.length, 0);
+      assert.equal(badDiscount.spies.editor.createDraft.mock.calls.length, 0);
     });
   });
 
@@ -1743,7 +1803,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         assert.equal(JSON.stringify(caught).includes('secret-detail-url'), false, fileName);
         assert.equal(harness.transport.calls.length, 0, fileName);
         assert.equal(harness.spies.categoryResolve.mock.calls.length, 0, fileName);
-        assert.equal(harness.spies.openCategoryDraft.mock.calls.length, 0, fileName);
+        assert.equal(harness.spies.editor.createDraft.mock.calls.length, 0, fileName);
         assert.equal(harness.browserPort.launches.length, 0, fileName);
         assert.equal(harness.browserPort.derivedContexts.length, 0, fileName);
       }
@@ -1795,6 +1855,26 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           && err.detail?.source_cached === false,
       );
       assert.equal(readFileSync(validFile, 'utf8'), raw);
+    });
+
+    it('propagates partial carousel warnings returned from API media upload into publish warnings', async () => {
+      const dir = makeTempSourceDir();
+      const validFile = join(dir, 'warn-source.json');
+      writeFileSync(validFile, JSON.stringify(makeNormalizedCachedSource()), 'utf8');
+
+      const harness = await makePublishCtx({
+        openBrowserSession: false,
+        editorHarnessOptions: {
+          uploadCarouselImpl: async (urls) => ({
+            uploaded: (urls ?? []).map((url, idx) => ({ sourceIndex: idx, url, width: 800, height: 800 })),
+            warnings: ['carousel_image_download_partial', 'carousel_image_upload_partial'],
+          }),
+        },
+      });
+      const result = await publishGoods(harness.ctx, { sourceFile: validFile });
+      assert.equal(result.data.status, '草稿');
+      assert.ok(result.warnings.includes('carousel_image_download_partial'));
+      assert.ok(result.warnings.includes('carousel_image_upload_partial'));
     });
   });
 });

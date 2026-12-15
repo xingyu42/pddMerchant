@@ -138,9 +138,9 @@ function registerOtherUpdates(goodsUpdate, wireAction) {
 function registerPublishing(goods, wireAction) {
   const publishCommand = goods
     .command('publish')
-    .description('从 PDD 商品链接或本地结构化货源 JSON 文件上货（默认创建草稿，--confirm 提交发布）')
+    .description('从 PDD 商品链接或结构化货源 JSON（本地文件或 stdin）上货（默认创建草稿，--confirm 提交发布）')
     .addOption(new Option('--url <url>', '源商品链接或纯数字 goods_id（与 --source-file 互斥）').conflicts('sourceFile'))
-    .addOption(new Option('--source-file <file>', '本地结构化货源 JSON 文件路径（按当前工作目录解析，与 --url 互斥）').conflicts('url'))
+    .addOption(new Option('--source-file <file|->', '结构化货源 JSON 文件路径（按当前工作目录解析）或 -（从 stdin 读取，与 --url 互斥）').conflicts('url'))
     .option('--confirm', '直接提交发布（默认仅创建草稿）')
     .option('--cost-template <id>', '运费模板 ID（默认取第一个）');
   preserveParseErrorCommand(publishCommand);

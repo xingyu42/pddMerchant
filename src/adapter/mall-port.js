@@ -1,9 +1,7 @@
-import { detectLiveMallContext, listMalls, SWITCHER_TRIGGER_SELECTORS } from './mall-reader.js';
+import { detectLiveMallContext, listMalls } from './mall-reader.js';
 import { switchTo } from './mall-writer.js';
 
-export { SWITCHER_TRIGGER_SELECTORS };
-
-/** Create a Live MallPort using the 6-layer browser probe chain and strict ID validation. */
+/** Create a Live MallPort backed by page-api and browser state detection. */
 export function createLiveMallPort() {
   return Object.freeze({
     detectCurrentMall: (target, opts) => detectLiveMallContext(target, opts),

@@ -1,6 +1,10 @@
 import { describe, it } from 'vitest';
 import assert from 'node:assert/strict';
-import { splitProductImages } from '../../src/adapter/goods-publish/source-scraper.js';
+import {
+  observeSourceGoodsPage,
+  parseSkuText,
+  splitProductImages,
+} from '../../src/adapter/goods-publish/source-scraper.js';
 
 const PAGE_FIXTURE = [
   { url: 'https://img.pddpic.com/mms-goods-image/2026-09-16/6a391bea.jpeg.a.jpeg?imageMogr2/quality/90', lazy: false, width: 768, height: 768, top: 300 },
@@ -51,5 +55,166 @@ describe('splitProductImages', () => {
     });
     assert.deepEqual(split.carousel, ['https://img.pddpic.com/mms-goods-image/c.png']);
     assert.deepEqual(split.detailImgs, []);
+  });
+});
+
+function runWithMockDom(rawData, fn) {
+  const prev = {
+    rawData: globalThis.rawData,
+    document: globalThis.document,
+    location: globalThis.location,
+    window: globalThis.window,
+  };
+  globalThis.rawData = rawData;
+  globalThis.location = { href: 'https://mobile.yangkeduo.com/goods.html?goods_id=1005333809171' };
+  globalThis.window = { scrollY: 0 };
+  globalThis.document = {
+    body: { innerText: '女童睡衣套装 ¥39.4' },
+    images: [],
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      for (const [key, value] of Object.entries(prev)) {
+        if (value === undefined) delete globalThis[key];
+        else globalThis[key] = value;
+      }
+    });
+}
+
+function makeMockSourcePage() {
+  return {
+    url: () => 'https://mobile.yangkeduo.com/goods.html?goods_id=1005333809171',
+    goto: async () => {},
+    waitForResponse: async () => null,
+    waitForSelector: async () => null,
+    waitForTimeout: async () => {},
+    locator: () => ({ first: () => ({ isVisible: async () => false }) }),
+    evaluate: async (pageFn, arg) => pageFn(arg),
+  };
+}
+
+describe('source-scraper spec ID preservation & parseSkuText', () => {
+  it('derives skuDimensions with specKeyId and specValueId from raw skus[].specs', async () => {
+    const rawData = {
+      store: {
+        initDataObj: {
+          goods: {
+            goodsID: '1005333809171',
+            goodsName: '女童睡衣套装',
+            catID: 15021,
+            linePrice: '44.8',
+            skus: [
+              {
+                skuID: '1965491477268',
+                groupPrice: '39.4',
+                normalPrice: '43.8',
+                quantity: 1000,
+                thumbUrl: 'https://img.pddpic.com/yellow.jpg',
+                specs: [
+                  { spec_key: '颜色分类', spec_value: '黄色', spec_key_id: 121, spec_value_id: 49755 },
+                  { spec_key: '参考分类', spec_value: '90', spec_key_id: 405, spec_value_id: 1445166768 },
+                ],
+              },
+              {
+                skuID: '1965491477269',
+                groupPrice: '39.4',
+                normalPrice: '43.8',
+                quantity: 1000,
+                thumbUrl: 'https://img.pddpic.com/yellow.jpg',
+                specs: [
+                  { spec_key: '颜色分类', spec_value: '黄色', spec_key_id: 121, spec_value_id: 49755 },
+                  { spec_key: '参考分类', spec_value: '100', spec_key_id: 405, spec_value_id: 1445174379 },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    };
+
+    const result = await runWithMockDom(rawData, () =>
+      observeSourceGoodsPage(makeMockSourcePage(), '1005333809171', { simulate: false }),
+    );
+    const decoded = result.observation._decodedSkuSource;
+    assert.deepEqual(decoded.skuDimensions, [
+      {
+        name: '颜色分类',
+        specKeyId: '121',
+        values: [{ id: '49755', text: '黄色' }],
+      },
+      {
+        name: '参考分类',
+        specKeyId: '405',
+        values: [
+          { id: '1445166768', text: '90' },
+          { id: '1445174379', text: '100' },
+        ],
+      },
+    ]);
+    assert.deepEqual(decoded.skus[0].specs, [
+      { name: '颜色分类', text: '黄色', specKeyId: '121', specValueId: '49755' },
+      { name: '参考分类', text: '90', specKeyId: '405', specValueId: '1445166768' },
+    ]);
+  });
+
+  it('enriches nested skuDimensions with specKeyId and specValueId when present on raw skus[].specs', async () => {
+    const rawData = {
+      goods: {
+        goodsID: '1005333809171',
+        goodsName: '女童睡衣套装',
+        catID: 15021,
+        linePrice: '44.8',
+        skuDimensions: [
+          { name: '颜色分类', values: [{ text: '黄色' }] },
+          { name: '参考分类', values: [{ text: '90' }, { text: '100' }] },
+        ],
+        skus: [
+          {
+            skuID: '1',
+            groupPrice: '39.4',
+            normalPrice: '43.8',
+            quantity: 10,
+            specs: [
+              { spec_key: '颜色分类', spec_value: '黄色', spec_key_id: '121', spec_value_id: '49755' },
+              { spec_key: '参考分类', spec_value: '90', spec_key_id: '405', spec_value_id: '1445166768' },
+            ],
+          },
+          {
+            skuID: '2',
+            groupPrice: '39.4',
+            normalPrice: '43.8',
+            quantity: 10,
+            specs: [
+              { spec_key: '颜色分类', spec_value: '黄色', spec_key_id: '121', spec_value_id: '49755' },
+              { spec_key: '参考分类', spec_value: '100', spec_key_id: '405', spec_value_id: '1445174379' },
+            ],
+          },
+        ],
+      },
+    };
+
+    const result = await runWithMockDom(rawData, () =>
+      observeSourceGoodsPage(makeMockSourcePage(), '1005333809171', { simulate: false }),
+    );
+    const decoded = result.observation._decodedSkuSource;
+    assert.equal(decoded.skuDimensions[0].specKeyId, '121');
+    assert.equal(decoded.skuDimensions[0].values[0].id, '49755');
+    assert.equal(decoded.skuDimensions[1].specKeyId, '405');
+    assert.deepEqual(decoded.skuDimensions[1].values, [
+      { id: '1445166768', text: '90' },
+      { id: '1445174379', text: '100' },
+    ]);
+  });
+
+  it('parseSkuText recognizes 参考分类, 身高, 码数, and 色系 labels', () => {
+    const dims = parseSkuText('颜色分类\n黄色\n参考分类\n90\n100\n110');
+    assert.deepEqual(dims, [
+      { name: '颜色分类', values: ['黄色'] },
+      { name: '参考分类', values: ['90', '100', '110'] },
+    ]);
   });
 });

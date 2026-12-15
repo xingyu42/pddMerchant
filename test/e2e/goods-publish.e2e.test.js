@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from 'vitest';
 import { DATA_DIR, SCRAPE_COOLDOWN_PATH } from '../../src/infra/paths.js';
 import { COST_TEMPLATE_VIEW_FIELDS } from '../../src/services/views/goods.js';
@@ -13,7 +15,12 @@ import {
   createSyntheticPublishProperty,
   createSyntheticPublishSource,
 } from '../fixtures/test-data.js';
-import { runCli } from '../helpers/isolated-cli.js';
+import { createCliSandbox, runCli } from '../helpers/isolated-cli.js';
+import { DEFAULT_ACCOUNT, seedDb } from '../helpers/seed-db.js';
+
+const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
+const cliPath = join(projectRoot, 'bin', 'pdd.js');
+const preloadUrl = new URL('../helpers/offline-preload.js', import.meta.url).href;
 
 function snapshotDir(dirPath) {
   if (!existsSync(dirPath)) return null;
@@ -255,6 +262,100 @@ describe('goods templates and goods publish fixture E2E', () => {
       assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
     } finally {
       rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('publishes from piped stdin via --source-file - and rejects invalid stdin before cost_template', () => {
+    const fixtures = {
+      ...createFactFixtures(),
+      ...createPublishFixtures({
+        'goods-publish/source.json': { __throws: true, __error: { code: 'E_BUSINESS', message: 'must not scrape source' } },
+      }),
+    };
+    const payload = `\uFEFF${JSON.stringify(createSyntheticPublishSource())}`;
+
+    const draftRun = runCli(
+      ['goods', 'publish', '--source-file', '-', '--cost-template', '3002'],
+      { fixtures, input: payload },
+    );
+    assert.equal(draftRun.status, 0, draftRun.stderr);
+    assert.equal(draftRun.envelope.command, 'goods.publish');
+    assertDataContractV2(draftRun.envelope.data, { entityFields: { '': PUBLISH_VIEW_FIELDS } });
+    assert.equal(draftRun.envelope.data.status, '草稿');
+    assert.equal(draftRun.envelope.data.source_goods_id, '123456');
+    assert.equal(draftRun.envelope.data.cost_template_id, '3002');
+
+    const submitRun = runCli(
+      ['goods', 'publish', '--source-file', '-', '--confirm'],
+      { fixtures, input: payload },
+    );
+    assert.equal(submitRun.status, 0, submitRun.stderr);
+    assert.equal(submitRun.envelope.data.status, '已提交');
+    assert.equal(submitRun.envelope.data.source_goods_id, '123456');
+
+    const badJson = runCli(
+      ['goods', 'publish', '--source-file', '-'],
+      { fixtures: createFactFixtures(), input: '{broken-json' },
+    );
+    assert.equal(badJson.status, 2);
+    assert.equal(badJson.envelope.error.code, 'E_SOURCE_FILE_INVALID');
+    assert.equal(badJson.envelope.error.detail?.stage, 'prepare_source');
+    assert.equal(badJson.envelope.error.detail?.reason, 'invalid_json');
+    assert.equal(badJson.envelope.meta.xhr_count, 0);
+
+    const invalidSource = runCli(
+      ['goods', 'publish', '--source-file', '-'],
+      {
+        fixtures: createFactFixtures(),
+        input: JSON.stringify(createSyntheticPublishSource({ goodsProperties: [] })),
+      },
+    );
+    assert.equal(invalidSource.status, 2);
+    assert.equal(invalidSource.envelope.error.code, 'E_SOURCE_FILE_INVALID');
+    assert.equal(invalidSource.envelope.error.detail?.stage, 'prepare_source');
+    assert.equal(invalidSource.envelope.meta.xhr_count, 0);
+  });
+
+  it('aborts stalled --source-file - stdin cleanly on --timeout with E_TIMEOUT and exits promptly', async () => {
+    const sandbox = createCliSandbox(createFactFixtures());
+    seedDb(sandbox.env.PDD_DB_PATH, {
+      accounts: [DEFAULT_ACCOUNT],
+      authStates: [{ slug: DEFAULT_ACCOUNT.slug, state: { cookies: [], origins: [] } }],
+    });
+    try {
+      const result = await new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          ['--import', preloadUrl, cliPath, '--timeout', '400', 'goods', 'publish', '--source-file', '-', '--json'],
+          { cwd: projectRoot, env: sandbox.env, windowsHide: true },
+        );
+        let stdout = '';
+        let stderr = '';
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+        child.stdout.on('data', (chunk) => { stdout += chunk; });
+        child.stderr.on('data', (chunk) => { stderr += chunk; });
+        const guard = setTimeout(() => {
+          child.kill();
+          reject(new Error(`stalled stdin did not abort in time; stdout=${stdout} stderr=${stderr}`));
+        }, 4000);
+        child.once('error', (err) => { clearTimeout(guard); reject(err); });
+        child.once('close', (status, signal) => {
+          clearTimeout(guard);
+          resolve({ status, signal, stdout, stderr });
+        });
+      });
+
+      assert.equal(result.signal, null);
+      assert.equal(result.status, 5, result.stderr);
+      const lines = result.stdout.trim().split(/\r?\n/);
+      assert.equal(lines.length, 1, `expected single JSON line; stdout=${result.stdout}`);
+      const envelope = JSON.parse(lines[0]);
+      assert.equal(envelope.ok, false);
+      assert.equal(envelope.error.code, 'E_TIMEOUT');
+      assert.equal(envelope.error.detail?.stage, 'prepare_source');
+    } finally {
+      sandbox.dispose();
     }
   });
 });

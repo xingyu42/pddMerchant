@@ -3,6 +3,7 @@
 > 基于真实商家后台页面抓取（2026-07-09）
 > URL: https://mms.pinduoduo.com/goods/goods_add/index
 > 测试类目：童装/婴儿装/亲子装 > T恤/打底衫
+> **状态说明**：本文档记录历史商家后台 DOM 表单结构调研；原 UI 表单自动填充路径已整体退役，当前 `goods publish` 统一走纯 API-first 流水线（参见 `docs/goods-publish-api-recon.md` 与 `.trellis/spec/services/goods-publish.md`）。
 
 ---
 
@@ -289,29 +290,31 @@
 
 ## 三、与现有代码的对照
 
+> 下表反映迁移至纯 API-first 流水线后的对应关系（原 DOM 表单填充模块已退役）。
+
 ### 3.1 已处理字段
 
-| 必填项 | merchant-draft-editor / draft-editor/* 实现 | 抓取字段 | 状态 |
+| 必填项 | 当前 API-first 实现 | 抓取字段 | 状态 |
 |--------|-------------------|---------|------|
-| 商品类目 | `selectCategory()` | — | ✅ 已处理 |
-| 商品标题 | `findFirst(SELECTORS.goodsTitle)` | `@e10` | ✅ 已处理 |
-| 主图（轮播图） | `uploadCarouselViaForm()` | `input[type="file"]` | ✅ 已处理 |
-| 商品规格价格 | `fillPrices()` → `fillSkuTableRows()` | `@e80`~`@e84` | ✅ 单 SKU / 已验证的颜色×尺码多 SKU |
-| 商品参考价 | `findFirst(SELECTORS.marketPrice)` | `@e85` | ✅ 已处理 |
+| 商品类目 | `openDraft()` (`category/detail` + `isOpenToMall` + `create_new`) | — | ✅ 已处理 |
+| 商品标题 | `buildApiEditPayload()` (`goods_name`) | `@e10` | ✅ 已处理 |
+| 主图（轮播图） | `uploadCarouselViaApi()` (`api-media-uploader.js`) | `input[type="file"]` | ✅ 已处理 |
+| 商品规格价格 | `resolveApiSpecIds()` + `buildApiEditPayload()` (`skus[]`) | `@e80`~`@e84` | ✅ 单 SKU / 已验证的颜色×尺码多 SKU |
+| 商品参考价 | `buildApiEditPayload()` (`market_price` / `market_price_in_yuan`) | `@e85` | ✅ 已处理 |
 
 ### 3.2 字段填充现状
 
-| 必填项 | 抓取字段 | draft-editor 现状 | 备注 |
+| 必填项 | 抓取字段 | 当前 API-first 现状 | 备注 |
 |--------|---------|-------------------|---------|
-| **多 SKU 规格配置** | `@e39`（颜色），`@e48`~`@e73`（尺码） | ✅ 已实现并真实验证 | 只支持颜色/花色与尺码/尺寸/身高；其他维度失败关闭 |
-| **按 SKU 定价/库存** | `@e80`~`@e84`（表格行） | ✅ 已实现并真实验证 | 结构化源 SKU 按规格值唯一匹配，顺序写入库存、拼单价和单买价并读回 |
-| 商品属性 | `@e12`~`@e29` | ✅ 已实现并真实验证 | 结构化源属性按实时模板唯一匹配，动态依赖属性在同页补齐 |
-| 商品详情图 | `@e34`/`@e35`/`@e36` | ✅ 已实现并真实验证 | 定位详情图区并逐张确认上传完成；部分失败告警，全部失败停止保存 |
-| 满件折扣 | `@e86` | ✅ 已实现并真实验证 | 唯一选择器 `input[data-tracking-viewid="count_discount"]`；配置 `0.95` 显示为 `9.5` 折，保存字段为 `two_pieces_discount: 95` |
-| 商品类型 | `@e87`/`@e88` | **无代码** | 单选按钮，默认"普通商品" |
-| 二手/定制/预售 | `@e89`~`@e96` | **无代码** | 单选按钮，默认全"非" |
-| 发货时间 | `@e97`~`@e99` | **无代码** | 单选按钮，默认"48小时" |
-| 运费模板 | `@e101`~`@e103` | `clickSaveDraft()` 有 `costTemplateId` 参数 | ⚠️ 未验证表单关联 |
+| **多 SKU 规格配置** | `@e39`（颜色），`@e48`~`@e73`（尺码） | ✅ 已实现并真实验证 | 由 `draft-contract.js` 分类角色、`resolveApiSpecIds()` 解析 `spec_id`，未验证维度失败关闭 |
+| **按 SKU 定价/库存** | `@e80`~`@e84`（表格行） | ✅ 已实现并真实验证 | 结构化源 SKU 按精确规格组合写入 `skus[]`（含 `*_in_yuan`）并在写前严格校验 |
+| 商品属性 | `@e12`~`@e29` | ✅ 已实现并真实验证 | 结构化源属性经 `property-handlers.js` 匹配模板并经 `template/with/property` 动态收敛 |
+| 商品详情图 | `@e34`/`@e35`/`@e36` | ✅ 已实现并真实验证 | 经 `api-media-uploader.js` 直传并调用 `decoration/commit/save` + `query/V2` 回查 |
+| 满件折扣 | `@e86` | ✅ 已实现并真实验证 | `fullCountDiscountRate`（默认 `0.95`）写入 `two_pieces_discount: 95` 并经写前守卫校验 |
+| 商品类型 | `@e87`/`@e88` | ✅ 已固化默认值 | `buildApiEditPayload()` 显式写入已验证的默认字段 |
+| 二手/定制/预售 | `@e89`~`@e96` | ✅ 已固化默认值 | `is_pre_sale` / `is_customs` 等默认标量 |
+| 发货时间 | `@e97`~`@e99` | ✅ 沿用默认 | 默认 48 小时 |
+| 运费模板 | `@e101`~`@e103` | ✅ 已实现并校验 | `cost_template_id` 经写前守卫与 `query/commit/detail` 校验 |
 
 ---
 
@@ -345,17 +348,17 @@
    - 源端保留逐 SKU 价格、库存和规格组合，商家表格按规格值唯一匹配
    - 未验证规格类型、行数不一致或非唯一匹配仍返回 `E_BUSINESS`
 
-2. ✅ **商品详情图上传**（已实现并真实验证）
-   - `uploadDetailImagesViaForm()` 复用 `image-handler.uploadDetailImages()`
-   - 部分失败记录警告；全部失败或详情图区缺失时停止保存，临时文件在 `finally` 中清理
+2. ✅ **商品详情图上传**（已迁移至纯 JS API 直传）
+   - `uploadDetailViaApi()` 复用 `image-handler.downloadImagesToTemp()` 与 `file.pinduoduo.com/v3/store_image`
+   - 经 `decoration/commit/save` 与 `decoration/commit/query/V2` 独立持久化与回查；部分失败记录警告，全部失败阻断保存，临时文件在 `finally` 中清理
 
 ### 优先级 P1（提高成功率）
 3. ✅ **商品属性映射**（已实现并真实验证）
    - 源商品保留结构化属性，商家模板提供平台 ID、输入类型、候选值和必填/重要标记
-   - 只接受唯一匹配；动态依赖属性在同页触发并补齐，非唯一可选属性产生部分告警
+   - 只接受唯一匹配；动态依赖属性经 `template/with/property` 收敛补齐，非唯一可选属性产生部分告警
 
-4. ⚠️ **运费模板关联验证**
-   - 确认 `clickSaveDraft(costTemplateId)` 是否正确关联到 `@e101`~`@e103`
+4. ✅ **运费模板关联验证**
+   - `buildApiEditPayload()` 显式写入 `cost_template_id`，由 `draft-guard.js` 写前校验与 `query/commit/detail` 读回校验双重保护
 
 ### 优先级 P2（完整性）
 5. ✅ **满件折扣配置**（已实现并真实验证）
@@ -425,23 +428,23 @@
 5. **部分属性具有动态依赖**: 真实指针选择后需在同页有界读取新增属性并补齐
 
 ### 代码审计结论
-当前 `merchant-draft-editor.js` 与 `draft-editor/*`（原 `form-filler.js` 已拆分迁入）的覆盖范围：
+当前纯 API-first 流水线（`merchant-draft-editor.js` + `api-media-uploader.js` + `api-payload-builder.js` + `api-dynamic-properties.js` + `property-handlers.js` + `draft-contract.js`）的覆盖范围：
 - ✅ **单 SKU 商品**: 可正常发布（标题、主图、单一价格、参考价）
-- ✅ **多 SKU 商品**: 已验证颜色/尺码、18 个 SKU 的规格、价格和库存；未知维度失败关闭
-- ✅ **商品详情图**: 已定位真实详情图区并完成独立响应校验、部分警告和全部失败阻断
+- ✅ **多 SKU 商品**: 已验证颜色/尺码、18 个 SKU 的规格 ID 解析、价格和库存；未知维度失败关闭
+- ✅ **商品详情图**: 纯 JS 直传 + `decoration/commit/save` + `query/V2` 回查，保留部分警告与全部失败阻断
 - ✅ **商品属性**: 已按实时模板唯一映射，并处理必填、重要、可选和动态依赖属性
 
 ### 风险评估
 | 风险项 | 严重程度 | 影响 |
 |--------|---------|------|
-| 未验证的 SKU 维度 | 🔴 高 | 当前失败关闭，需要取得真实表单证据后单独扩展 |
-| 商家规格/详情图 DOM 漂移 | 🟡 中 | 唯一匹配、完成响应或读回失败时停止保存 |
-| 属性模板接口或动态模型漂移 | 🔴 高 | 无法证明平台字段与候选值时停止保存，不沿用旧位置猜测 |
-| 满件折扣控件或请求字段漂移 | 🟢 低 | 唯一选择器、页面读回和 `two_pieces_discount` 请求校验任一失败即停止保存 |
+| 未验证的 SKU 维度 | 🔴 高 | 当前失败关闭，需要取得真实模板/接口证据后单独扩展 |
+| 商家上传/详情楼层接口漂移 | 🟡 中 | 签名/上传/回查失败时停止保存 |
+| 属性模板接口或动态依赖漂移 | 🔴 高 | 无法证明平台字段与候选值时停止保存，不沿用旧位置猜测 |
+| 满件折扣请求字段漂移 | 🟢 低 | `two_pieces_discount` 写前校验或读回不一致即停止保存 |
 
 ---
 
 **报告完成时间**: 2026-07-09  
-**状态复核时间**: 2026-11-25
-**分析范围**: 商家后台上货表单完整结构 + `merchant-draft-editor.js` / `draft-editor/*`（原 `form-filler.js`）代码覆盖度对照  
+**状态复核时间**: 2026-12-14
+**分析范围**: 商家后台上货表单完整结构（历史调研）+ 当前 API-first 发布流水线覆盖度对照
 **后续行动**: 保持已验证多 SKU、详情图、属性和满件折扣契约；未知规格维度继续失败关闭，不为完成其他字段验证而放宽
