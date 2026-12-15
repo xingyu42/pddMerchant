@@ -148,7 +148,7 @@ function categoryTextOf(category) {
   return Array.isArray(cates) ? cates.filter(Boolean).join(' > ') : '';
 }
 
-async function prepareAcquisition(sourceFetcher, sourceSpec, ctx, cwd) {
+async function prepareAcquisition(sourceFetcher, sourceSpec, ctx, { cwd, stdin } = {}) {
   if (sourceSpec.kind === 'file') {
     if (typeof sourceFetcher.prepareFromFile !== 'function') {
       throw new PddCliError({
@@ -159,7 +159,12 @@ async function prepareAcquisition(sourceFetcher, sourceSpec, ctx, cwd) {
         exitCode: ExitCodes.GENERAL,
       });
     }
-    return sourceFetcher.prepareFromFile(sourceSpec.sourceFile, { cwd, log: ctx.log });
+    return sourceFetcher.prepareFromFile(sourceSpec.sourceFile, {
+      cwd,
+      stdin,
+      signal: ctx.signal,
+      log: ctx.log,
+    });
   }
   return sourceFetcher.prepare(sourceSpec.goodsUrl, { log: ctx.log });
 }
@@ -184,6 +189,7 @@ async function prepareAndFetchSource({
   ctx,
   sourceSpec,
   cwd,
+  stdin,
   costTemplateId = null,
   sourceFetcher,
   warnings,
@@ -191,7 +197,7 @@ async function prepareAndFetchSource({
   setSourceCached,
 }) {
   const acquisition = await runPrepareSourceStage(getSourceCached, setSourceCached, () =>
-    prepareAcquisition(sourceFetcher, sourceSpec, ctx, cwd),
+    prepareAcquisition(sourceFetcher, sourceSpec, ctx, { cwd, stdin }),
   );
 
   const selectedTemplate = await runPublishStage('cost_template', getSourceCached, () =>
@@ -226,6 +232,7 @@ async function createAndPopulateDraft({
     draftEditor.openDraft({
       categorySearchText,
       catId: source.catID3 || source.catID,
+      source,
       page: ctx.page,
       client: ctx.client,
       signal: ctx.signal,
@@ -234,6 +241,7 @@ async function createAndPopulateDraft({
       log: ctx.log,
     }),
   );
+  appendUniqueWarnings(warnings, draft?.warnings);
 
   const initialPropertyPlan = await runPublishStage('plan_initial_properties', getSourceCached, () => {
     const mapping = buildInitialPropertyPlan(source.goodsProperties, initialTemplate);
@@ -251,11 +259,15 @@ async function createAndPopulateDraft({
         pricingValidation: preDraftPlan.pricingValidation,
         skuPreviewPlan: preDraftPlan.skuPreviewPlan,
         fullCountDiscountRate: ctx.runtimeConfig?.fullCountDiscountRate,
+        imageTransform: Boolean(ctx.runtime?.env?.imageTransform),
       },
       initialTemplate,
       initialPropertyPlan,
       page: ctx.page,
+      client: ctx.client,
       signal: ctx.signal,
+      deadlineAt: ctx.deadlineAt,
+      clock: ctx.runtime?.clock ?? ctx.clock,
       warnings,
       log: ctx.log,
     }),
@@ -289,7 +301,7 @@ function resolvePublishSourceInput(sourceInput) {
     throw new PddCliError({
       code: 'E_USAGE',
       message: '--url 与 --source-file 不能同时使用',
-      hint: '请二选一：pdd goods publish --url <商品链接> 或 pdd goods publish --source-file <文件.json>',
+      hint: '请二选一：pdd goods publish --url <商品链接> 或 pdd goods publish --source-file <文件.json|->',
       exitCode: ExitCodes.USAGE,
     });
   }
@@ -297,7 +309,7 @@ function resolvePublishSourceInput(sourceInput) {
     throw new PddCliError({
       code: 'E_USAGE',
       message: '必须提供 --url 或 --source-file 参数之一',
-      hint: '用法: pdd goods publish --url <商品链接> 或 pdd goods publish --source-file <文件.json>',
+      hint: '用法: pdd goods publish --url <商品链接> 或 pdd goods publish --source-file <文件.json|->',
       exitCode: ExitCodes.USAGE,
     });
   }
@@ -323,6 +335,7 @@ async function runPublishFlow(ctx, sourceSpec, opts = {}) {
     ctx,
     sourceSpec,
     cwd: opts.cwd,
+    stdin: opts.stdin,
     costTemplateId: opts.costTemplateId ?? null,
     sourceFetcher,
     warnings,
@@ -386,7 +399,7 @@ async function runPublishFlow(ctx, sourceSpec, opts = {}) {
     status: draftOnly ? 'draft' : 'submitted',
     cost_template_id: selectedTemplate.id,
     source_title: preDraftPlan.source.goodsName,
-    category_path: categorySearchText,
+    category_path: draft?.categoryPath || categorySearchText,
     property_mapping: {
       mapped_count: propertyMapping.plan.length,
       skipped_count: propertyMapping.skippedCount,

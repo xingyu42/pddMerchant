@@ -349,8 +349,8 @@ async function prepareSourceAcquisition(goodsUrl, sourceProxyEnv, scrapeDeps, { 
   return createLiveAcquisition({ goodsId, proxyConfig, warnings, clearCache, scrapeDeps });
 }
 
-async function prepareSourceFromFile(filePath, { cwd, log: _callLog } = {}) {
-  const source = await readStructuredSourceFile(filePath, { cwd });
+async function prepareSourceFromFile(filePath, { cwd, stdin, signal, log: _callLog } = {}) {
+  const source = await readStructuredSourceFile(filePath, { cwd, stdin, signal });
   const warnings = [];
   return Object.freeze({
     goodsId: source.goodsID,

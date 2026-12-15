@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { afterEach, describe, it } from 'vitest';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
-import { normalizeJsonFilePath, readBoundedJsonFile } from '../../src/infra/json-file.js';
+import { normalizeJsonFilePath, readBoundedJsonFile, readBoundedJsonStream } from '../../src/infra/json-file.js';
 
 const tempDirs = [];
 
@@ -101,5 +102,74 @@ describe('infra/json-file', () => {
         && err.exitCode === ExitCodes.USAGE
         && !JSON.stringify(err).includes('missing-secret'),
     );
+  });
+
+  it('reads bounded UTF-8 JSON streams, strips BOM, and enforces maxBytes/UTF-8/JSON/IO errors', async () => {
+    const parsed = await readBoundedJsonStream(Readable.from(['\uFEFF{"ok":', 'true}']));
+    assert.deepEqual(parsed, { ok: true });
+
+    const mapError = (reason, meta) => new Error(`${reason}:${meta?.code ?? ''}`);
+
+    await assert.rejects(
+      readBoundedJsonStream(Readable.from([Buffer.from('{"v":"' + 'x'.repeat(64) + '"}')]), { maxBytes: 32, mapError }),
+      (err) => err.message === 'file_too_large:',
+    );
+    await assert.rejects(
+      readBoundedJsonStream(Readable.from([Buffer.from([0xff, 0xfe, 0x7b])]), { mapError }),
+      (err) => err.message === 'invalid_utf8:',
+    );
+    await assert.rejects(
+      readBoundedJsonStream(Readable.from(['{broken']), { mapError }),
+      (err) => err.message === 'invalid_json:',
+    );
+    await assert.rejects(
+      readBoundedJsonStream(Readable.from(['   ']), { mapError }),
+      (err) => err.message === 'invalid_json:',
+    );
+
+    const brokenStream = {
+      async *[Symbol.asyncIterator]() {
+        const err = new Error('pipe broken');
+        err.code = 'EPIPE';
+        throw err;
+      },
+    };
+    await assert.rejects(
+      readBoundedJsonStream(brokenStream, { mapError }),
+      (err) => err.message === 'io_error:EPIPE',
+    );
+  });
+
+  it('accepts non-Buffer Uint8Array chunks in streams', async () => {
+    const encoder = new TextEncoder();
+    const parsed = await readBoundedJsonStream(Readable.from([
+      encoder.encode('{"ok":'),
+      encoder.encode('true}'),
+    ]));
+    assert.deepEqual(parsed, { ok: true });
+  });
+
+  it('honors AbortSignal on stalled streams', async () => {
+    let paused = false;
+    let unrefed = false;
+    const stalledStream = {
+      pause() { paused = true; },
+      unref() { unrefed = true; },
+      [Symbol.asyncIterator]() {
+        return {
+          next: () => new Promise(() => {}),
+          return: async () => ({ value: undefined, done: true }),
+        };
+      },
+    };
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 20);
+
+    await assert.rejects(
+      readBoundedJsonStream(stalledStream, { signal: controller.signal }),
+      (err) => err instanceof PddCliError && err.code === 'E_TIMEOUT' && err.exitCode === ExitCodes.NETWORK,
+    );
+    assert.equal(paused, true);
+    assert.equal(unrefed, true);
   });
 });

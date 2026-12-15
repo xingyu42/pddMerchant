@@ -1,11 +1,15 @@
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
 import { parseYuanToFen } from '../../infra/units.js';
 import {
+  SPEC_DIMENSION_ROLES,
+  classifySpecDimensionRole,
   costTemplateBodyError,
   fullCountDiscountPayloadValue,
+  isStandardSizeToken,
   normalizeSkuSpecValue,
+  resolvePreviewColorDimension,
 } from '../../adapter/goods-publish/draft-contract.js';
-import { normalizeCompactPropertyText } from '../../adapter/goods-publish/property-template.js';
+import { validateExpectedProperties } from '../../adapter/goods-publish/property-handlers.js';
 
 const DRAFT_DETAIL_SUCCESS_CODES = new Set(['0', '1000000']);
 
@@ -19,11 +23,12 @@ function valueType(value) {
   return typeof value;
 }
 
-function readSpecText(spec) {
-  if (typeof spec === 'string') return spec;
-  if (Array.isArray(spec)) return spec.map(readSpecText).join('|');
-  if (spec && typeof spec === 'object') return Object.values(spec).map(readSpecText).join('|');
-  return String(spec ?? '');
+function readSpecValues(spec) {
+  if (Array.isArray(spec)) {
+    return spec.map((item) => item?.spec_name ?? item?.spec_value ?? item);
+  }
+  if (isObject(spec)) return Object.values(spec);
+  return String(spec ?? '').split(/[|,，;/\s]+/);
 }
 
 function toPriceCents(price) {
@@ -39,8 +44,7 @@ function matchExpectedSku(rawSkus, expectedSku, usedIndexes) {
     .filter(Boolean);
   for (let index = 0; index < rawSkus.length; index += 1) {
     if (usedIndexes.has(index)) continue;
-    const tokens = readSpecText(rawSkus[index]?.spec)
-      .split(/[|,，;/\s]+/)
+    const tokens = readSpecValues(rawSkus[index]?.spec)
       .map(normalizeSkuSpecValue)
       .filter(Boolean);
     if (expectedValues.every((value) => tokens.includes(value))) return index;
@@ -48,34 +52,79 @@ function matchExpectedSku(rawSkus, expectedSku, usedIndexes) {
   return -1;
 }
 
-function scalarValues(value) {
-  if (Array.isArray(value)) return value.flatMap(scalarValues);
-  if (value && typeof value === 'object') return Object.values(value).flatMap(scalarValues);
-  if (value == null) return [];
-  return [String(value)];
+function deriveDimensionsFromExpectedSkus(expectedSkus) {
+  const byName = new Map();
+  for (const sku of expectedSkus ?? []) {
+    for (const [rawName, rawValue] of Object.entries(sku?.specValues ?? {})) {
+      const name = String(rawName).trim();
+      const text = String(rawValue ?? '').trim();
+      if (!name || !text) continue;
+      if (!byName.has(name)) byName.set(name, new Set());
+      byName.get(name).add(text);
+    }
+  }
+  return [...byName.entries()].map(([name, values]) => ({
+    name,
+    values: [...values].map((text) => ({ id: text, text })),
+  }));
 }
 
-function rawPropertyMatches(rawProperty, expectedProperty, expectedValue) {
-  const idsMatch = String(rawProperty?.template_pid ?? '') === String(expectedProperty.templatePid)
-    && String(rawProperty?.template_module_id ?? '') === String(expectedProperty.templateModuleId)
-    && String(rawProperty?.pid ?? '') === String(expectedProperty.pid);
-  if (!idsMatch) return false;
-  const vids = scalarValues(rawProperty?.vid);
-  if (expectedProperty.controlType === 1) {
-    return vids.includes(String(expectedValue.vid));
-  }
-  const values = scalarValues(rawProperty?.value).map(normalizeCompactPropertyText).filter(Boolean);
-  const valueMatches = values.includes(normalizeCompactPropertyText(expectedValue.value));
-  if (expectedValue.vid != null) {
-    return vids.includes(String(expectedValue.vid)) && valueMatches;
-  }
-  return valueMatches;
+function resolveExpectedColorDimensionName(expectedSkus, expectedPreview) {
+  const skuDimensions = deriveDimensionsFromExpectedSkus(expectedSkus);
+  const resolvedByName = resolvePreviewColorDimension({ skuDimensions });
+  if (resolvedByName.ok) return resolvedByName.name;
+  if (resolvedByName.issue === 'sku_preview_color_dimension_ambiguous') return null;
+
+  if (!expectedPreview || expectedPreview.size === 0) return null;
+  const candidates = skuDimensions.filter((dimension) => {
+    if (classifySpecDimensionRole(dimension) !== SPEC_DIMENSION_ROLES.CUSTOM) return false;
+    const valueTexts = dimension.values.map((item) => item.text);
+    if (valueTexts.length === 0 || valueTexts.every(isStandardSizeToken)) return false;
+    const normalizedValues = new Set(valueTexts.map(normalizeSkuSpecValue).filter(Boolean));
+    if (normalizedValues.size !== expectedPreview.size) return false;
+    for (const value of normalizedValues) {
+      if (!expectedPreview.has(value)) return false;
+    }
+    return (expectedSkus ?? []).every((sku) => {
+      const normalized = normalizeSkuSpecValue(sku?.specValues?.[dimension.name]);
+      return Boolean(normalized) && expectedPreview.has(normalized);
+    });
+  });
+  return candidates.length === 1 ? candidates[0].name : null;
 }
 
-function expectedSkuColor(expectedSku) {
-  const entries = Object.entries(expectedSku?.specValues ?? {})
-    .filter(([name]) => /颜色|花色/.test(name));
-  return entries.length === 1 ? normalizeSkuSpecValue(entries[0][1]) : '';
+function expectedSkuColor(expectedSku, colorDimensionName) {
+  if (!colorDimensionName) return '';
+  return normalizeSkuSpecValue(expectedSku?.specValues?.[colorDimensionName]);
+}
+
+function readOutboundSpecKey(spec) {
+  if (!Array.isArray(spec)) return '';
+  return spec
+    .map((entry) => {
+      const parentId = entry?.parent_id ?? null;
+      const specId = entry?.spec_id ?? null;
+      if (parentId != null || specId != null) {
+        return `${parentId ?? ''}:${specId ?? ''}`;
+      }
+      return normalizeSkuSpecValue(entry?.spec_value ?? entry?.spec_name ?? entry);
+    })
+    .filter(Boolean)
+    .sort()
+    .join('|');
+}
+
+function validateSkuCombinationUniqueness(skus, issues) {
+  const seen = new Set();
+  for (const sku of skus) {
+    const key = readOutboundSpecKey(sku?.spec);
+    if (!key) continue;
+    if (seen.has(key)) {
+      issues.add('sku_combination_duplicate');
+      return;
+    }
+    seen.add(key);
+  }
 }
 
 function validateHeaderAndPricingFields(payload, skus, options, issues) {
@@ -97,6 +146,7 @@ function validateHeaderAndPricingFields(payload, skus, options, issues) {
   }
 
   if (skus.length === 0) issues.add('no_skus');
+  validateSkuCombinationUniqueness(skus, issues);
   for (const sku of skus) {
     if (!(Number(sku?.multi_price) > 0)) issues.add('sku_group_price_invalid');
     if (!(Number(sku?.price) > 0)) issues.add('sku_single_price_invalid');
@@ -104,30 +154,6 @@ function validateHeaderAndPricingFields(payload, skus, options, issues) {
     if (!Number.isSafeInteger(Number(stock)) || Number(stock) < 0) issues.add('sku_stock_missing');
   }
   return gallery;
-}
-
-function validateExpectedProperties(goodsProperties, expectedProperties, issues) {
-  let expectedCount = 0;
-  let matchedCount = 0;
-  let enumeratedCount = 0;
-  if (!expectedProperties) {
-    return { expectedCount, matchedCount, enumeratedCount };
-  }
-  if (goodsProperties.length === 0 && expectedProperties.length > 0) {
-    issues.add('goods_properties_missing');
-  }
-  for (const property of expectedProperties) {
-    for (const value of property.values ?? []) {
-      expectedCount += 1;
-      if (property.controlType === 1) enumeratedCount += 1;
-      if (goodsProperties.some((rawProperty) => rawPropertyMatches(rawProperty, property, value))) {
-        matchedCount += 1;
-      } else {
-        issues.add('goods_property_mismatch');
-      }
-    }
-  }
-  return { expectedCount, matchedCount, enumeratedCount };
 }
 
 function validateExpectedSkus(skus, expectedSkus, expectedSkuPreviewPlan, issues) {
@@ -142,6 +168,9 @@ function validateExpectedSkus(skus, expectedSkus, expectedSkuPreviewPlan, issues
     return;
   }
   if (expectedSkus.length !== skus.length) issues.add('sku_combination_count_mismatch');
+  const colorDimensionName = expectedPreview
+    ? resolveExpectedColorDimensionName(expectedSkus, expectedPreview)
+    : null;
   const usedIndexes = new Set();
   for (const expectedSku of expectedSkus) {
     const index = matchExpectedSku(skus, expectedSku, usedIndexes);
@@ -156,7 +185,7 @@ function validateExpectedSkus(skus, expectedSkus, expectedSkuPreviewPlan, issues
     const stock = Number(rawSku.quantity_delta ?? rawSku.quantity);
     if (stock !== expectedSku.stock) issues.add('sku_stock_mismatch');
     if (expectedPreview) {
-      const expectedThumb = expectedPreview.get(expectedSkuColor(expectedSku)) ?? '';
+      const expectedThumb = expectedPreview.get(expectedSkuColor(expectedSku, colorDimensionName)) ?? '';
       const actualThumb = String(rawSku.thumb_url ?? '').trim();
       if (!actualThumb) issues.add('sku_thumb_url_missing');
       else if (!expectedThumb || actualThumb !== expectedThumb) issues.add('sku_thumb_url_mismatch');
@@ -253,7 +282,7 @@ function resolveDraftDetailCandidate(payload) {
     if (isObject(dataValue.result)) return { candidate: dataValue.result, path: 'data.result', resultValue: dataValue };
     return { candidate: dataValue, path: 'data', resultValue: dataValue };
   }
-  const hasDraftField = ['goods_name', 'goodsName', 'cost_template_id', 'costTemplateId', 'gallery']
+  const hasDraftField = ['goods_name', 'goodsName', 'cost_template_id', 'costTemplateId', 'gallery', 'galleries']
     .some((key) => Object.hasOwn(payload, key));
   return hasDraftField
     ? { candidate: payload, path: 'root', resultValue: payload }
@@ -291,10 +320,16 @@ export function normalizeDraftDetailResponse(response) {
   const data = {
     goods_name: candidate.goods_name ?? candidate.goodsName ?? '',
     cost_template_id: candidate.cost_template_id ?? candidate.costTemplateId ?? null,
-    gallery: candidate.gallery ?? [],
+    gallery: candidate.gallery ?? candidate.galleries ?? [],
   };
   if (Object.hasOwn(candidate, 'two_pieces_discount')) data.two_pieces_discount = candidate.two_pieces_discount;
   else if (Object.hasOwn(candidate, 'twoPiecesDiscount')) data.two_pieces_discount = candidate.twoPiecesDiscount;
+  if (Object.hasOwn(candidate, 'sku') || Object.hasOwn(candidate, 'skus')) {
+    data.sku = Array.isArray(candidate.sku)
+      ? candidate.sku
+      : (Array.isArray(candidate.skus) ? candidate.skus : []);
+  }
+  if (Object.hasOwn(candidate, 'size_spec_id')) data.size_spec_id = candidate.size_spec_id;
   return { available: true, data, observation };
 }
 

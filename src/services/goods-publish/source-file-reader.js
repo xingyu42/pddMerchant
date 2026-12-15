@@ -1,5 +1,5 @@
 import { ExitCodes, PddCliError } from '../../infra/errors.js';
-import { readBoundedJsonFile } from '../../infra/json-file.js';
+import { readBoundedJsonFile, readBoundedJsonStream } from '../../infra/json-file.js';
 import { asObject, GOODS_ID_RE, normalizeSourceForCache } from './source-normalizer.js';
 
 const READER_ERROR_MESSAGES = Object.freeze({
@@ -15,7 +15,7 @@ function sourceFileInvalid(reason, message, { issues } = {}) {
   return new PddCliError({
     code: 'E_SOURCE_FILE_INVALID',
     message,
-    hint: '请提供合法的 UTF-8 .json 货源文件（顶层为结构化货源对象，不超过 1 MiB）',
+    hint: '请提供合法的 UTF-8 .json 货源文件或通过 --source-file - 从 stdin 传入（顶层为结构化货源对象，不超过 1 MiB）',
     detail: {
       stage: 'prepare_source',
       source_cached: false,
@@ -68,8 +68,15 @@ function unwrapStructuredPayload(parsed) {
   return { goodsId: directGoodsId, source: root };
 }
 
-export async function readStructuredSourceFile(filePath, { cwd = process.cwd() } = {}) {
-  const parsed = await readBoundedJsonFile(filePath, { cwd, mapError: mapReaderError });
+export async function readStructuredSourceFile(filePath, {
+  cwd = process.cwd(),
+  stdin = process.stdin,
+  signal,
+} = {}) {
+  const isStdin = typeof filePath === 'string' && filePath.trim() === '-';
+  const parsed = isStdin
+    ? await readBoundedJsonStream(stdin, { signal, mapError: mapReaderError })
+    : await readBoundedJsonFile(filePath, { cwd, mapError: mapReaderError });
   const { goodsId, source } = unwrapStructuredPayload(parsed);
   try {
     return normalizeSourceForCache(goodsId, source);

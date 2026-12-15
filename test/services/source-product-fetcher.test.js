@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { afterEach, describe, it, vi } from 'vitest';
 import { loadAuthState, saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { insertAccount } from '../../src/infra/account-store.js';
@@ -937,6 +938,33 @@ describe('SourceProductFetcher.prepareFromFile', () => {
     assert.equal(browser.derivedContexts.length, 0);
     assert.equal(cooldown.status().consecutiveSoftBlock, 1);
     assert.equal(readFileSync(filePath, 'utf8'), rawContent);
+  });
+
+  it('supports piped stdin when prepareFromFile receives "-" without touching consumer auth or cache', async () => {
+    const cache = makeMemoryCache();
+    const fetcher = createSourceProductFetcher({
+      sourceCache: cache,
+      log: makeFakeLogger(),
+    });
+    const rawJson = `\uFEFF${JSON.stringify(makeRawDirectSource())}`;
+    const acquisition = await fetcher.prepareFromFile(' - ', {
+      stdin: Readable.from([rawJson.slice(0, 40), rawJson.slice(40)]),
+    });
+    assert.equal(acquisition.goodsId, '123456');
+    assert.equal(acquisition.cacheHit, false);
+    assert.equal(acquisition.cached, false);
+    const source = await acquisition.fetch();
+    assert.equal(source.goodsID, '123456');
+    assert.deepEqual(cache.calls, { read: [], write: [], remove: [] });
+
+    await assert.rejects(
+      fetcher.prepareFromFile('-', { stdin: Readable.from(['{not-json']) }),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_SOURCE_FILE_INVALID'
+        && err.exitCode === ExitCodes.USAGE
+        && err.detail?.stage === 'prepare_source'
+        && err.detail?.reason === 'invalid_json',
+    );
   });
 
   it('expires SQLite source cache entries after ttlMs and refreshes on next fetch', async () => {

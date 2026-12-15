@@ -2,6 +2,7 @@
 
 > 数据来源：jshook 抓包 mms.pinduoduo.com + mobile.yangkeduo.com (2026-05-13)
 > category.chunk.js 静态分析 + 实际表单操作抓包
+> 实证修订 (2026-12-13 Phase 0)：通过 `/home/` 页内 `mmsRequestClient` 对全部商家端发布端点做了实测验证，下文已按实测结果修正请求体字段、返回结构与纯 JS 上传链路。
 
 ---
 
@@ -20,15 +21,19 @@ Phase B — 类目解析 (第三方 API, 无需商家端交互)
   [B1] GET api.gj.dangxun.com/api/v1/crx/PddCate?last_cate_id={catID3} → 类目名称路径
   [B2] 直接构造 cat_id / cat_ids / cats 填入发布 payload (消费者端与商家端同一 ID 体系)
 
-Phase C — 商家后台发布 (mms.pinduoduo.com)
-  [B1] 选类目    GET  /vodka/v2/mms/cat1List → categories
-  [B2] 建草稿    POST /glide/v2/mms/edit/commit/create_new → {goods_commit_id, goods_id}
-  [B3] 查模板    GET  /draco-ms/mms/template/mall?catId=xxx → 属性选项列表 {vid, value}
-  [B4] 传图片    Playwright setInputFiles → 页面 JS 自动 upload_init → part → complete
-  [B5] 匹配属性  源属性 ref_pid / value → 模板 vid 映射
-  [B6] 编辑草稿  POST /glide/mms/goodsCommit/action/edit   (120+ 字段 payload)
-  [B7] 存详情图  POST /glide/forward/gorse/.../decoration/commit/save
-  [B8] 提交发布  POST /glide/v2/mms/edit/commit/submit
+Phase C — 商家后台发布 (mms.pinduoduo.com，经 `/home/` 页内签名 `mmsRequestClient` 直调 API)
+  [C1] 类目校验  GET  /vodka/v2/mms/category/detail?catId=xxx (含 cat_id_1_name..4_name、资质校验)
+                 POST /vodka/v2/mms/categories/isOpenToMall ({ catIdList: [catId] })
+  [C2] 建草稿    POST /glide/v2/mms/edit/commit/create_new ({ cat_id, cat_ids, cats }) → {goods_commit_id, goods_id}
+  [C3] 查模板    GET  /draco-ms/mms/template/mall?catId=xxx[&goodsCommitId=&goodsId=] → modules + spec_module
+                 POST /draco-ms/mms/template/with/property ({ cat_id, goods_type: 1, second_hand: 0, property_list })
+  [C4] 查规格    优先复用 spec_module；自定义/新规格值 POST /glide/v2/mms/query/spec/by/name ({ cat_id, parent_id, name }) → spec_id
+  [C5] 传图片    POST /galerie/business/get_signature ({ bucket_tag: "mms-material-img" }) → POST https://file.pinduoduo.com/v3/store_image (纯 JS FormData，无需 DOM file input)
+  [C6] 匹配属性  源属性 ref_pid / value → 模板 vid 映射 (含 control_type=0/1/18 与 spec_module 项)
+  [C7] 编辑草稿  POST /glide/mms/goodsCommit/action/edit (~35 字段精简 payload，必填 *_in_yuan，size_spec_id: null，可省略 validate_message/crawlerInfo)
+  [C8] 存详情图  POST /glide/forward/gorse/mms/goods/decoration/commit/save (请求键为 decoration_floor_list，与 action/edit 相互独立)
+  [C9] 读回校验  POST /glide/v2/mms/query/commit/detail (须经 mmsRequestClient，返回 galleries/sku；已存属性经 template/mall?goodsCommitId=&goodsId= 读回)
+  [C10] 提交/清理 POST /glide/v2/mms/edit/commit/submit；删除草稿 POST /glide/v2/mms/edit/commit/delete ({ goods_commit_id, goods_id })
 ```
 
 ---
@@ -172,36 +177,37 @@ Headers:
   Cookie:       <登录态>
 ```
 
-所有接口需 `Anti-Content` 头 → 通过 Playwright `page.evaluate(fetch(...))` 自动携带。
+所有商家端接口均须携带 webpack 签名 `Anti-Content` 头 → 必须通过页内 `mmsRequestClient`（`executePageApiRequest` / `strategy: 'page-api'`）发起。直接用未签名原生 `fetch()` 调用（例如 `query/commit/detail`）会返回 `HTTP 200 { success: false, error_code: 2000000, error_msg: "网络繁忙，请不要频繁操作" }`。
 
 ### 3.2 类目选择
 
-| 端点 | 方法 | 用途 |
+| 端点 | 方法 | 用途与实测口径 |
 |------|------|------|
 | `/vodka/v2/mms/cat1List` | GET | 一级类目列表 |
 | `/vodka/v2/mms/categories?parentId=xxx` | GET | 子类目列表 |
 | `/vodka/v2/mms/search/categories/v2` | GET | 搜索类目 |
-| `/vodka/v2/mms/category/detail?catId=xxx` | GET | 类目详情 |
-| `/vodka/v2/mms/categories/isOpenToMall` | POST | 类目开放检查 |
+| `/vodka/v2/mms/category/detail?catId=xxx` | GET | 类目详情：返回 `cat_id_1..4`、`cat_id_1_name..cat_id_4_name`（三级类目 `cat_id_4: 0`）、`price_range_ratio`、`cat_qualification_detail.inValid` |
+| `/vodka/v2/mms/categories/isOpenToMall` | POST | 类目开放检查：请求体须为 `{ catIdList: [catId] }`（驼峰数组），返回 `{ "<catId>": true/false }` |
 
 ### 3.3 草稿管理
 
-| 端点 | 方法 | 用途 |
+| 端点 | 方法 | 用途与实测口径 |
 |------|------|------|
-| `/glide/v2/mms/edit/commit/create_new` | POST | **创建空草稿** → `{goods_commit_id, goods_id}` |
-| `/glide/mms/goodsCommit/action/edit` | POST | **编辑草稿（全量字段 120+）** |
+| `/glide/v2/mms/edit/commit/create_new` | POST | **创建空草稿**：可在 `/home/` 直调，请求 `{ cat_id, cat_ids, cats }` → `{ goods_commit_id, goods_id }` |
+| `/glide/mms/goodsCommit/action/edit` | POST | **编辑草稿**：实测约 35 字段精简 payload 即可保存成功；`market_price_in_yuan`、`skus[].multi_price_in_yuan`、`skus[].price_in_yuan` 为必填字符串，`validate_message`/`validate_message_v2`/`crawlerInfo` 可省略 |
 | `/glide/v2/mms/edit/commit/update` | POST | 更新草稿 |
-| `/glide/v2/mms/edit/commit/submit` | POST | **提交发布** |
-| `/glide/v2/mms/edit/commit/delete` | POST | 删除草稿 |
+| `/glide/v2/mms/edit/commit/submit` | POST | **提交发布**：`{ goods_commit_id, goods_id }` |
+| `/glide/v2/mms/edit/commit/delete` | POST | **删除草稿**：须经 `mmsRequestClient` 同时传 `{ goods_commit_id, goods_id }`（仅传 `goods_commit_id` 返回 500），删除后 `commit_deleted: 1` |
 | `/glide/v2/mms/edit/commit/copyGoodsCommitAndSubmit` | POST | 复制发布同款 |
-| `/glide/v2/mms/query/commit/detail` | POST | 查询草稿详情 |
+| `/glide/v2/mms/query/commit/detail` | POST | **查询草稿详情**：须经 `mmsRequestClient`（裸 `fetch` 返回 `2000000`）；返回 `galleries`、`sku`、`size_spec_id` 等，`goods_property_list` 恒为 `null` |
 | `/glide/v2/mms/query/goods/can_edit` | POST | 可编辑检查 |
 
 ### 3.4 SPU / 属性模板
 
-| 端点 | 方法 | 用途 |
+| 端点 | 方法 | 用途与实测口径 |
 |------|------|------|
-| `/draco-ms/mms/template/mall?catId=xxx` | GET | **属性模板（含下拉选项 vid/value）** |
+| `/draco-ms/mms/template/mall?catId=xxx[&goodsCommitId=&goodsId=]` | GET | **属性模板**：含 `modules[].propertys[]` 与 `spec_module`（标准颜色分类/参考分类及 `spec_id`/`vid`/`group`）；携带 `goodsCommitId`/`goodsId` 时额外返回已保存的 `goods_properties[]`（含 `control_type=18` `table_info_vo`） |
+| `/draco-ms/mms/template/with/property` | POST | **服务端动态属性模板**：请求 `{ cat_id, goods_type: 1, second_hand: 0, property_list: [{ ref_pid, vid, value, p_unit, table_info_dto }] }`，返回重算后的同结构模板（15068/15021 实测可调用返回 200，条件子属性出现仍待含真实依赖的类目验证） |
 | `/martell-ms/mms/query/spu/template` | POST | SPU 模板 |
 | `/martell-ms/mms/search/spu` | POST | 搜索 SPU |
 | `/martell-ms/mms/spu/match` | POST | SPU 匹配 |
@@ -209,28 +215,30 @@ Headers:
 
 ### 3.5 规格 / SKU
 
-| 端点 | 方法 | 用途 |
+| 端点 | 方法 | 用途与实测口径 |
 |------|------|------|
-| `/glide/v2/mms/query/spec/name/list` | POST | 规格名列表 (颜色/尺码) |
-| `/glide/v2/mms/query/spec/by/name` | POST | 按名称查规格值 |
-| `/glide/forward/cabernet/mms/sizespec/query/class/id/cat` | POST | 尺码表类型 |
-| `/glide/forward/cabernet/mms/sizespec/query/meta` | POST | 尺码表元数据 |
+| `/glide/v2/mms/query/spec/name/list` | POST | 通用规格名目录（`{ cat_id }`）；标准类目维度优先取 `template/mall` 的 `spec_module` |
+| `/glide/v2/mms/query/spec/by/name` | POST | 按名称查询/创建规格值：请求体须为 `{ cat_id, parent_id, name }` → 返回数字 `spec_id`（标准值与自定义/新规格值均可解析） |
+| `/glide/forward/cabernet/mms/sizespec/query/class/id/cat` | POST | **尺码表类型**：请求 `{ cat_id }` → 返回 `leaf_class_id`（童装套装实测为 `20`）；无尺码表类目返回空 |
+| `/glide/forward/cabernet/mms/sizespec/query/meta` | POST | **尺码表元数据**：请求 `{ class_id }` → 返回尺码分组 `groups[]`（如 `{ id: 9, name: "身高" }`）与维度列 `elements[]` |
+| `/glide/forward/cabernet/mms/sizespec/action/post` | POST | **创建/停用尺码表记录**：传 `{ content: { meta: { groups: [{ id }], elements: [] }, records: [{ values: { "<groupId>": "<size>" } }], pic_url: "" }, status: 1, class_id }`（`status: 1` 表示停用，无需上传尺码图）→ 返回 `size_spec_id`，连同 `size_parent_spec_id`、`is_size_change_casually: 0` 写入 `action/edit` 即可让商家后台保持停用态 |
 
 ### 3.6 图片上传
 
-| 端点 | 方法 | 用途 |
+| 端点 | 方法 | 用途与实测口径 |
 |------|------|------|
-| `/file/upload_init` | POST | 初始化 → `upload_sign` |
-| `/file/upload_part` | POST | 上传分片 (FormData) |
-| `/file/upload_complete` | POST | 完成 → `img_url` + `file_id` |
+| `/galerie/business/get_signature` | POST | **纯 JS 直传签名（推荐）**：经 `mmsRequestClient` 传 `{ bucket_tag: "mms-material-img" }` → `{ signature }` |
+| `https://file.pinduoduo.com/v3/store_image` | POST | **纯 JS 直传上传（推荐）**：标准 `fetch` + `FormData(upload_sign, image)`（无需 `Anti-Content`），返回 `img.pddpic.com` `url` + `width`/`height`，轮播图/SKU 预览图/详情图通用 |
+| `/api/galerie/cos_large_file/upload_init` / `upload_part` / `upload_complete` | POST | >5MB 大文件分片上传（位于 `file.pinduoduo.com`） |
+| `/file/upload_init` / `/file/upload_part` / `/file/upload_complete` | POST | 旧版表单分片上传路径（仅 UI 逃生舱兼容监听） |
 | `/glide/v2/mms/image/thumbnail` | POST | 获取缩略图 |
 
 ### 3.7 详情图 / 装修
 
-| 端点 | 方法 | 用途 |
+| 端点 | 方法 | 用途与实测口径 |
 |------|------|------|
-| `/glide/forward/gorse/mms/goods/decoration/commit/save` | POST | **保存详情图** |
-| `/glide/forward/gorse/mms/goods/decoration/commit/query/V2` | POST | 查询装修 |
+| `/glide/forward/gorse/mms/goods/decoration/commit/save` | POST | **保存详情图**：请求键为 `decoration_floor_list`（非 `floor_list`），实测与 `action/edit` 100% 独立 |
+| `/glide/forward/gorse/mms/goods/decoration/commit/query/V2` | POST | **查询装修**：请求 `{ goods_commit_id, goods_id }`，返回键为 `floor_list` |
 | `/glide/forward/gorse/mms/goods/decoration/preview` | POST | 预览装修 |
 
 ### 3.8 校验 / 风控
@@ -284,79 +292,118 @@ Headers:
 
 ## 五、核心 Payload 结构
 
-### 5.1 `goodsCommit/action/edit` — 保存草稿 (实抓 120+ 字段)
+### 5.1 `goodsCommit/action/edit` — 保存草稿 (实测验证精简 ~35 字段结构)
 
 ```json
 {
-  "goods_id": 953009364304,
-  "goods_commit_id": "191512609758",
-  "goods_name": "测试连衣裙夏季新款女装",
-  "goods_desc": "测试连衣裙夏季新款女装",
-  "cat_id": 8477,
-  "cat_ids": [8439, 8449, 8477, null],
-  "cats": ["女装/女士精品", "连衣裙", "连衣裙", null],
-  "gallery": [],
+  "goods_id": 1042058493807,
+  "goods_commit_id": "208700604622",
+  "check_status": 0,
+  "goods_name": "测试商品标题",
+  "goods_desc": "测试商品标题",
+  "cat_id": 15068,
+  "cat_ids": [14966, 14994, 15068, 0],
+  "cats": ["童装/婴儿装/亲子装", "套装", "套装", null],
+  "gallery": [{ "url": "<img.pddpic.com url>", "type": 1, "file_id": null }],
   "goods_properties": [
-    {"template_pid":471216, "template_module_id":72984, "ref_pid":310, "pid":5,
-     "vid": 4643510, "value":"无品牌/无注册商标", "value_unit":"", "content":""},
-    // ... 共 13 个属性
+    {
+      "template_pid": 671051, "template_module_id": 92007, "ref_pid": 349, "pid": 7,
+      "vid": 10348, "value": "棉", "value_unit": "", "content": ""
+    },
+    {
+      "template_pid": 671428, "template_module_id": 92007, "ref_pid": 3292, "pid": 16,
+      "vid": 10571, "content": "棉",
+      "table_info_dto": { "table_value_list": [{ "value": "100", "unit": "%" }] }
+    },
+    {
+      "template_pid": 671071, "template_module_id": 92008, "ref_pid": 843, "pid": 232,
+      "vid": 60465, "value": "黑色", "value_unit": "", "parent_spec_id": 8640, "spec_id": 49751,
+      "note": "", "img_url": "<img.pddpic.com url>", "group_id": 3
+    }
   ],
   "skus": [{
-    "id": 0, "is_onsale": 1,
-    "multi_price": 0, "price": 0,        // 分为单位
-    "quantity_delta": 0,
-    "thumb_url": "", "spec": "", "weight": 0
+    "id": 0, "limit_quantity": 999999, "out_sku_sn": "", "is_onsale": 1,
+    "pre_sale_time": 0, "is_sku_group_pre_sale": 0,
+    "multi_price_in_yuan": "17.90", "price_in_yuan": "33.40",
+    "multi_price": 1790, "price": 3340,
+    "quantity_delta": 10, "quantity": 0,
+    "thumb_url": "<img.pddpic.com url>", "weight": 0,
+    "spec": [
+      { "parent_id": 8640, "parent_name": "颜色分类", "spec_id": 49751, "spec_name": "黑色", "is_custom": 0 }
+    ]
   }],
   "groups": {
-    "single_price": 0, "group_price": 0, // 分为单位
-    "customer_num": 2, "buy_limit": 999999
+    "single_price": 0, "group_price": 0, "carnival_price": null,
+    "customer_num": 2, "buy_limit": 999999, "order_limit": 999999,
+    "regular_limit": null, "regular_limit_duration": null,
+    "min_num_of_order": null, "community_group_buying": 0
   },
-  "cost_template_id": 544142245494784,
-  "shipment_limit_second": 172800,        // 48h
+  "market_price_in_yuan": "50.00",
+  "market_price": 5000,
+  "cost_template_id": 545736332677433,
+  "two_pieces_discount": 95,
+  "shipment_limit_second": 172800,
   "goods_type": 1,
   "is_refundable": 1,
-  "propertys_tid": 53673,
-  "validate_message": "<sha256>",
-  "crawlerInfo": "<Anti-Content>"
+  "second_hand": 0,
+  "propertys_tid": 63525,
+  "size_spec_id": null,
+  "is_size_spec_sync_detail": 0,
+  "is_draft": false,
+  "is_pre_sale": 0,
+  "is_customs": 0,
+  "country_id": "0",
+  "origin_country_id": 0,
+  "processing_charges": 0,
+  "processing_charges_in_yuan": "0",
+  "processing_charges_type": 0,
+  "is_auto_save": false
 }
 ```
+
+> 实测关键发现：`market_price_in_yuan`、`skus[].multi_price_in_yuan`、`skus[].price_in_yuan` 为服务端必填价格字符串（仅传分整数会报错 `2000000 "价格参数不完整"`）；`validate_message`、`validate_message_v2` 与 `crawlerInfo` 为可选字段，省略即可正常保存；`size_spec_id: null` 保持尺码表关闭状态。
 
 ### 5.2 `decoration/commit/save` — 保存详情图
 
 ```json
 {
-  "goods_commit_id": "191512609758",
-  "goods_id": 953009364304,
-  "floor_list": [
+  "goods_commit_id": 208700604622,
+  "goods_id": 1042058493807,
+  "decoration_floor_list": [
     {
       "type": "image",
       "content_list": [{
-        "img_url": "https://img.pddpic.com/mms-material-img/...",
-        "height": 800, "width": 750
+        "img_url": "<img.pddpic.com url>",
+        "file_id": null,
+        "height": 800,
+        "width": 750
       }]
     }
   ]
 }
 ```
 
-> `floor_list[].type`: `"image"` 纯图 / `"text"` 文字+图 / `"video"` 视频
+> 注意请求与返回键名不对称：`decoration/commit/save` 请求键为 `decoration_floor_list`，而 `decoration/commit/query/V2` 返回键为 `floor_list`；**每张详情图须独占一个 `{ type: "image", content_list: [singleImage] }` 楼层**（单楼层塞入多图时 `decoration/commit/save` 虽返回 `success: true`，但服务端静默丢弃导致 `query/V2` 读回 `floor_list` 为空）。详情装修与 `action/edit` 实测 100% 独立，再次调用 `action/edit` 不会清空已保存详情图。`type`: `"image"` 纯图 / `"text"` 文字+图 / `"video"` 视频。
 
 ### 5.3 关键字段说明
 
 | 字段 | 说明 |
 |------|------|
-| `goods_commit_id` | 草稿 ID，create_new 返回 |
-| `goods_id` | 商品 ID，create_new 返回 |
-| `cat_id` / `cat_ids` | 叶子类目 ID / 路径数组 |
-| `gallery` | 轮播图 CDN URL 数组 |
-| `goods_properties[].vid` | 属性选项 ID（从模板匹配） |
-| `skus[].price` / `multi_price` | 单买价 / 拼团价（分） |
-| `skus[].quantity_delta` | 库存增量 |
-| `groups.customer_num` | 成团人数（默认 2） |
+| `goods_commit_id` | 草稿 ID，`create_new` 返回 |
+| `goods_id` | 商品 ID，`create_new` 返回 |
+| `cat_id` / `cat_ids` / `cats` | 叶子类目 ID / 4 位 ID 路径（三级类目末位 `0`）/ 4 位名称路径（末位 `null`） |
+| `gallery` | 轮播图数组 `[{ url, type: 1, file_id: null }]` |
+| `goods_properties` | 常规属性（`control_type` 0/1/18，含 `table_info_dto`）与 `spec_module` 规格属性（颜色项带 `img_url`）合并数组 |
+| `market_price` / `market_price_in_yuan` | 市场参考价（分整数 + 元字符串，必填） |
+| `skus[].price` / `price_in_yuan` / `multi_price` / `multi_price_in_yuan` | 单买价 / 拼团价（分整数 + 元字符串，必填） |
+| `skus[].quantity_delta` | 库存增量（`quantity: 0`） |
+| `skus[].spec` | `[{ parent_id, parent_name, spec_id, spec_name, is_custom }]` |
+| `groups.customer_num` / `community_group_buying` | 成团人数（默认 `2`）/ 社区团购标志（`0`） |
 | `cost_template_id` | 运费模板 ID |
-| `propertys_tid` | 属性模板 ID（从 draco-ms 获取） |
-| `validate_message` | SHA256 校验（前端生成） |
-| `crawlerInfo` | Anti-Content 值 |
+| `two_pieces_discount` | 满件折扣整数（`50..99`，对应 5.0–9.9 折） |
+| `propertys_tid` | 属性模板根 `id`（从 `draco-ms/mms/template/mall` 获取） |
+| `size_spec_id` | 传 `null` 保持尺码表关闭 |
+| `validate_message` / `validate_message_v2` / `crawlerInfo` | 仅 React UI 附带，直调 `action/edit` 实测可省略 |
 
 ---
 
@@ -412,7 +459,18 @@ Headers:
 
 ## 七、图片上传
 
-### 7.1 方式：Playwright `setInputFiles`
+### 7.0 当前实现：纯 JS 直传（无需 DOM `<input type="file">`）
+
+实测验证（2026-12-13）的 API-first 上传链路：
+
+1. 经 `mmsRequestClient` 调用 `POST /galerie/business/get_signature`，请求体 `{ bucket_tag: "mms-material-img" }` → 获取 `result.signature`（`mms-material-img` 返回 `img.pddpic.com`，轮播图/SKU 预览图/详情图通用）。
+2. 将本地临时图片通过标准 `fetch("https://file.pinduoduo.com/v3/store_image", { method: "POST", body: formData })` 上传（multipart 字段为 `upload_sign` 与 `image`，无需 `Anti-Content` 请求头）。
+3. 响应 JSON 返回 `{ url, width, height, size, etag }`，可直接写入 `action/edit`（`gallery`、`skus[].thumb_url`、`goods_properties[].img_url`）与 `decoration/commit/save`（`decoration_floor_list`）。
+4. `finally` 中清理临时文件；错误与日志严禁泄露原始 URL 或上传签名。
+
+### 7.1 历史抓包记录（已退役）：Playwright `setInputFiles`
+
+> 历史 DOM 上传路径已随 UI 发布模式一并退役，当前生产链路统一使用 7.0 纯 JS 直传；以下 7.1–7.4 仅保留 2026-05 抓包记录供参考。
 
 通过 Playwright 操作 file input，页面 JS 自动完成三步上传（自带 Anti-Content）：
 

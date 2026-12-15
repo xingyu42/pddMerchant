@@ -269,6 +269,110 @@ describe('source-normalizer', () => {
       });
       assert.ok(tooManyDims.issues.includes('sku_dimension_limit_exceeded'));
     });
+
+    it('preserves optional specKeyId and specValueId from raw specs[] and round-trips cleanly through v4 cache', () => {
+      const rawWithSpecIds = makeValidRawSource({
+        goodsID: '1005333809171',
+        catID: 15021,
+        linePrice: '44.80',
+        skuDimensions: [
+          { name: '颜色分类', values: [{ id: '黄色', text: '黄色' }] },
+          {
+            name: '参考分类',
+            values: [
+              { id: '90', text: '90' },
+              { id: '100', text: '100' },
+            ],
+          },
+        ],
+        skus: [
+          {
+            skuID: '1965491477268',
+            groupPrice: '39.40',
+            normalPrice: '43.80',
+            quantity: 1000,
+            thumbUrl: 'https://img.pddpic.com/yellow.jpg',
+            specs: [
+              { spec_key: '颜色分类', spec_value: '黄色', spec_key_id: 121, spec_value_id: 49755 },
+              { spec_key: '参考分类', spec_value: '90', spec_key_id: 405, spec_value_id: 1445166768 },
+            ],
+          },
+          {
+            skuID: '1965491477269',
+            groupPrice: '39.40',
+            normalPrice: '43.80',
+            quantity: 1000,
+            thumbUrl: 'https://img.pddpic.com/yellow.jpg',
+            specs: [
+              { spec_key: '颜色分类', spec_value: '黄色', spec_key_id: 121, spec_value_id: 49755 },
+              { spec_key: '参考分类', spec_value: '100', spec_key_id: 405, spec_value_id: 1445174379 },
+            ],
+          },
+        ],
+      });
+
+      const snapshot = normalizeSourceSkuSnapshot(rawWithSpecIds);
+      assert.equal(snapshot.complete, true);
+      assert.deepEqual(snapshot.skuDimensions, [
+        {
+          name: '颜色分类',
+          specKeyId: '121',
+          values: [{ id: '49755', text: '黄色' }],
+        },
+        {
+          name: '参考分类',
+          specKeyId: '405',
+          values: [
+            { id: '1445166768', text: '90' },
+            { id: '1445174379', text: '100' },
+          ],
+        },
+      ]);
+      assert.deepEqual(snapshot.skus[0].specValues, { 颜色分类: '黄色', 参考分类: '90' });
+      assert.deepEqual(snapshot.skus[0].specValueIds, { 颜色分类: '49755', 参考分类: '1445166768' });
+      assert.deepEqual(snapshot.skus[1].specValueIds, { 颜色分类: '49755', 参考分类: '1445174379' });
+
+      const serialized = serializeSourceCachePayload('1005333809171', rawWithSpecIds);
+      const reparsed = parseSourceCachePayload('1005333809171', serialized);
+      assert.deepEqual(reparsed.skuDimensions, snapshot.skuDimensions);
+      assert.deepEqual(reparsed.skus[0].specValueIds, { 颜色分类: '49755', 参考分类: '1445166768' });
+    });
+
+    it('keeps legacy v4 payloads without specKeyId/specValueIds backward-compatible without adding empty fields', () => {
+      const legacyV4 = makeValidRawSource({
+        goodsID: '1005333809171',
+        catID: 15021,
+        linePrice: undefined,
+        sourceReferencePriceCents: 4480,
+        skuDimensions: [
+          { name: '颜色分类', values: [{ id: '49755', text: '黄色' }] },
+          {
+            name: '参考分类',
+            values: [
+              { id: '1445161944', text: '140' },
+              { id: '1445166768', text: '90' },
+              { id: '1445167724', text: '120' },
+              { id: '1445174379', text: '100' },
+              { id: '1445179317', text: '110' },
+              { id: '1445193071', text: '130' },
+            ],
+          },
+        ],
+        skus: ['90', '100', '110', '120', '130', '140'].map((size, idx) => ({
+          sourceSkuId: String(1965491477268 + idx),
+          specValues: { 颜色分类: '黄色', 参考分类: size },
+          sourcePriceCents: 3940,
+          sourceNormalPriceCents: 4380,
+          stock: 1000,
+          thumbUrl: 'https://img.pddpic.com/yellow.jpg',
+        })),
+      });
+
+      const parsed = normalizeSourceForCache('1005333809171', legacyV4);
+      assert.equal(Object.hasOwn(parsed.skuDimensions[0], 'specKeyId'), false);
+      assert.equal(Object.hasOwn(parsed.skus[0], 'specValueIds'), false);
+      assert.equal(parsed.skus.length, 6);
+    });
   });
 
   describe('buildSkuPreviewPlan', () => {
@@ -294,6 +398,63 @@ describe('source-normalizer', () => {
       });
       assert.equal(noColor.ok, false);
       assert.deepEqual(noColor.issues, ['sku_preview_color_dimension_missing']);
+    });
+
+    it('infers a unique non-color dimension when SKU thumbUrl varies 1-to-1 and fails closed on ambiguity', () => {
+      const inferred = buildSkuPreviewPlan({
+        skuDimensions: [
+          { name: '款式', values: [{ id: '1', text: '小熊款' }, { id: '2', text: '小兔款' }] },
+          { name: '参考分类', values: [{ id: '90', text: '90' }, { id: '100', text: '100' }] },
+        ],
+        skus: [
+          { sourceSkuId: '1', specValues: { 款式: '小熊款', 参考分类: '90' }, thumbUrl: 'https://img.pddpic.com/bear.jpg' },
+          { sourceSkuId: '2', specValues: { 款式: '小熊款', 参考分类: '100' }, thumbUrl: 'https://img.pddpic.com/bear.jpg' },
+          { sourceSkuId: '3', specValues: { 款式: '小兔款', 参考分类: '90' }, thumbUrl: 'https://img.pddpic.com/rabbit.jpg' },
+          { sourceSkuId: '4', specValues: { 款式: '小兔款', 参考分类: '100' }, thumbUrl: 'https://img.pddpic.com/rabbit.jpg' },
+        ],
+      });
+      assert.equal(inferred.ok, true);
+      assert.deepEqual(inferred.plan, [
+        { merchantColor: '小熊款', sourceImageUrl: 'https://img.pddpic.com/bear.jpg' },
+        { merchantColor: '小兔款', sourceImageUrl: 'https://img.pddpic.com/rabbit.jpg' },
+      ]);
+
+      const ambiguous = buildSkuPreviewPlan({
+        skuDimensions: [
+          { name: '款式', values: [{ id: '1', text: '小熊款' }, { id: '2', text: '小兔款' }] },
+          { name: '套餐', values: [{ id: 'a', text: '单件装' }, { id: 'b', text: '礼盒装' }] },
+        ],
+        skus: [
+          { sourceSkuId: '1', specValues: { 款式: '小熊款', 套餐: '单件装' }, thumbUrl: 'https://img.pddpic.com/a.jpg' },
+          { sourceSkuId: '2', specValues: { 款式: '小兔款', 套餐: '礼盒装' }, thumbUrl: 'https://img.pddpic.com/b.jpg' },
+        ],
+      });
+      assert.equal(ambiguous.ok, false);
+      assert.deepEqual(ambiguous.issues, ['sku_preview_color_dimension_ambiguous']);
+
+      const sizeOnly = buildSkuPreviewPlan({
+        skuDimensions: [
+          { name: '尺码', values: [{ id: '1', text: 'S' }, { id: '2', text: 'M' }] },
+        ],
+        skus: [
+          { sourceSkuId: '1', specValues: { 尺码: 'S' }, thumbUrl: 'https://img.pddpic.com/s.jpg' },
+          { sourceSkuId: '2', specValues: { 尺码: 'M' }, thumbUrl: 'https://img.pddpic.com/m.jpg' },
+        ],
+      });
+      assert.equal(sizeOnly.ok, false);
+      assert.deepEqual(sizeOnly.issues, ['sku_preview_color_dimension_missing']);
+
+      const refSizeOnly = buildSkuPreviewPlan({
+        skuDimensions: [
+          { name: '参考分类', values: [{ id: '1', text: '90' }, { id: '2', text: '100' }] },
+        ],
+        skus: [
+          { sourceSkuId: '1', specValues: { 参考分类: '90' }, thumbUrl: 'https://img.pddpic.com/90.jpg' },
+          { sourceSkuId: '2', specValues: { 参考分类: '100' }, thumbUrl: 'https://img.pddpic.com/100.jpg' },
+        ],
+      });
+      assert.equal(refSizeOnly.ok, false);
+      assert.deepEqual(refSizeOnly.issues, ['sku_preview_color_dimension_missing']);
     });
   });
 

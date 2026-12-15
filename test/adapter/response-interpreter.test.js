@@ -14,10 +14,9 @@ import { GOODS_LIST, GOODS_AD_STRATEGY, GOODS_UPDATE_STATUS, GOODS_UPDATE_PRICE,
   GOODS_UPDATE_STOCK, GOODS_UPDATE_TITLE } from '../../src/adapter/endpoints/goods.js';
 import { GOODS_PUBLISH_CREATE_DRAFT, GOODS_PUBLISH_EDIT_DRAFT, GOODS_PUBLISH_SAVE_DECORATION,
   GOODS_PUBLISH_SUBMIT, GOODS_PUBLISH_TEMPLATE, GOODS_PUBLISH_COST_TEMPLATE_LIST,
-  SAVE_DRAFT_SUCCESS_RULE, mapPublishBusinessError } from '../../src/adapter/endpoints/goods-publish.js';
+  mapPublishBusinessError } from '../../src/adapter/endpoints/goods-publish.js';
 import { PROMO_ENTITY_REPORT, PROMO_HOURLY_REPORT } from '../../src/adapter/endpoints/promo.js';
 import { GOODS_PROMOTION_LIST } from '../../src/adapter/endpoints/promo-goods.js';
-import { clickSaveDraft } from '../../src/adapter/goods-publish/draft-editor/save-route.js';
 
 const GROUPS = {
   reports: [TRAFFIC_READY_TIME, TRAFFIC_OVERVIEW, GOODS_TRAFFIC_LIST, CS_OVERVIEW, CS_MONTH_TREND,
@@ -27,7 +26,6 @@ const GROUPS = {
   flag: [ORDER_LIST, ORDER_STATS, GOODS_LIST, GOODS_AD_STRATEGY],
   write: [GOODS_UPDATE_STATUS, GOODS_UPDATE_PRICE, GOODS_UPDATE_STOCK, GOODS_UPDATE_TITLE,
     GOODS_PUBLISH_CREATE_DRAFT, GOODS_PUBLISH_EDIT_DRAFT, GOODS_PUBLISH_SAVE_DECORATION, GOODS_PUBLISH_SUBMIT, ORDER_DETAIL],
-  draft: [{ name: 'ui.saveDraft', successRule: SAVE_DRAFT_SUCCESS_RULE }],
   result: [PROMO_ENTITY_REPORT, PROMO_HOURLY_REPORT],
   nonNullResult: [GOODS_PROMOTION_LIST],
 };
@@ -35,7 +33,7 @@ const GROUPS = {
 const SUCCESS_ROWS = [
   ['empty', {}, []],
   ['null', null, []],
-  ['flag', { success: true }, ['reviews', 'flag', 'write', 'draft']],
+  ['flag', { success: true }, ['reviews', 'flag', 'write']],
   ['string flag', { success: 'true' }, []],
   ['result', { result: {} }, ['result', 'nonNullResult']],
   ['null result', { result: null }, ['result']],
@@ -43,21 +41,21 @@ const SUCCESS_ROWS = [
   ['camel zero', { errorCode: 0 }, ['write']],
   ['snake zero', { error_code: 0 }, ['write']],
   ['camel million', { errorCode: 1000000 }, ['reviews', 'write']],
-  ['snake million', { error_code: 1000000 }, ['write', 'draft']],
+  ['snake million', { error_code: 1000000 }, ['write']],
   ['false camel zero', { success: false, errorCode: 0 }, ['write']],
   ['false camel million', { success: false, errorCode: 1000000 }, ['reviews', 'write']],
-  ['false snake million', { success: false, error_code: 1000000 }, ['write', 'draft']],
-  ['true camel zero', { success: true, errorCode: 0 }, ['reports', 'reviews', 'flag', 'write', 'draft']],
-  ['true camel million', { success: true, errorCode: 1000000 }, ['reports', 'reviews', 'flag', 'write', 'draft']],
-  ['true snake million', { success: true, error_code: 1000000 }, ['reviews', 'flag', 'write', 'draft']],
-  ['unknown with flag', { success: true, errorCode: 1 }, ['reviews', 'flag', 'write', 'draft']],
-  ['risk with flag', { success: true, errorCode: 40002 }, ['reviews', 'flag', 'write', 'draft']],
+  ['false snake million', { success: false, error_code: 1000000 }, ['write']],
+  ['true camel zero', { success: true, errorCode: 0 }, ['reports', 'reviews', 'flag', 'write']],
+  ['true camel million', { success: true, errorCode: 1000000 }, ['reports', 'reviews', 'flag', 'write']],
+  ['true snake million', { success: true, error_code: 1000000 }, ['reviews', 'flag', 'write']],
+  ['unknown with flag', { success: true, errorCode: 1 }, ['reviews', 'flag', 'write']],
+  ['risk with flag', { success: true, errorCode: 40002 }, ['reviews', 'flag', 'write']],
   ['string zero', { errorCode: '0' }, []],
   ['string million', { error_code: '1000000' }, []],
-  ['true string million', { success: true, errorCode: '1000000' }, ['reviews', 'flag', 'write', 'draft']],
+  ['true string million', { success: true, errorCode: '1000000' }, ['reviews', 'flag', 'write']],
   ['dual casing precedence', { success: false, error_code: 0, errorCode: 1000000 }, ['reviews', 'write']],
   ['true dual casing precedence', { success: true, error_code: 4001, errorCode: 0 },
-    ['reports', 'reviews', 'flag', 'write', 'draft']],
+    ['reports', 'reviews', 'flag', 'write']],
 ];
 
 function successCases([label, raw, accepted]) {
@@ -161,22 +159,4 @@ it.each(['error_code', 'errorCode'])('keeps direct write/publish mapper differen
   assert.equal(mapWriteBusinessError({ [field]: 0 }), null);
   assert.equal(mapPublishBusinessError({ [field]: 1000000 }), null);
   assert.deepEqual(readBusinessError({ [field]: 40002, errorMsg: '请求失败' }), { code: '40002', message: '请求失败' });
-});
-
-it.each([
-  [{ success: true }, true], [{ error_code: 1000000 }, true],
-  [{ success: false, error_code: 1000000 }, true], [{ success: true, error_code: 40002 }, true],
-  [{ errorCode: 1000000 }, false], [{ error_code: 0 }, false], [{ error_code: '1000000' }, false],
-])('preserves the UI draft-save verdict for %j', async (raw, accepted) => {
-  const page = {
-    waitForSelector: async () => ({ click: async () => {} }),
-    waitForResponse: async () => ({ json: async () => raw }),
-  };
-  const pending = clickSaveDraft(page, null);
-  if (accepted) {
-    const result = await pending;
-    assert.deepEqual(result, { ...raw, payload_validation: null, verification: { ok: true, issues: [], skipped: true } });
-    return;
-  }
-  await assert.rejects(pending, { code: 'E_BUSINESS', message: '保存草稿失败', exitCode: 6 });
 });

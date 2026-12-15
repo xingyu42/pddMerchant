@@ -13,8 +13,10 @@ goods publish command
   -> resolve cost template and source cache
   -> scrape/normalize source only on cache miss
   -> run pre-draft plan (evidence, SKU previews, pricing, full-count discount) and resolve category
-  -> create merchant draft, load property template, run post-draft property plan & dynamic convergence, fill and verify form
-  -> save verified draft
+  -> open merchant draft via page-api (category/detail + isOpenToMall -> create_new -> template/mall)
+  -> run post-draft property plan & dynamic convergence (template/with/property), resolve spec IDs (query/spec/*), upload media via pure-JS API (api-media-uploader)
+  -> assemble & strictly guard edit payload (api-payload-builder + property-handlers + draft-guard)
+  -> save draft (action/edit), verify planned properties (template/mall), save & verify detail decoration (decoration/commit/save + query/V2), verify draft detail (query/commit/detail)
   -> draftOnly returns OR --confirm calls submit endpoint
   -> stable publish result
 ```
@@ -39,8 +41,8 @@ PDD_SOURCE_CACHE_TTL_MS=<ms>           SQLite source cache TTL in ms; default 25
 - `--confirm` submission MUST verify `submit?.success === true` inside `submit_draft` before returning `status: submitted`; non-confirmed results throw `E_GENERAL` (`detail.stage = 'submit_draft'`). Cached source data stays in SQLite until TTL expiration.
 - Logs/output MUST redact sensitive media/contact fields such as `goods_image`、`phone`、`addr`、receiver fields。
 - Source empty-shell (`_fiberFound === false && _appWall === true`) MUST be classified before missing price/SKU. It is an IP/page degradation signal, not consumer-account degradation, and MUST NOT delete consumer auth.
-- Multi-SKU form fill MUST fail before any page mutation unless source data provides per-SKU price/stock plus a verified dimension-to-row mapping. Never silently fall back to single-SKU fields.
-- Detail-image upload MUST verify the detail input exists, match one distinct completion response per file, warn on partial completion, and stop the save flow when every image fails.
+- Multi-SKU draft building MUST fail before any merchant draft write unless source data provides per-SKU price/stock plus a verified dimension-to-spec mapping. Never silently fall back to single-SKU fields.
+- Detail-image upload MUST upload each image via pure-JS API (`api-media-uploader.js`), preserve deterministic order, warn on partial completion, stop the save flow when every image fails, and verify saved floors via `decoration/commit/query/V2`.
 - Platform business/rate-limit errors MUST map to existing `PddCliError` / `ExitCodes` rather than new ad-hoc codes。
 
 ## 4. Validation & Error Matrix
@@ -54,7 +56,7 @@ PDD_SOURCE_CACHE_TTL_MS=<ms>           SQLite source cache TTL in ms; default 25
 | platform code is rate limiting          | map to `ExitCodes.RATE_LIMIT` where applicable                        |
 | malformed source/product input          | usage/business error before endpoint writes                           |
 | source empty shell                      | `E_RATE_LIMIT`, record soft-block cooldown, keep consumer auth         |
-| multi-SKU without verified row mapping  | `E_BUSINESS` before any form mutation                                 |
+| multi-SKU without verified spec mapping | `E_BUSINESS` before any draft write                                   |
 | detail image partial/all failure        | warning on partial; `E_BUSINESS` when none complete                   |
 
 ## 5. Good/Base/Bad Cases
@@ -69,7 +71,7 @@ PDD_SOURCE_CACHE_TTL_MS=<ms>           SQLite source cache TTL in ms; default 25
 - Fixture tests proving draft-only saves/verifies a draft but does not call submit。
 - Regression tests for soft-block threshold/cooldown env defaults and overrides。
 - Redaction tests ensuring media/contact fields do not appear raw in logs/debug output。
-- Regression tests asserting empty shell cannot become `E_RISK_CONTROL_SOFT`, multi-SKU stops before page access, and detail uploads consume distinct responses.
+- Regression tests asserting empty shell cannot become `E_RISK_CONTROL_SOFT`, multi-SKU stops before draft write, and detail uploads preserve deterministic per-image results and fail closed when all fail.
 
 ## 7. Wrong vs Correct
 
@@ -265,11 +267,11 @@ const result = await fillAndSaveOrSubmit(source); // retained in SQLite until TT
 return result;
 ```
 
-## 10. Scenario: Structured SKU Fill And Draft Verification
+## 10. Scenario: Structured SKU Assembly And Draft Verification
 
 ### 10.1 Scope / Trigger
 
-Use this contract when changing source-page SKU extraction, per-SKU pricing, merchant specification selection/table filling, the draft edit route, or post-save draft-detail verification. These layers form one write-safety boundary and MUST be changed together when their schema changes.
+Use this contract when changing source-page SKU extraction, per-SKU pricing, merchant specification ID resolution (`resolveApiSpecIds`), API edit payload assembly (`buildApiEditPayload`), pre-write payload guard (`draft-guard.js`), or post-save draft-detail verification. These layers form one write-safety boundary and MUST be changed together when their schema changes.
 
 ### 10.2 Signatures
 
@@ -334,15 +336,14 @@ verifyDraftDetail(response, options) -> {
 - `sourceReferencePriceCents` MUST be positive and strictly greater than every SKU `sourceNormalPriceCents`. Missing, non-positive, malformed, or non-strict values make the source snapshot incomplete before merchant draft creation. The previous `group price * 1.8` derivation MUST NOT be restored.
 - Multi-SKU completeness requires explicit, unique `specValues`, a positive integer price in cents, and non-negative integer stock for every SKU. Stock `0` is valid and MUST NOT become missing/default stock.
 - A generic “open in app” banner is only supporting evidence of masking when the structured SKU snapshot is incomplete. It MUST NOT override an exact-target snapshot that already passes price, stock, dimension, and combination validation.
-- Missing structured SKU evidence MUST fail before `selectCategory()` with `E_SOURCE_SKU_UNAVAILABLE`; no unified minimum price, guessed Cartesian order, or magic inventory is allowed.
-- Merchant dimensions MAY be selected only through verified standard color/size controls. SKU table rows MUST be matched by normalized visible specification values, including safe unit normalization such as `110cm` to `110`; index order is not a fallback.
-- Standard-color search MUST dispatch real keyboard events and use a bounded retry because `fill()` alone does not open the live suggestion menu and the menu data may load after the input appears. Only one exact normalized color match may be selected.
-- The live merchant SKU grid may render its header and body as sibling tables. Semantic headers and body rows MUST be located through their shared `TB_outerWrapper`; whole-page table or input indexes are not stable contracts.
-- Stock, group price, and single price MUST be filled sequentially inside the matched row by semantic table columns using Playwright `fill()`, then read back. Parallel writes race with React row re-rendering and can concatenate one field into another. Decimal formatting differences such as `14.70` and `14.7` MAY compare numerically, but an empty or non-numeric readback MUST fail. Reference price uses its dedicated selector.
-- The detail-image input MUST be the unique input under the `quick_decoration` region. Never select it by its whole-page ordinal because per-SKU preview inputs change that ordinal. Upload completion accepts only successful 2xx responses from the legacy `upload_complete` path or the current `file.pinduoduo.com/v3/store_image` endpoint, with one distinct response per file.
-- Before `route.continue()`, the draft edit JSON MUST contain title, non-empty `gallery`, the selected cost template, the exact SKU count/combinations, positive prices, and non-negative stock. Failure aborts the route and exposes only issue codes plus counts.
+- Missing structured SKU evidence MUST fail before `openDraft()` with `E_SOURCE_SKU_UNAVAILABLE`; no unified minimum price, guessed Cartesian order, or magic inventory is allowed.
+- Merchant specification dimensions MAY be resolved only through verified `draft-contract.js` role classification (`color` / `size`) and `resolveApiSpecIds()` (reusing template `spec_module` and falling back to `query/spec/by/name` / `query/spec/name/list`). Specification values MUST match normalized values, including safe unit normalization such as `110cm` to `110`; index order is not a fallback and ambiguous/unsupported custom dimensions fail closed before `action/edit`. After `create_new` and template loading, `resolveApiSpecIds()` rejects collisions in normalized values (e.g. `110` and `110cm`) or merchant `spec_id` within a dimension before media upload (`sku_spec_value_unmapped`). The payload builder and strict guard reject duplicate full SKU ID combinations before `action/edit` (`sku_combination_duplicate`).
+- Outbound SKU pricing (`multi_price`, `price`, `market_price`, plus required `*_in_yuan` string fields) and stock MUST be built directly from verified `pricingPlan.skuPricing` entries in `buildApiEditPayload()`; missing or mismatched combinations fail closed before `action/edit`.
+- Detail images MUST be uploaded via pure-JS `api-media-uploader.js` (`get_signature` + `file.pinduoduo.com/v3/store_image`), persisted independently via `decoration/commit/save` as one `{ type: 'image', content_list: [singleImage] }` floor per image, and read back via `decoration/commit/query/V2`. Partial upload emits a warning; 0 successful uploads or confirmed floor drop fails closed.
+- Before calling `GOODS_PUBLISH_EDIT_DRAFT` (`action/edit`), `prepareEditPayload(..., { strictPayload: true })` / `validateDraftEditPayload` MUST verify title, non-empty `gallery`, the selected cost template, the exact SKU count/combinations, positive prices, and non-negative stock. Failure aborts before any edit request and exposes only issue codes plus counts.
+- Reject unsupported or duplicate dimension roles before any spec lookup. Match each structured SKU `spec_name` as a whole, including sizes such as `165/88A`. Forward pricing validation warnings once in `meta.warnings`.
 - Draft-detail HTTP/business failure, `result=null`, or an unavailable result produces `draft_verification_unavailable`; it MUST NOT produce `title_empty`, `no_images`, or `no_cost_template`. A successful normalized detail object with genuinely missing fields still fails strict verification.
-- `draftOnly` remains the default. Submit may run only after source, form, edit-payload, save-response, and any available strict detail validation have passed.
+- `draftOnly` remains the default. Submit may run only after source, spec resolution, media upload, edit-payload guard, save-response, decoration verification, and any available strict detail validation have passed.
 - Source diagnostic errors/logs may expose counts and stable issue codes, but MUST strip query parameters such as consumer `uin`; record only a non-sensitive pathname when page location is needed.
 
 ### 10.4 Validation & Error Matrix
@@ -355,11 +356,9 @@ verifyDraftDetail(response, options) -> {
 | normalized reference price is not strictly greater than the maximum SKU single-buy price | issue `source_reference_price_not_above_single`; fail before merchant draft creation |
 | React state only exposes an empty/reduced parent SKU array | fail closed unless a complete exact-target detached set covers the same SKU count |
 | SKU dimensions/count/combination duplicate or mismatch | fail closed; no guessed ordering/defaults |
-| unsupported merchant specification type or non-unique color/size match | `E_BUSINESS` before draft save |
-| color suggestion data remains absent or does not have one exact match after bounded retries | `E_BUSINESS` before draft save |
-| detail-image input is missing/non-unique, or every upload completion response fails/times out | `E_BUSINESS`, do not save |
-| SKU row/value readback mismatch | `E_BUSINESS`, do not click/save |
-| draft edit payload title/gallery/template/SKU invalid | abort request before `route.continue()` |
+| unsupported merchant specification dimension or unmapped `spec_id` | `E_BUSINESS` (`sku_spec_dimension_unmapped` / `sku_spec_value_unmapped`) before `action/edit` |
+| detail-image upload all failed or `decoration/commit/query/V2` confirms dropped floors | `E_BUSINESS` (`detail_decoration_verification_failed` on floor drop), never submit |
+| draft edit payload title/gallery/template/SKU invalid | fail closed in `prepareEditPayload` before calling `action/edit` |
 | platform save response unsuccessful | `E_BUSINESS`, never submit |
 | detail query business/transport/result unavailable | warning `draft_verification_unavailable`, no false field-empty issues |
 | detail query succeeds and confirms a required field missing | strict `E_BUSINESS`, never submit |
@@ -375,9 +374,9 @@ verifyDraftDetail(response, options) -> {
 - Normalizer unit: yuan decimals and raw integer yuan to exact cents, explicit cent fields without reconversion, `linePrice -> sourceReferencePriceCents`, missing/non-positive/non-strict reference price, invalid fractional/currency values, required normal price, explicit multi-SKU mapping, stock zero, missing mapping/stock, duplicate combinations, and traversal/size limits.
 - Runtime adapter unit: MobX wrapper/iterable arrays, `spec_key/spec_value`, exact-target detached SKU coverage, recommendation exclusion, generic APP banner with complete structured data, and query-parameter redaction.
 - Pricing unit: exact source group/single/reference price propagation without markup, reference price strictly above every single price, different per-SKU prices, stock zero, invalid price/normal-price/reference-price/stock, duplicate and missing specification mappings.
-- Form unit: semantic column lookup, split header/body wrapper, out-of-order row matching, `cm` normalization, sequential row writes, numeric decimal readback, single-SKU fill/readback, and fail-closed ambiguous mapping.
-- Image unit: unique semantic detail input, legacy/current completion paths, 2xx-only completion, distinct response consumption, partial completion, and all-failed stop.
-- Route unit: invalid outgoing SKU payload calls `abort`, never `continue`, and always removes the handler.
+- Spec & payload unit (`test/adapter/api-payload-builder.test.js`): role classification, `spec_module` reuse and `query/spec/*` lookup, `cm` normalization, `*_in_yuan` formatting, single-SKU and multi-SKU payload assembly, and fail-closed ambiguous mapping.
+- Media uploader unit (`test/adapter/api-media-uploader.test.js`): signature fetch, `file.pinduoduo.com/v3/store_image` upload, deterministic order, partial completion warnings, all-failed stop, and temp cleanup.
+- Draft guard unit (`test/services/draft-guard.test.js`): invalid outgoing SKU/gallery/template payload fails closed before `action/edit` with sanitized issue codes and counts only.
 - Detail regression: nested success, flat success, business failure, `result=null`, transport failure, true missing fields, and cost-template mismatch.
 - Fixture: structured multi-SKU fixture, draft-only never submits, JSON envelope remains one line.
 - Real verification: one non-`--confirm` run, then read-only browser cross-check of title, images, template, every specification combination, prices, and stock.
@@ -413,15 +412,17 @@ const pricing = buildPricingPlan(source);
 // singlePrice === sourceNormalPriceCents / 100
 // marketPrice === sourceReferencePriceCents / 100
 // sourceReferencePriceCents came from top-level linePrice, never SKU marketPrice or a multiplier
-await fillRowsBySpecificationValue(page, pricing.skuPricing);
-
-const checked = validateDraftEditPayload(outgoingBody, {
+const rawPayload = buildApiEditPayload({
+  draft, source, pricingPlan: pricing, fullCountDiscountRate, costTemplateId,
+  propertyPlan, template, specResolution, uploadedCarousel, uploadedSkuPreviewPlan,
+});
+const prepared = prepareEditPayload(rawPayload, {
   expectedCostTemplateId,
   expectedSkuPricing: pricing.skuPricing,
   expectedPropertyPlan,
   expectedSkuPreviewPlan,
-});
-if (!checked.ok) await route.abort('failed');
+  strictPayload: true,
+}); // throws before action/edit when invalid
 
 const detail = normalizeDraftDetailResponse(detailResponse);
 if (!detail.available) warnings.push('draft_verification_unavailable');
@@ -431,7 +432,7 @@ if (!detail.available) warnings.push('draft_verification_unavailable');
 
 ### 11.1 Scope / Trigger
 
-Use this contract when changing consumer `goodsProperty` projection, merchant property-template matching, property controls, SKU `thumbUrl`, color preview upload, size-chart state, or the draft edit payload. These fields form one cross-layer write-safety boundary.
+Use this contract when changing consumer `goodsProperty` projection, merchant property-template matching, `property-handlers.js`, dynamic property convergence (`api-dynamic-properties.js`), SKU `thumbUrl`, color preview upload (`api-media-uploader.js`), or the draft edit payload. These fields form one cross-layer write-safety boundary.
 
 ### 11.2 Signatures
 
@@ -460,15 +461,15 @@ buildSkuPreviewPlan({ skuDimensions, skus }) -> {
   plan: [{ merchantColor, sourceImageUrl }],
 }
 
-readDynamicPropertyTemplate(page, baseTemplate) -> {
-  ok, issues, propertysTid,
-  properties: [...baseProperties, ...visibleDynamicProperties],
+readApiDynamicPropertyTemplate({
+  catId, currentTemplate, currentPlan, fetchTemplateWithProperty, mergeTemplate,
+}) -> {
+  ok, issues, template,
 }
 
-disableSizeChart(page) -> {
-  changed: boolean,
-  disabled: true,
-}
+uploadSkuPreviewsViaApi(previewPlan, mediaOpts) -> [
+  { merchantColor, sourceImageUrl, uploadedUrl },
+]
 
 validateDraftEditPayload(body, {
   expectedPropertyPlan,
@@ -477,32 +478,25 @@ validateDraftEditPayload(body, {
 ```
 
 The merchant template source is the same-origin internal endpoint
-`GET /draco-ms/mms/template/mall`; it is not a public stable Open API.
+`GET /draco-ms/mms/template/mall` (and `POST /draco-ms/mms/template/with/property` for dynamic convergence); neither is a public stable Open API.
 
 ### 11.3 Contracts
 
 - Consumer traversal MUST project bounded structured `goodsProperty` and per-SKU `thumbUrl` only from the exact target goods object. Detail text is diagnostic and MUST NOT become an attribute fallback.
-- Missing structured properties or a complete one-image-per-color preview plan MUST fail before `selectCategory()`.
+- Missing structured properties or a complete one-image-per-color preview plan MUST fail before `openDraft()`.
 - The merchant template normalizer MUST accept both the direct template object and the live success envelope `{ success: true, error_code: 1000000, result: template }`. A failed envelope or missing `result.modules` remains invalid. `propertysTid` comes from the template root `id`, not a module ID.
-- A `control_type=0` free-input property MAY omit its candidate `values`; enumerated `control_type=1` properties still require candidate values. The plan MUST retain `controlType`, `valueType`, and `chooseMaxNum` so form fill and payload validation use the same machine contract.
-- Template `required` comes only from `required === true`; `important` comes only from `is_important === true`. Display DOM text such as `<span>重要</span>` is readback evidence, not the machine contract.
-- Property matching order is unique non-empty `refPid`, then unique exact normalized full name. The only production one-to-many alias is `面料/材质 -> [面料俗称, 材质]`; each target and its candidate value MUST still be unique in the current category form model. If the initial template exposes only one target, map only that target until the official UI reveals another row. No contains/edit-distance/pinyin/index/first-option fallback is allowed.
-- Values match unique exact normalized template candidates. `棉/棉` may collapse to `棉` only when every non-empty slash segment is identical. A property is atomic: no partial value fill.
-- Unmapped `required` or `important` properties stop before form fill. Optional failures add one `property_mapping_partial` warning and skip the whole property.
-- Merchant attributes MAY be dependency-driven: selecting `面料俗称=棉` can reveal `材质` and required `成分含量` immediately on the same page. This dependency MUST be triggered by Playwright's trusted locator pointer click. A scripted `element.click()` can change the visible selection without firing the merchant form's dependent-property chain and is forbidden for property options.
-- The initial `GET /draco-ms/mms/template/mall` response does not contain these later dynamic definitions, and the trusted selection does not produce another template response. Do not save/reload a staging draft and do not send an explicit same-page template request. The service MUST read only newly visible `.property-list` rows from the current official React form model in the main world, merge them into the initial normalized template, fill newly discovered template PIDs, and repeat until stable (maximum five rounds).
-- Dynamic React projection MUST be bounded by visible row count, traversed object count, depth, and candidate count. It MUST inspect only visible row labels absent from the known template and project only `templateModuleId/id/pid/ref_pid/name_alias/required/is_important/control_type/value_type/choose_max_num/values[{vid,value}]`. The projected model name MUST exactly equal the row label. A missing/ambiguous module ID may fall back only when the base template has exactly one module. Shape drift, conflicting definitions, or any visible row unresolved after merge MUST fail closed as `dynamic_property_template_invalid`.
-- Run the dynamic stabilization loop after every initial property fill, not only when `skippedCount > 0`; a newly revealed required row may exist even when all source properties initially matched. The stable merged full plan is authoritative for the single final save. If new mapped PIDs still appear after five rounds, fail as `dynamic_property_template_unstable`.
-- Property UI rows are located by the unique full label under `.property-list`; options are unique exact visible `role=listbox/option` matches. Matching/readback MUST normalize NFKC, whitespace, and Unicode dash variants. Multi-select placeholders may disappear after the first choice, so an enumerated row may fall back only to its unique text input. Re-read option texts immediately before the trusted locator click because the live menu can re-render. Every selected value MUST be read back from the same row, including selected text exposed only through an input placeholder.
-- A dynamic row MAY already contain an expected dependent value (for example `材质=棉`). `fillGoodsProperties()` MUST read and skip that exact value instead of reopening and rewriting its control.
-- SKU previews group by the unique color/flower dimension. All SKUs of one color MUST resolve to one URL, and different colors MUST NOT share a URL. Blank add-color rows are ignored.
-- All preview files MUST download before any preview upload begins. Each exact color container MUST own one file input, one distinct successful 2xx completion response, and a visible preview readback. A successful `/v3/store_image` response MAY return the uploaded URL at top-level `url`; legacy `img_url` shapes remain supported.
-- Image, SKU, and price writes trigger broad React form re-renders. `fillGoodsProperties()` MUST run after those writes so a later render cannot restore stale attribute selections.
-- Selecting a standard size dimension MAY make the merchant form automatically enable a size chart. An active chart can block listing even when attributes, SKU previews, prices, and stock are otherwise complete.
-- After the dynamic-property plan stabilizes and immediately before the one final save, the service MUST call `disableSizeChart(page)`. It uses the official two-step UI action: the unique `a[data-tracking-click-viewid="disable_size_chart"]` control, followed by the exact `确认停用` button. No staging save or direct size-chart endpoint is allowed.
-- Size-chart disable succeeds only after both the disable control and `[class*="sizeChart_sizeTable"]` disappear. If both are already absent, the helper is a safe no-op for categories/forms without an active chart. A missing or ambiguous control/confirmation, or failed DOM readback, MUST fail closed before save with a stable `size_chart_disable_*` issue.
-- Do not infer disabled state from draft payload scalars. Live evidence showed the official disable action changed `size_spec_id` from `313998050` to another non-zero ID (`314004011`) while `size_parent_spec_id`, `is_size_change_casually`, and `is_size_spec_sync_detail` did not provide an authoritative off flag. Official action plus DOM readback is the contract.
-- Before the one final `route.continue()`, `goods_properties` MUST match every planned platform ID/value and each matched `skus[].thumb_url` MUST exactly equal the in-memory uploaded URL for that SKU color. There is no post-reload canonical-URL bypass. For enumerated `controlType=1` values, exact platform IDs plus `vid` are authoritative because the live payload `value` may be empty or presentation-formatted; free-input values still require exact normalized text. Errors/logs expose only issue codes and counts, never image URLs, React objects, or raw template responses.
+- A `control_type=0` free-input property MAY omit its candidate `values`; enumerated `control_type=1` properties still require candidate values. The plan MUST retain `controlType`, `valueType`, and `chooseMaxNum` so outbound encoding and payload validation use the same machine contract.
+- Template `required` comes only from `required === true`; `important` comes only from `is_important === true`.
+- Property matching order is unique non-empty `refPid`, then unique exact normalized full name. The only production one-to-many alias is `面料/材质 -> [面料俗称, 材质, 材质成分]`; each target and its candidate value MUST still be unique in the current category template. When a direct source property targets one of those template properties, the direct source property takes precedence over the alias. If the initial template exposes only one target, map only that target until dynamic template convergence reveals additional targets. No contains/edit-distance/pinyin/index/first-option fallback is allowed.
+- Values match unique exact normalized template candidates first (normalizing NFKC, whitespace, and Unicode dash variants). `棉/棉` collapses to `棉` when every non-empty slash segment is identical. Only when exact match fails on `面料/材质` with a two-segment `fabric/material` value may segment 0 match `面料俗称` and segment 1 match `材质`/`材质成分` uniquely. A property is atomic: no partial value fill.
+- For `control_type=18` (`材质成分` / `IngredientList`), percentages are optional when omitted on all selected entries; never fabricate `100%` from range text such as `95%及以上`. When source values supply explicit percentages (e.g., `棉 95%`, `氨纶 5%`), every entry MUST carry a valid percentage in `(0, 100]` (at most 1 decimal place, exact integer tenths summing to `1000`), otherwise the property fails closed.
+- Unmapped `required` or `important` properties stop before media upload and draft save. Optional failures add one `property_mapping_partial` warning and skip the whole property.
+- Merchant attributes MAY be dependency-driven (e.g., `面料俗称=棉` revealing `材质` and required `成分含量`). Dynamic convergence runs `readApiDynamicPropertyTemplate` via `POST /draco-ms/mms/template/with/property`, passing the currently encoded `property_list` and strictly merging newly returned template properties into the base template (`reconcileDynamicTemplate`, maximum five rounds) until no new mapped `templatePid` entries appear.
+- Run the dynamic stabilization loop after every initial property plan, not only when `skippedCount > 0`; a newly revealed required property may exist even when all source properties initially matched. Shape drift, conflicting definitions, or template ID mismatch MUST fail closed as `dynamic_property_template_invalid`; failure to stabilize within five rounds fails as `dynamic_property_template_unstable`.
+- SKU previews group by the unique color/flower dimension (`resolvePreviewColorDimension`). All SKUs of one color MUST resolve to one URL, and different colors MUST NOT share a URL.
+- All preview files MUST download via `image-handler.js` (`downloadImagesToTemp`) and upload strictly all-or-nothing via `api-media-uploader.js` (`uploadSkuPreviewsViaApi`). Temp files MUST be cleaned in `finally`. Each color's uploaded URL is written to both `skus[].thumb_url` and the corresponding color `spec_module` entry's `img_url`.
+- Size charts stay disabled without UI interaction. Follow §15.3 for disabled record creation and fallback. Keep `is_size_spec_sync_detail: 0` in both cases.
+- Before calling `GOODS_PUBLISH_EDIT_DRAFT` (`action/edit`), `prepareEditPayload(..., { strictPayload: true })` / `validateDraftEditPayload` MUST verify that `goods_properties` matches every planned platform ID/value and each matched `skus[].thumb_url` exactly equals the in-memory uploaded URL for that SKU color. For enumerated `controlType=1` values, exact platform IDs plus `vid` are authoritative; for `controlType=18` ingredient values, exact platform IDs, `vid`, and `table_info_dto.table_value_list[0].value` (empty/null when omitted, exact numeric match when explicitly planned) are authoritative; free-input values require exact normalized text. Errors/logs expose only issue codes and counts, never image URLs or raw template responses.
 
 ### 11.4 Validation & Error Matrix
 
@@ -510,92 +504,83 @@ The merchant template source is the same-origin internal endpoint
 | --- | --- |
 | no bounded structured source properties | `source_properties_missing`, fail before draft creation |
 | no color dimension, missing color image, or same-color image conflict | stable `sku_preview_*` issue, fail before draft creation |
-| malformed/empty merchant template | `property_template_invalid`, no DOM/index fallback |
+| malformed/empty merchant template | `property_template_invalid`, no fallback |
 | successful template envelope with `result.modules` | unwrap `result`; use root `result.id` as `propertysTid` |
 | enumerated property has no candidates | `property_template_invalid`; free-input property may omit candidates |
-| required property unmapped | `required_property_unmapped`, no form fill/save |
-| important property unmapped | `important_property_unmapped`, no form fill/save |
+| required property unmapped | `required_property_unmapped`, no draft write |
+| important property unmapped | `important_property_unmapped`, no draft write |
 | optional property/value unmapped | skip the property; warning `property_mapping_partial` |
-| trusted option click reveals a new property row | bounded main-world projection, strict merge, fill only newly mapped template PIDs |
-| scripted `element.click()` changes display but misses dependency chain | forbidden; use the exact Playwright locator's trusted `.click()` |
-| explicit same-page template fetch or staging save/reload | forbidden; the dependency is resolved from the current same-page form state |
-| dynamic model conflicts, is unresolved, or has ambiguous module evidence | `dynamic_property_template_invalid`, no save |
+| `template/with/property` reveals a new dependent property | strict merge into template, re-plan, iterate up to 5 rounds |
+| dynamic template conflicts, has invalid shape, or mismatches ID | `dynamic_property_template_invalid`, no save |
 | dynamic mapping does not stabilize within five rounds | `dynamic_property_template_unstable`, no save |
-| dependent property already has the expected value | skip rewriting it; retain it in the final full plan |
-| duplicate/missing property row or option, or readback mismatch | `E_BUSINESS`, no save |
-| incomplete preview download/upload/readback | `E_BUSINESS`, no save; detail contains no URL |
-| size-chart control and table both absent | safe no-op; continue to the final save |
-| active chart has no unique disable control or no unique confirmation | `size_chart_disable_control_unmapped` / `size_chart_disable_confirmation_missing`, no save |
-| disable click does not remove both control and table | `size_chart_disable_readback_mismatch`, no save |
-| outgoing property IDs/value mismatch | abort route with `goods_property_mismatch` |
-| final SKU thumb missing/mismatch | abort route with `sku_thumb_url_missing` / `sku_thumb_url_mismatch` |
+| unsupported property `control_type` | fail closed with `unsupported_control_type` / `property_control_type_unsupported` |
+| incomplete preview download/upload | `E_BUSINESS`, no save; detail contains no URL |
+| outgoing property IDs/value mismatch | fail closed in `prepareEditPayload` with `goods_property_mismatch` before `action/edit` |
+| final SKU thumb missing/mismatch | fail closed in `prepareEditPayload` with `sku_thumb_url_missing` / `sku_thumb_url_mismatch` before `action/edit` |
 
 ### 11.5 Good / Base / Bad Cases
 
-- Good: 18 SKUs across gray/blue/yellow and six sizes preserve three unique `thumbUrl` values; a trusted click fills `面料俗称`, same-page state adds `材质` and `成分含量`, the automatically enabled size chart is officially disabled, and all 19 mapped rows plus three previews pass the one final save and independent draft readback.
-- Base: all SKUs of one declared color reuse one source thumbnail and one merchant-uploaded URL; a category without an active chart takes the no-op branch.
-- Bad: hard-code one category's full attribute list, use `element.click()`, explicitly fetch the template twice, stage-save/reload to discover attributes, scan unbounded React state, pick the first candidate, derive properties from detail text, or set a guessed `size_spec_id` instead of using the official disable action.
+- Good: 18 SKUs across gray/blue/yellow and six sizes preserve three unique `thumbUrl` values; `template/with/property` converges dependent properties, all mapped properties plus three uploaded color previews pass `prepareEditPayload`, `action/edit`, and independent readback (`query/commit/detail` + `template/mall`).
+- Base: all SKUs of one declared color reuse one source thumbnail and one merchant-uploaded URL; categories without dynamic dependencies converge on round 1.
+- Bad: hard-code one category's full attribute list, pick the first candidate, derive properties from detail text, or bypass `prepareEditPayload` before `action/edit`.
 
 ### 11.6 Tests Required
 
 - Source/normalizer/cache unit: exact-goods bounded projection, `thumbUrl` preservation, flat payload round-trip, legacy-version/wrapped-envelope rejection, malformed properties and preview conflicts.
-- Property mapper unit: direct/live-envelope template shapes, root template ID, free-input without candidates, unique refPid, exact name, explicit fabric one-to-many alias, slash collapse, multi-value limits, duplicate candidates, required/important failure, optional atomic skip, and template drift.
-- Dynamic-template unit: bounded main-world reader, known-row exclusion, exact row/model-name match, single-module fallback, multi-module ambiguity, definition conflict, unresolved visible row, and invalid-shape failure.
-- Service unit: initial template with only `面料俗称`, same-page dependent-only fill of `材质`/`成分含量`, one template endpoint call, one final save, and final full-plan validation.
-- Form/image unit: trusted locator option click (scripted DOM click forbidden), exact row/option, already-satisfied dependent-value skip, disappearing multi-select placeholder, dash normalization, placeholder readback, duplicate rejection, property-last ordering, blank color row ignore, exact color container, top-level store-image `url`, complete download, distinct 2xx responses, and URL-free error detail.
-- Size-chart unit: official two-step action, already-disabled no-op, missing confirmation failure, and control/table readback mismatch failure. Service unit MUST assert exactly one disable attempt after property stabilization and zero save calls when disable fails.
-- Route unit: missing/mismatched `goods_properties` and exact `thumb_url` call `abort`, and unroute occurs in all paths.
-- Real E2E: cache-only source, no `--confirm`, no consumer source request, exactly one save log, draft status, `成分含量` plus all 19 mapped property rows read back, three color previews, unchanged 18-SKU pricing/stock, and no disable control or size-chart table after reopening the saved draft.
+- Property handler & mapper unit (`test/services/property-handlers.test.js`, `test/services/draft-planner.test.js`): direct/live-envelope template shapes, root template ID, free-input without candidates, unique refPid, exact name, explicit fabric one-to-many alias, slash collapse, multi-value limits, `control_type=18` tenths summing to 1000, unsupported `control_type`, duplicate candidates, required/important failure, optional atomic skip, and template drift.
+- Dynamic-template & API editor unit (`test/adapter/merchant-draft-editor.test.js`): `template/with/property` convergence, strict merge, ID/shape conflict rejection, non-convergence after 5 rounds, and final full-plan validation.
+- Media uploader unit (`test/adapter/api-media-uploader.test.js`): strict all-or-nothing color preview upload, top-level store-image `url`, temp cleanup in `finally`, and URL-free error detail.
+- Draft guard unit (`test/services/draft-guard.test.js`): missing/mismatched `goods_properties` and exact `thumb_url` fail closed before `action/edit`.
+- Real E2E: cache-only source, no `--confirm`, no consumer source request, draft status, mapped property rows read back via `template/mall?catId=&goodsCommitId=&goodsId=`, three color previews, and unchanged 18-SKU pricing/stock.
 
 ### 11.7 Wrong vs Correct
 
 #### Wrong
 
 ```js
-const row = page.locator('input[placeholder="请选择"]').nth(sourceIndex);
-await row.click();
-await page.locator('[role="option"]').first().click();
-sku.thumb_url = source.skus[skuIndex].thumbUrl;
+sku.thumb_url = source.skus[skuIndex].thumbUrl; // raw consumer URL without merchant upload
+await runEndpoint(page, GOODS_PUBLISH_EDIT_DRAFT, { payload: unvalidatedPayload }, ctx);
 ```
 
 #### Correct
 
 ```js
-const propertyPlan = buildPropertyPlan(source.goodsProperties, merchantTemplate);
+const propertyPlan = buildInitialPropertyPlan(source.goodsProperties, merchantTemplate);
 if (!propertyPlan.ok) throw propertyMappingError(propertyPlan.issues);
 
-const previewPlan = buildSkuPreviewPlan(source);
-const uploadedPreviewPlan = await uploadSkuPreviewImages(page, previewPlan.plan);
-await fillSkuRowsImagesAndPrices(page);
-await fillGoodsProperties(page, propertyPlan.plan); // React-sensitive fields last
+const { template: convergedTemplate, propertyPlan: convergedPlan } = await convergeDynamic({
+  sourceProperties: source.goodsProperties,
+  initialTemplate: merchantTemplate,
+  initialPlan: propertyPlan,
+  readDynamicTemplate: (currentTemplate) => readApiDynamicPropertyTemplate({
+    catId, currentTemplate, currentPlan: latestPlanEntries, fetchTemplateWithProperty, mergeTemplate,
+  }),
+});
 
-let stableTemplate = merchantTemplate;
-let stablePlan = propertyPlan;
-for (let round = 0; round < 5; round += 1) {
-  stableTemplate = await readDynamicPropertyTemplate(page, stableTemplate);
-  const nextPlan = buildPropertyPlan(source.goodsProperties, stableTemplate);
-  const added = onlyNewTemplatePids(stablePlan, nextPlan);
-  stablePlan = nextPlan;
-  if (added.length === 0) break;
-  await fillGoodsProperties(page, added);
-}
-
-await disableSizeChart(page); // official two-step action; fails closed on readback drift
-
-const checked = validateDraftEditPayload(outgoingBody, {
-  expectedPropertyPlan: stablePlan.plan,
+const uploadedPreviewPlan = await uploadSkuPreviewsViaApi(previewPlan.plan, mediaOpts);
+const rawEditPayload = buildApiEditPayload({
+  draft, source, pricingPlan, fullCountDiscountRate, costTemplateId,
+  propertyPlan: convergedPlan.plan, template: convergedTemplate,
+  specResolution, uploadedCarousel, uploadedSkuPreviewPlan: uploadedPreviewPlan,
+});
+const prepared = prepareEditPayload(rawEditPayload, {
+  expectedCostTemplateId: costTemplateId,
+  expectedPropertyPlan: convergedPlan.plan,
   expectedSkuPreviewPlan: uploadedPreviewPlan,
   expectedSkuPricing: pricingPlan.skuPricing,
+  expectedFullCountDiscountRate: fullCountDiscountRate,
+  strictPayload: true,
 });
-if (!checked.ok) await route.abort('failed');
-await clickSaveDraft(page, draftIds.goodsCommitId, { strictPayload: true });
+await runEndpoint(page, GOODS_PUBLISH_EDIT_DRAFT, {
+  goods_commit_id: draft.goodsCommitId, goods_id: draft.goodsId, payload: prepared.body,
+}, endpointCtx);
 ```
 
 ## 12. Scenario: Full-Count Discount Configuration
 
 ### 12.1 Scope / Trigger
 
-Use this contract when changing `fullCountDiscountRate`, the merchant full-count discount control, final form-write ordering, or draft edit/detail validation.
+Use this contract when changing `fullCountDiscountRate`, API edit payload discount serialization (`two_pieces_discount`), or draft edit/detail validation.
 
 ### 12.2 Signatures
 
@@ -605,9 +590,7 @@ PDD_FULL_COUNT_DISCOUNT_RATE=<0.50-0.99|50-99>
 ```
 
 ```js
-fillFullCountDiscount(page, discountRate, log) -> {
-  rate, displayValue, payloadValue,
-}
+fullCountDiscountPayloadValue(discountRate) -> integer // 50..99
 
 validateDraftEditPayload(body, {
   expectedFullCountDiscountRate,
@@ -617,18 +600,17 @@ validateDraftEditPayload(body, {
 Verified mapping:
 
 ```text
-runtime 0.88 -> UI 8.8 -> request two_pieces_discount: 88
-runtime 0.95 -> UI 9.5 -> request two_pieces_discount: 95
+runtime 0.88 -> request two_pieces_discount: 88
+runtime 0.95 -> request two_pieces_discount: 95
 ```
 
 ### 12.3 Contracts
 
 - Runtime configuration is owned by `src/infra/config.js`; service/adapter MUST NOT read `process.env` or copy the default.
-- The only verified control is `input[data-tracking-viewid="count_discount"]`, with placeholder `5.0~9.9`. It MUST be unique, filled through Playwright, blurred, and read back numerically.
-- Fill the discount after dynamic properties and size-chart handling, immediately before the final save, because earlier form writes may re-render the page.
-- Before `route.continue()`, `two_pieces_discount` MUST equal `fullCountDiscountRate * 100` as an integer. Missing or mismatched values abort the request.
+- `buildApiEditPayload()` MUST write `two_pieces_discount = fullCountDiscountPayloadValue(fullCountDiscountRate)` (`fullCountDiscountRate * 100` as an integer in `[50, 99]`).
+- Before calling `GOODS_PUBLISH_EDIT_DRAFT`, `prepareEditPayload` / `validateDraftEditPayload` MUST verify `two_pieces_discount` equals `fullCountDiscountRate * 100`. Missing or mismatched values fail closed before any write request.
 - When draft detail includes `two_pieces_discount` (or its camel-case variant), it MUST match the configured value. A successful detail response may omit this field; the already-validated save request remains authoritative in that case. Unavailable detail keeps the existing `draft_verification_unavailable` warning contract.
-- Missing/duplicate controls, readback drift, or payload drift MUST fail closed; do not silently use the platform default.
+- Invalid configuration or payload drift MUST fail closed; do not silently use the platform default.
 
 ### 12.4 Validation & Error Matrix
 
@@ -636,26 +618,22 @@ runtime 0.95 -> UI 9.5 -> request two_pieces_discount: 95
 | --- | --- |
 | config absent from override layers | baseline `0.95` |
 | decimal/percentage form in range and integer-percent precision | normalized `0.50-0.99` runtime value |
-| invalid range, syntax, or precision | `E_CONFIG_INVALID` before browser/page writes |
-| discount control missing or non-unique | `E_BUSINESS`, no save |
-| UI readback differs | `full_count_discount_readback_mismatch`, no save |
-| request field missing/mismatched | abort route with `full_count_discount_missing` / `full_count_discount_mismatch` |
+| invalid range, syntax, or precision | `E_CONFIG_INVALID` before draft writes |
+| request field missing/mismatched | fail closed in `prepareEditPayload` with `full_count_discount_missing` / `full_count_discount_mismatch` |
 | detail omits the discount field | keep the request-side result; do not report a missing-field failure |
 | detail includes a mismatched discount field | strict verification fails with `full_count_discount_mismatch` |
 
 ### 12.5 Good / Base / Bad Cases
 
-- Good: runtime `0.88` writes `8.8`, reads back `8.8`, and the intercepted draft request contains `two_pieces_discount: 88`.
+- Good: runtime `0.88` writes `two_pieces_discount: 88` in `buildApiEditPayload` and passes strict pre-write and detail verification.
 - Base: no override uses baseline `0.95` and writes request value `95`.
-- Bad: locate a broad placeholder match, ignore duplicate controls, or trust the visible input without validating the outgoing request.
+- Bad: read `process.env.PDD_FULL_COUNT_DISCOUNT_RATE` directly in service/adapter or omit `expectedFullCountDiscountRate` from `prepareEditPayload`.
 
 ### 12.6 Tests Required
 
 - Config unit: baseline, decimal/percentage normalization, boundaries, precision, and invalid values.
-- Form unit: exact selector, UI conversion, blur/readback, missing/duplicate control, and mismatch failure.
-- Route/detail unit: exact `two_pieces_discount` acceptance plus missing/mismatch abort evidence; detail omission is tolerated, but a returned mismatch fails verification.
-- Service unit: discount fill occurs after size-chart handling and before save; expected rate reaches strict payload validation.
-- Real verification: use an empty draft in one browser session, intercept and abort the save request, and prove the UI/request mapping without platform persistence.
+- Payload & guard unit: exact `two_pieces_discount` serialization plus missing/mismatch pre-write failure; detail omission is tolerated, while a returned mismatch fails verification.
+- Service/editor unit: configured `fullCountDiscountRate` propagates to `buildApiEditPayload`, `prepareEditPayload`, and `verifyDraftDetail`.
 
 ### 12.7 Wrong vs Correct
 
@@ -663,15 +641,15 @@ runtime 0.95 -> UI 9.5 -> request two_pieces_discount: 95
 
 ```js
 const raw = process.env.PDD_FULL_COUNT_DISCOUNT_RATE || '0.95';
-await page.locator('input[placeholder*="折扣"]').first().fill(String(Number(raw) * 100));
+payload.two_pieces_discount = Number(raw) * 100; // bypasses config validation and draft-guard
 ```
 
 #### Correct
 
 ```js
 const rate = ctx.runtimeConfig.fullCountDiscountRate;
-await fillFullCountDiscount(page, rate, ctx.log);
-await clickSaveDraft(page, goodsCommitId, {
+const rawPayload = buildApiEditPayload({ ...args, fullCountDiscountRate: rate });
+const prepared = prepareEditPayload(rawPayload, {
   strictPayload: true,
   expectedFullCountDiscountRate: rate,
 });
@@ -681,16 +659,16 @@ await clickSaveDraft(page, goodsCommitId, {
 
 ### 13.1 Scope / Trigger
 
-Use this contract when changing `goods publish --source-file` or `src/services/goods-publish/source-file-reader.js`.
+Use this contract when changing `goods publish --source-file`, `src/services/goods-publish/source-file-reader.js`, or `src/infra/json-file.js` (`readBoundedJsonStream`).
 
 ### 13.2 Signatures
 
 ```text
-pdd goods publish <--url <url>|--source-file <file.json>> [--cost-template <id>] [--confirm]
+pdd goods publish <--url <url>|--source-file <file.json|->> [--cost-template <id>] [--confirm]
 ```
 
 ```js
-publishGoods(ctx, { url, sourceFile }, { draftOnly, costTemplateId, cwd }) -> {
+publishGoods(ctx, { url, sourceFile }, { draftOnly, costTemplateId, cwd, stdin }) -> {
   data: PUBLISH_VIEW_FIELDS,
   warnings,
 }
@@ -698,18 +676,112 @@ publishGoods(ctx, { url, sourceFile }, { draftOnly, costTemplateId, cwd }) -> {
 
 ### 13.3 Contracts
 
-- `goods publish --source-file <file>` and `--url <url>` are mutually exclusive and one is required (`E_USAGE`).
-- `--source-file` reads a bounded UTF-8 `.json` file (`<= 1 MiB`) whose top-level value is a flat structured source object (containing numeric `goodsID` and passing `normalizeSourceForCache` write-safety validation) at `prepare_source` before `cost_template` and `openDraft`, and triggers zero consumer auth, cooldown, proxy, browser, or SQLite source-cache side effects.
+- `goods publish --source-file <file|->` and `--url <url>` are mutually exclusive and one is required (`E_USAGE`).
+- `--source-file` reads a bounded UTF-8 `.json` file (`<= 1 MiB`) or reads UTF-8 JSON (`<= 1 MiB`, BOM tolerated, raw byte chunks / `Uint8Array` supported, and honoring `ctx.signal` abort/timeout without blocking) from `stdin` when given `-`. Its top-level value MUST be a flat structured source object (containing numeric `goodsID` and passing `normalizeSourceForCache` write-safety validation) at `prepare_source` before `cost_template` and `openDraft`, and triggers zero consumer auth, cooldown, proxy, browser, or SQLite source-cache side effects.
 
 ### 13.4 Validation & Error Matrix
 
 | Condition | Result |
 | --- | --- |
 | `goods publish` missing or conflicting `--url` and `--source-file` | parse-time `E_USAGE` (`ExitCodes.USAGE`) |
-| `--source-file` missing/unreadable or malformed/wrapped/incomplete | `E_SOURCE_FILE_IO` / `E_SOURCE_FILE_INVALID` (`ExitCodes.USAGE`, `detail.stage = 'prepare_source'`) before `cost_template` |
+| `--source-file` file missing/unreadable, stdin stream error, or malformed/oversize/wrapped/incomplete | `E_SOURCE_FILE_IO` / `E_SOURCE_FILE_INVALID` (`ExitCodes.USAGE`, `detail.stage = 'prepare_source'`) before `cost_template` |
 
 ### 13.5 Tests Required
 
-- `SourceProductFetcher` unit/port tests: `prepareFromFile` (flat object, invalid/wrapped rejection, zero consumer/cache side effects) and accurate `acquisition.cached` across cache hit, write success, and write failure.
+- `json-file` unit (`test/infra/json-file.test.js`): `readBoundedJsonStream` valid JSON/BOM, maxBytes limit, invalid UTF-8, malformed JSON, and stream error mapping.
+- `SourceProductFetcher` unit/port tests: `prepareFromFile` (flat object, `-` stdin stream, invalid/wrapped rejection, zero consumer/cache side effects) and accurate `acquisition.cached` across cache hit, write success, and write failure.
 - `goods-publish` service tests: `--source-file` end-to-end and pre-draft failures.
-- Runtime tests (`command-runtime.test.js` / `env.test.js`), Fixture E2E (`goods-publish.e2e.test.js`), `data-contract-v2`, and `command-docs`.
+- Runtime tests (`command-runtime.test.js` / `env.test.js`), Fixture E2E (`goods-publish.e2e.test.js` including `--source-file -` piped stdin), `data-contract-v2`, and `command-docs`.
+
+## 14. Scenario: API-First Draft Opening And Category Qualification
+
+### 14.1 Scope / Trigger
+
+Use this contract when changing `openDraft` in `src/adapter/goods-publish/merchant-draft-editor.js` or the category/draft-creation endpoints in `src/adapter/endpoints/goods-publish.js`.
+
+### 14.2 Contracts
+
+- Live `createLiveMerchantDraftEditor` opens merchant drafts exclusively via signed `page-api` calls on `PDD_HOME` (`mmsRequestClient`) without navigating to `/goods/category` or `/goods/goods_add/index`. The legacy UI draft-opening path has been retired.
+- `openDraft` MUST validate a positive safe integer `catId`, call `GOODS_PUBLISH_CATEGORY_DETAIL` (`invalidQualification !== true` and non-empty `catIds`/`cats`) and `GOODS_PUBLISH_CATEGORY_IS_OPEN` (`{ catIdList: [catId] }` -> `open === true`, else `E_BUSINESS` `category_not_open_to_mall`) before calling `GOODS_PUBLISH_CREATE_DRAFT` (`edit/commit/create_new`).
+- After `GOODS_PUBLISH_CREATE_DRAFT` returns `{ goodsCommitId, goodsId }`, `openDraft` immediately fetches `GOODS_PUBLISH_TEMPLATE` (`GET /draco-ms/mms/template/mall?catId=&goodsCommitId=&goodsId=`) and returns `{ draft, initialTemplate }`.
+
+## 15. Scenario: API-First Publish Pipeline, Property Handler Registry And Spec Role Decoupling
+
+### 15.1 Scope / Trigger
+
+Use this contract when changing `src/adapter/goods-publish/merchant-draft-editor.js`, `src/adapter/endpoints/goods-publish.js`, `src/adapter/goods-publish/property-handlers.js`, `src/adapter/goods-publish/property-template.js`, `src/adapter/goods-publish/api-media-uploader.js`, `src/adapter/goods-publish/api-payload-builder.js`, `src/adapter/goods-publish/api-dynamic-properties.js`, `src/adapter/goods-publish/draft-contract.js`, `src/adapter/goods-publish/image-handler.js`, `src/adapter/goods-publish/source-scraper.js`, `src/services/goods-publish/source-normalizer.js`, or `src/services/goods-publish/draft-guard.js`.
+
+### 15.2 Signatures
+
+```text
+Single API-first live pipeline (page-api on PDD_HOME; no /goods/category or /goods/goods_add/index):
+  category/detail + isOpenToMall
+    -> edit/commit/create_new
+    -> draco-ms/mms/template/mall (modules + spec_module)
+    -> draco-ms/mms/template/with/property (dynamic convergence, <= 5 rounds)
+    -> query/spec/by/name / query/spec/name/list (SKU spec IDs)
+    -> sizespec/query/class/id/cat + sizespec/query/meta + sizespec/action/post (status: 1 disabled size chart when category supports size spec)
+    -> galerie/business/get_signature + file.pinduoduo.com/v3/store_image (api-media-uploader)
+    -> buildApiEditPayload (api-payload-builder + property-handlers)
+    -> prepareEditPayload / validateDraftEditPayload (draft-guard strict pre-write guard)
+    -> glide/mms/goodsCommit/action/edit
+    -> decoration/commit/save (decoration_floor_list) + decoration/commit/query/V2 (readback)
+    -> query/commit/detail (galleries readback)
+    -> [--confirm] edit/commit/submit
+```
+
+```js
+// src/adapter/goods-publish/property-handlers.js
+getPropertyHandler(controlType) -> { controlType, kind, supported, isEnumerated, matchValues, encodeOutbound, matchesOutbound }
+encodePropertyPlanOutbound(propertyPlan) -> outboundGoodsProperty[]
+
+// src/adapter/goods-publish/draft-contract.js
+SPEC_DIMENSION_ROLES = { COLOR: 'color', SIZE: 'size', CUSTOM: 'custom' }
+isStandardSizeToken(value) -> boolean
+classifySpecDimensionRole(dimension, options) -> 'color' | 'size' | 'custom'
+resolvePreviewColorDimension({ skuDimensions, skus }) -> { ok, issue, dimension, name, source }
+
+// src/adapter/goods-publish/api-payload-builder.js & api-dynamic-properties.js
+resolveApiSpecIds({ catId, skuDimensions, skus, specModule, querySpecByName, querySpecNameList })
+buildApiEditPayload({ draft, source, pricingPlan, fullCountDiscountRate, costTemplateId, propertyPlan, template, specResolution, uploadedCarousel, uploadedSkuPreviewPlan, sizeSpec })
+buildDecorationFloorList(uploadedDetailImages)
+readApiDynamicPropertyTemplate({ catId, currentTemplate, currentPlan, fetchTemplateWithProperty, mergeTemplate })
+```
+
+### 15.3 Contracts
+
+- **Single API-first pipeline**: Live `createLiveMerchantDraftEditor` runs solely through the pure `page-api` pipeline on `PDD_HOME` (`mmsRequestClient`) with abortable write throttling (`draft-editor/write-throttle.js`). Legacy DOM/form-fill fallbacks have been retired.
+- **Endpoint specs & cache isolation**: All goods-publish endpoints use `strategy: 'page-api'` on `PDD_HOME`. Stateful, readback, and signature endpoints (`GOODS_PUBLISH_TEMPLATE`, `GOODS_PUBLISH_COMMIT_DETAIL`, `GOODS_PUBLISH_UPLOAD_SIGNATURE`, writes) MUST set `readOnly: false` so `session-read-cache` never returns stale templates or cached upload tokens. `GOODS_PUBLISH_UPLOAD_SIGNATURE` MUST redact signature tokens on errors (`redactRaw`).
+- **Pre-creation category checks**: Before `GOODS_PUBLISH_CREATE_DRAFT`, `openDraft` requires valid qualifications and a contiguous path of positive category IDs paired with non-blank names ending at the requested `catId`. Only trailing `0`/`null` pairs are padding. `GOODS_PUBLISH_CATEGORY_IS_OPEN` must return `open === true` for `{ catIdList: [catId] }`.
+- **Pure-JS image upload**: `api-media-uploader.js` downloads images via `image-handler.js` (`downloadImagesToTemp`), requests upload signatures with `bucket_tag: 'mms-material-img'`, uploads local images directly to `https://file.pinduoduo.com/v3/store_image` via multipart `FormData` (`upload_sign` + `image`), preserves deterministic `sourceIndex` order, cleans up temp files in `finally`, and never exposes raw URLs or upload signatures in errors or logs. Carousel (max 10) and detail (max 20) allow partial uploads with warnings and fail closed when 0 succeed; SKU color previews are strict all-or-nothing.
+- **Unified Property Handler Registry**: `property-handlers.js` owns matching, outbound encoding, and outbound verification for `control_type` `0` (free-text), `1` (enumerated), and `18` (IngredientList, enforcing exact integer tenths summing to `1000` when percentages are explicitly provided). Any other `control_type` maps to the fail-closed `unsupported` handler and emits sanitized drift diagnostics (`unsupported_control_types`, `unmapped_required_names`, `unmapped_important_names`, `drift_reason`, `drifted_properties`, `unresolved_labels`).
+- **Template `spec_module` & saved property readback**: `normalizeGoodsPropertyTemplate` preserves optional `specModule` (`moduleId`, `properties[]` with `parentSpecId` and value `specId`/`vid`/`group`) or `null` when absent. `extractSavedTemplateProperties` reads back saved selections from `modules[].propertys[].goods_properties` (mapping `table_info_vo` onto `table_info_dto`) and `spec_module.properties[].goods_properties`.
+- **Spec dimension role decoupling & raw spec IDs**: `draft-contract.js` is the single source of truth separating Dimension Name from Dimension Role (`color` / `size` / `custom`). `color` matches `/颜色|花色|色系/` or an unambiguous single non-size, non-size-token dimension with `>= 2` values varying 1-to-1 with SKU `thumbUrl`; `size` matches `/尺码|尺寸|身高|码数|规格/` or a dimension paired with a color dimension whose values are all standard clothing/kids size tokens (covering `参考分类: ["90".."140"]`). `source-scraper.js` and `source-normalizer.js` preserve optional `skuDimensions[].specKeyId`, `skuDimensions[].values[].id`, and `skus[].specValueIds` while remaining backward-compatible with v4 cache payloads lacking those keys. Ambiguous or unsupported `custom` dimensions fail closed (`sku_spec_dimension_unmapped` / `sku_spec_value_unmapped` before `action/edit`).
+- **API edit payload & guard**: `buildApiEditPayload` MUST populate integer fen fields (`market_price`, `skus[].multi_price`, `skus[].price`) AND required string yuan fields (`market_price_in_yuan`, `skus[].multi_price_in_yuan`, `skus[].price_in_yuan`), include verified default flags (`check_status`, `is_draft`, `is_pre_sale`, `is_customs`, `country_id`, `origin_country_id`, `processing_charges*`, `groups.community_group_buying: 0`, `size_spec_id`, `is_size_spec_sync_detail: 0`), append `spec_module` entries (with `img_url` on color entries), and omit `validate_message`, `validate_message_v2`, and `crawlerInfo`. Outbound payloads MUST pass `prepareEditPayload(..., { strictPayload: true })` / `validateDraftEditPayload` BEFORE `GOODS_PUBLISH_EDIT_DRAFT` is called.
+- **Disabled size chart**: For a populated `size` dimension and `leaf_class_id > 0` from `sizespec/query/class/id/cat`, select a group from `sizespec/query/meta` and post a disabled record via `sizespec/action/post` (`status: 1`, `elements: []`, `pic_url: ""`). With a valid returned ID, pass `size_spec_id`, `size_parent_spec_id` and `is_size_change_casually: 0` to `action/edit` to keep reopened drafts from enabling a blank chart. If the dimension, class, selected group ID or returned record ID is missing, continue with `size_spec_id: null` and omit the two companion fields. Endpoint errors still propagate.
+- **Detail decoration**: `GOODS_PUBLISH_SAVE_DECORATION` sends `decoration_floor_list` (not `floor_list`, while `GOODS_PUBLISH_QUERY_DECORATION` returns `floor_list`) with **one `{ type: 'image', content_list: [singleImage] }` floor per detail image** (PDD silently drops `type: 'image'` floors whose `content_list.length > 1`), persists independently of `action/edit`, and is verified via `GOODS_PUBLISH_QUERY_DECORATION` (`decoration/commit/query/V2`) readback (`detail_decoration_verification_failed` on confirmed floor drop, `detail_decoration_verification_unavailable` on transient readback error).
+- **Readback verification**: `GOODS_PUBLISH_COMMIT_DETAIL` runs through signed `page-api` (unsigned `fetch` returns `2000000`) and `normalizeDraftDetailResponse` reads `candidate.gallery ?? candidate.galleries ?? []`. Because `query/commit/detail.goods_property_list` is always `null`, saved property verification uses `GET /draco-ms/mms/template/mall?catId=&goodsCommitId=&goodsId=`.
+- **Dynamic property resolution qualifier**: `POST /draco-ms/mms/template/with/property` (`readApiDynamicPropertyTemplate`) is verified to accept `property_list` and return the normalized template schema on `catId=15068`/`15021`, where no conditional child properties were present; live conditional-child appearance on a category with an actual dependency remains unverified and fails closed on schema drift or unresolved required properties.
+
+### 15.4 Validation & Error Matrix
+
+| Condition | Result |
+| --- | --- |
+| `category/detail` qualification invalid or missing, incomplete or mismatched hierarchy | `E_BUSINESS` before `create_new` (`category_qualification_invalid` or `category_hierarchy_missing`) |
+| `isOpenToMall` returns false | `E_BUSINESS` (`category_not_open_to_mall`) before `create_new` |
+| `create_new` succeeds without a usable `goods_commit_id` or `goods_id` | Endpoint normalization raises `E_NETWORK` before template loading |
+| unsupported property `control_type` | fail closed with `unsupported_control_type` / `property_control_type_unsupported` |
+| unmapped SKU dimension or invalid `spec_id` | `E_BUSINESS` (`sku_spec_dimension_unmapped` / `sku_spec_value_unmapped`) before `action/edit` |
+| dynamic template response invalid, ID mismatch, or schema drift | `dynamic_property_template_invalid`, no save |
+| mapped dynamic template errors or SKU signature auth/rate limits | preserve the original CLI error and exit code |
+| saved template lacks a planned property value or changes a material percentage | `E_BUSINESS` (`saved_goods_property_mismatch`), never submit. Compare `savedProperties.regular` against the final plan using the same handlers as the edit guard |
+| strict pre-write `prepareEditPayload` failure | `E_BUSINESS`, zero `action/edit` call, zero URLs in error detail |
+| `decoration/commit/query/V2` confirms fewer floors than uploaded | `E_BUSINESS` (`detail_decoration_verification_failed`), never submit |
+| `query/commit/detail` returns `galleries` | normalized into `gallery` for strict verification |
+
+### 15.5 Tests Required
+
+- Property handlers & template unit: `test/services/property-handlers.test.js`, `test/services/draft-planner.test.js`, `test/adapter/goods-publish-endpoints.test.js`.
+- Spec role decoupling & raw spec ID unit: `test/services/source-normalizer.test.js`, `test/adapter/goods-publish-source-scraper.test.js`, `test/services/draft-guard.test.js`.
+- API uploader, payload builder, write throttle & editor unit: `test/adapter/api-media-uploader.test.js`, `test/adapter/api-payload-builder.test.js`, `test/adapter/write-throttle.test.js`, `test/adapter/merchant-draft-editor.test.js`.
+- Regression & fixture E2E: `test/services/goods-publish.test.js`, `test/e2e/goods-publish.e2e.test.js`, `npm run lint` (`knip`).

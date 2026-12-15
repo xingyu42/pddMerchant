@@ -36,7 +36,7 @@ Mall context resolution (ADR 0009):
 ```text
 authenticated without --mall (except shops.list): authoritative identity from querySimpleCredential (source: 'verified_shop_endpoint')
 authenticated with --mall === activeMallId:       short-circuit after requireMallId (0 navigation, 0 switch)
-shops.list / cross-shop --mall / unauthenticated: mall-reader 6-layer probe order: mock -> state -> url -> cookie -> storage -> xhr -> dom
+shops.list / cross-shop --mall / unauthenticated: mall-reader probe order: state (id+name zero-RTT) -> page-api (POST /janus/api/userinfo, fallback GET /earth/api/mallInfo/commonMallInfo) -> partial state -> url -> cookie -> storage -> xhr
 ```
 
 ## 3. Contracts
@@ -53,7 +53,8 @@ shops.list / cross-shop --mall / unauthenticated: mall-reader 6-layer probe orde
 - Consumer QR、headed 与 fixture login MUST 共用 `src/adapter/consumer-qr-login.js` 的 `CONSUMER_LOGIN_URL`。`consumerLoginUrl` 不属于公开运行配置，`PDD_CONSUMER_LOGIN_URL` 不得重新加入 env 映射；登录页改版应连同选择器和流程一起修改、测试。
 - `--mall <id>` MUST resolve/switch mall context before domain endpoint execution。
 - Default mall id parsing is strict `1-15` digits; `PDD_MALL_ID_STRICT_PARSE=0` MAY allow up to 64 chars。
-- Mall context readers (`src/adapter/mall-reader.js`) MUST preserve the 6-layer probe order for `shops.list`, cross-shop `--mall` switching, and unauthenticated flows; per ADR 0009, ordinary authenticated commands omitting `--mall` (other than `shops.list`) construct `mallCtx` directly from authoritative `querySimpleCredential` identity (`source: 'verified_shop_endpoint'`), and explicit `--mall` matching `activeMallId` short-circuits after `requireMallId` without navigating or switching.
+- Mall context readers (`src/adapter/mall-reader.js`) MUST follow `state` (zero-RTT when both `activeId` and `activeName` are present) -> `page-api` (`POST /janus/api/userinfo` with payload `{}`, fallback `GET /earth/api/mallInfo/commonMallInfo` when primary fails, strictly projecting only `mall_id` and `mall_name` and never logging/returning PII such as `mobile`, `company_phone`, `company_address`, `refund_address`, or `logo`) -> partial `state` -> `url` -> `cookie` -> `storage` -> `xhr` for `shops.list`, cross-shop `--mall`, and unauthenticated flows; per ADR 0009, ordinary authenticated commands omitting `--mall` (other than `shops.list`) construct `mallCtx` directly from authoritative `querySimpleCredential` identity (`source: 'verified_shop_endpoint'`), and explicit `--mall` matching `activeMallId` short-circuits after `requireMallId` without navigating or switching.
+- PDD MMS web is single-mall-per-session (no in-browser mall switcher UI or switch API): `src/adapter/mall-writer.js` keeps the idempotent fast-path when `before.id === validatedId`, and immediately fails with `E_MALL_SWITCH_NO_UI` directing users to account-level switching (`--account <slug>`, `pdd accounts use <slug>`, or `pdd login`) when switching to another shop.
 
 ## 4. Validation & Error Matrix
 

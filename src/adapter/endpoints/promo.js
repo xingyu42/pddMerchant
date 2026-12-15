@@ -1,10 +1,6 @@
 import { responseShapeError, PddCliError, ExitCodes } from '../../infra/errors.js';
+import { isCalendarDate, toLocalDate } from '../../infra/units.js';
 import { PDD_HOME } from '../auth-state.js';
-
-const PROMO_NAV = {
-  url: 'https://yingxiao.pinduoduo.com/goods/report/promotion/overView',
-  readyEl: '[class*="report"], [class*="Report"]',
-};
 
 const PROMO_EXTERNAL_FIELDS = [
   'planId', 'adId', 'adName', 'thumbUrl',
@@ -16,20 +12,30 @@ const PROMO_EXTERNAL_FIELDS = [
   'enableExcludeRefund', 'groupName',
 ];
 
-function formatDate(d) {
-  return d.toISOString().slice(0, 10);
-}
-
 function reportDate(explicit, fallback) {
-  if (explicit === undefined) return formatDate(fallback);
-  const valid = typeof explicit === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(explicit)
-    && Number.isFinite(Date.parse(explicit)) && new Date(explicit).toISOString().slice(0, 10) === explicit;
-  if (!valid) throw new PddCliError({ code: 'E_USAGE', message: '推广报表日期需要有效 YYYY-MM-DD', exitCode: ExitCodes.USAGE });
+  if (explicit === undefined) return fallback.toISOString().slice(0, 10);
+  if (!isCalendarDate(explicit)) throw new PddCliError({ code: 'E_USAGE', message: '推广报表日期需要有效 YYYY-MM-DD', exitCode: ExitCodes.USAGE });
   return explicit;
 }
 
-function formatDateTime(d) {
-  return d.toISOString().slice(0, 10) + ' 00:00:00';
+function hourlyDate(value) {
+  return reportDate(value instanceof Date ? toLocalDate(value.getTime()) : value);
+}
+
+function resolveHourlyDates(params, now) {
+  const date = params.date !== undefined ? hourlyDate(params.date) : undefined;
+  const start = params.startDate !== undefined
+    ? hourlyDate(params.startDate)
+    : params.since !== undefined ? hourlyDate(params.since) : undefined;
+  const end = params.endDate !== undefined
+    ? hourlyDate(params.endDate)
+    : params.until !== undefined ? hourlyDate(params.until) : undefined;
+  const startDate = start ?? date ?? end ?? hourlyDate(now);
+  const endDate = end ?? date ?? startDate;
+  if (startDate > endDate) {
+    throw new PddCliError({ code: 'E_USAGE', message: '推广报表开始日期不能晚于结束日期', exitCode: ExitCodes.USAGE });
+  }
+  return { startDate, endDate };
 }
 
 const MONEY_UNIT_DIVISOR = { YUAN: 1, FEN: 100 };
@@ -124,7 +130,7 @@ function requireMetrics(row, endpoint, field) {
 
 function readReport(raw, endpoint, totalsField, listField) {
   const result = raw?.result;
-  if (!result || !Array.isArray(result[listField])) {
+  if (!result || typeof result !== 'object' || Array.isArray(result) || !Array.isArray(result[listField])) {
     throw responseShapeError(endpoint, `result.${listField}`);
   }
   requireMetrics(result[totalsField], endpoint, `result.${totalsField}`);
@@ -175,30 +181,33 @@ export const PROMO_ENTITY_REPORT = {
 export const PROMO_HOURLY_REPORT = {
   name: 'promo.hourlyReport',
   readOnly: true,
-  urlPattern: /mms-gateway\/poseidon\/api\/report\/queryHourlyRangeReport/,
-  apiUrl: '/mms-gateway/poseidon/api/report/queryHourlyRangeReport',
-  nav: PROMO_NAV,
+  strategy: 'yingxiao-api',
+  apiUrl: '/mms-gateway/poseidon/api/report/queryRangeReport',
+  nav: { url: PDD_HOME },
   buildPayload: (params = {}, ctx = {}) => {
-    const now = new Date();
-    const since = params.since ?? new Date(now.getTime() - 7 * 86400000);
+    const { startDate, endDate } = resolveHourlyDates(params, new Date());
     return {
       clientType: 1,
       entityId: ctx.mallId,
       queryDimensionType: 0,
       endDayHour: 23,
-      endDate: formatDateTime(now),
-      startDate: formatDateTime(since),
+      startDate,
+      endDate,
       reportPromotionType: params.promotionType ?? 9,
       blockTypes: [5],
       returnAnchorPoints: true,
     };
   },
   normalize: (raw) => {
-    const result = readReport(raw, 'promo.hourlyReport', 'sumReport', 'hourlyPoints');
+    const result = readReport(raw, 'promo.hourlyReport', 'sumReport', 'hourlyReportList');
+    for (const point of result.hourlyReportList) requireMetrics(point, 'promo.hourlyReport', 'hourlyReportList[]');
     const money = createMoneyReader();
     return {
-      totals: flattenTotals(result.sumReport, money.read), hourlyPoints: result.hourlyPoints,
-      anchorPoints: result.anchorPoints ?? {}, unitWarnings: money.warnings(), raw,
+      totals: flattenTotals(result.sumReport, money.read),
+      hourlyPoints: result.hourlyReportList,
+      anchorPoints: result.anchorPoints ?? {},
+      unitWarnings: money.warnings(),
+      raw,
     };
   },
   successRule: { mode: 'result', allowNull: true },

@@ -2,6 +2,11 @@ import { PddCliError, ExitCodes } from '../infra/errors.js';
 import { hasMallId, readActiveIdFromXhr } from './mall-xhr-probe.js';
 import { evaluateInMainWorld } from './browser.js';
 import { buildMallContext, resolveTargetPage } from './mall-context.js';
+import { executePageApiRequest } from './page-api-client.js';
+
+const USERINFO_API_URL = '/janus/api/userinfo';
+const COMMON_MALL_INFO_API_URL = '/earth/api/mallInfo/commonMallInfo';
+const DEFAULT_PAGE_API_TIMEOUT_MS = 10_000;
 
 const MALL_LIST_PATHS = [
   ['__PRELOADED_STATE__', 'mall', 'mallList'],
@@ -44,18 +49,85 @@ const STORAGE_ACTIVE_ID_KEYS = [
 ];
 
 const MALL_CONTEXT_HINT =
-  '若 pdd doctor 显示已登录但店铺识别失败，可能是 mall-switcher 选择器或状态键已过期；可先用 --mall <id> 手动指定';
+  '若 pdd doctor 显示已登录但店铺识别失败，请确认页面已加载商家后台（/janus/api/userinfo 或 /earth/api/mallInfo/commonMallInfo 可用），或使用 --mall <id> 手动指定';
 
-export const SWITCHER_TRIGGER_SELECTORS = [
-  '[data-testid="mall-switcher"]',
-  '[data-testid="shop-switcher"]',
-  '[data-testid="mall-select"]',
-  '.mall-switcher',
-  '.shop-switcher',
-  '.mall-select',
-  'text=切换店铺',
-  'text=店铺',
-];
+export function rethrowIfMallReadAborted(err, signal) {
+  if (err?.code === 'E_ABORTED' || err?.name === 'AbortError' || signal?.aborted) throw err;
+}
+
+function toCleanMallId(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
+}
+
+function toCleanMallName(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function projectUserinfoMall(raw) {
+  if (!raw || raw.success !== true) return null;
+  const data = raw.result;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const mall = data.mall && typeof data.mall === 'object' && !Array.isArray(data.mall)
+    ? data.mall
+    : null;
+  const id = toCleanMallId(data.mall_id ?? mall?.mall_id ?? mall?.id);
+  if (!id) return null;
+  const name = toCleanMallName(mall?.mall_name ?? data.mall_name);
+  return { id, name };
+}
+
+function projectCommonMallInfo(raw) {
+  if (!raw || raw.success !== true) return null;
+  const data = raw.result;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const id = toCleanMallId(data.mall_id ?? data.mallId);
+  if (!id) return null;
+  const name = toCleanMallName(data.mall_name ?? data.mallName);
+  return { id, name };
+}
+
+async function callPageApiMall(page, request, { signal, timeoutMs }) {
+  try {
+    return await executePageApiRequest(page, request, { signal, timeoutMs });
+  } catch (err) {
+    rethrowIfMallReadAborted(err, signal);
+    return { unavailable: true, reason: 'evaluate-failed' };
+  }
+}
+
+async function readMallFromPageApi(page, opts = {}) {
+  if (typeof page?.evaluate !== 'function') return null;
+  const { signal, timeoutMs = DEFAULT_PAGE_API_TIMEOUT_MS, pageApiDiscovery } = opts;
+
+  const primaryRes = await callPageApiMall(page, {
+    apiUrl: USERINFO_API_URL,
+    method: 'POST',
+    payload: {},
+    discovery: pageApiDiscovery,
+  }, { signal, timeoutMs });
+
+  if (primaryRes?.unavailable) return null;
+
+  const primary = !primaryRes?.transportError ? projectUserinfoMall(primaryRes?.raw) : null;
+  if (primary) return primary;
+
+  const fallbackRes = await callPageApiMall(page, {
+    apiUrl: COMMON_MALL_INFO_API_URL,
+    method: 'GET',
+    discovery: pageApiDiscovery,
+  }, { signal, timeoutMs });
+
+  return !fallbackRes?.unavailable && !fallbackRes?.transportError
+    ? projectCommonMallInfo(fallbackRes?.raw)
+    : null;
+}
 
 async function readFromState(page, paths) {
   try {
@@ -116,63 +188,49 @@ async function readActiveIdFromStorage(page) {
   }
 }
 
-export async function tryOpenSwitcher(page) {
-  for (const sel of SWITCHER_TRIGGER_SELECTORS) {
-    try {
-      if (typeof page.locator !== 'function') break;
-      const locator = page.locator(sel).first();
-      await locator.click({ timeout: 1500 });
-      return sel;
-    } catch { /* try next */ }
-  }
-  return null;
-}
-
-async function readMallListFromDom(page) {
-  try {
-    return await evaluateInMainWorld(page, () => {
-      const nodes = Array.from(document.querySelectorAll(
-        '[data-testid^="mall-option-"], [data-mall-id], .mall-option, .shop-option, li[data-id]'
-      ));
-      const out = [];
-      for (const el of nodes) {
-        const id = el.getAttribute('data-mall-id')
-          || el.getAttribute('data-id')
-          || (el.getAttribute('data-testid') || '').replace('mall-option-', '');
-        if (!id) continue;
-        const name = (el.textContent || '').trim();
-        out.push({ mallId: id, mallName: name });
-      }
-      return out;
-    });
-  } catch {
-    return [];
-  }
-}
-
-async function probeDomMallContext(page, activeNameFromState) {
-  const opened = await tryOpenSwitcher(page);
-  if (!opened) return null;
-  const domMalls = await readMallListFromDom(page);
-  try { await page.keyboard?.press?.('Escape'); } catch { /* ignore */ }
-  if (domMalls.length === 0) return null;
-  const firstId = domMalls[0]?.mallId ?? domMalls[0]?.id ?? null;
-  return buildMallContext({ activeId: firstId, activeName: activeNameFromState, malls: domMalls, source: 'dom' });
-}
-
 export async function detectLiveMallContext(target, opts = {}) {
   const page = resolveTargetPage(target);
   const { activeProbeReload = false } = opts;
   const activeNameFromState = await readFromState(page, CURRENT_NAME_PATHS);
   const mallListFromState = await readFromState(page, MALL_LIST_PATHS);
 
-  const directSources = [
-    ['state', () => readFromState(page, CURRENT_STATE_PATHS)],
+  const activeIdFromState = await readFromState(page, CURRENT_STATE_PATHS);
+  const stateCtx = hasMallId(activeIdFromState)
+    ? buildMallContext({
+        activeId: activeIdFromState,
+        activeName: activeNameFromState,
+        malls: mallListFromState,
+        source: 'state',
+      })
+    : null;
+  if (stateCtx && stateCtx.activeName) {
+    return stateCtx;
+  }
+
+  const fromPageApi = await readMallFromPageApi(page, opts);
+  if (fromPageApi) {
+    const activeName = fromPageApi.name || activeNameFromState || '';
+    const malls = Array.isArray(mallListFromState) && mallListFromState.length > 0
+      ? mallListFromState
+      : [{ id: fromPageApi.id, name: activeName }];
+    return buildMallContext({
+      activeId: fromPageApi.id,
+      activeName,
+      malls,
+      source: 'page-api',
+    });
+  }
+
+  if (stateCtx) {
+    return stateCtx;
+  }
+
+  const fallbackSources = [
     ['url', () => readActiveIdFromUrl(page)],
     ['cookie', () => readActiveIdFromCookie(page)],
     ['storage', () => readActiveIdFromStorage(page)],
   ];
-  for (const [source, read] of directSources) {
+  for (const [source, read] of fallbackSources) {
     const activeId = await read();
     if (hasMallId(activeId)) {
       return buildMallContext({ activeId, activeName: activeNameFromState, malls: mallListFromState, source });
@@ -187,12 +245,11 @@ export async function detectLiveMallContext(target, opts = {}) {
     return buildMallContext({ activeId: fromXhr, activeName: activeNameFromState, malls: mallListFromState, source: 'xhr' });
   }
 
-  return (await probeDomMallContext(page, activeNameFromState))
-    ?? buildMallContext({ activeId: null, activeName: activeNameFromState, malls: mallListFromState, source: null });
+  return buildMallContext({ activeId: null, activeName: activeNameFromState, malls: mallListFromState, source: null });
 }
 
-export async function currentLiveMall(target) {
-  const ctx = await detectLiveMallContext(target);
+export async function currentLiveMall(target, opts = {}) {
+  const ctx = await detectLiveMallContext(target, opts);
   if (!ctx.activeId) {
     throw new PddCliError({
       code: 'E_MALL_CONTEXT_MISSING',
@@ -204,8 +261,8 @@ export async function currentLiveMall(target) {
   return { id: ctx.activeId, name: ctx.activeName, source: ctx.source };
 }
 
-export async function listMalls(target) {
-  const ctx = await detectLiveMallContext(target);
+export async function listMalls(target, opts = {}) {
+  const ctx = await detectLiveMallContext(target, opts);
   if (ctx.malls.length > 0) return ctx.malls;
   if (ctx.activeId) {
     return [{ id: ctx.activeId, name: ctx.activeName, is_current: true }];
@@ -213,7 +270,7 @@ export async function listMalls(target) {
   throw new PddCliError({
     code: 'E_MALL_LIST_EMPTY',
     message: '未能获取店铺列表',
-    hint: '确认已登录，或手动在浏览器中点击店铺切换下拉确认 UI',
+    hint: '确认已登录商家后台（可先执行 pdd doctor 检查登录状态）',
     exitCode: ExitCodes.GENERAL,
   });
 }

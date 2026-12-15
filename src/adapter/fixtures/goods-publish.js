@@ -1,6 +1,23 @@
 import { throwIfAborted } from '../../infra/abort.js';
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
+import {
+  GOODS_PUBLISH_CATEGORY_DETAIL,
+  GOODS_PUBLISH_CATEGORY_IS_OPEN,
+  GOODS_PUBLISH_COMMIT_DETAIL,
+  GOODS_PUBLISH_CREATE_DRAFT,
+  GOODS_PUBLISH_EDIT_DRAFT,
+  GOODS_PUBLISH_QUERY_DECORATION,
+  GOODS_PUBLISH_QUERY_SPEC_BY_NAME,
+  GOODS_PUBLISH_QUERY_SPEC_NAME_LIST,
+  GOODS_PUBLISH_SAVE_DECORATION,
+  GOODS_PUBLISH_SIZE_SPEC_CLASS,
+  GOODS_PUBLISH_TEMPLATE,
+  GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY,
+  GOODS_PUBLISH_UPLOAD_SIGNATURE,
+} from '../endpoints/goods-publish.js';
 import { buildCategorySearchText } from '../goods-publish/category-resolver.js';
+import { createLiveMerchantDraftEditor } from '../goods-publish/merchant-draft-editor.js';
+import { readApiDynamicPropertyTemplate } from '../goods-publish/api-dynamic-properties.js';
 import { mergeDynamicPropertyTemplate } from '../goods-publish/property-template.js';
 
 function throwFixtureError(fixture, name) {
@@ -188,163 +205,239 @@ export function createFixtureCategoryResolver({ fixtureStore } = {}) {
   });
 }
 
-export function createFixtureOpenCategoryDraft({ fixtureStore } = {}) {
-  return async function openFixtureCategoryDraft() {
-    const raw = tryLoadFixture(fixtureStore, 'goods-publish/draft.json');
-    if (raw) throwFixtureError(raw, 'goods-publish/draft.json');
-    return {
-      goodsCommitId: String(raw?.goodsCommitId ?? raw?.goods_commit_id ?? '7001'),
-      goodsId: String(raw?.goodsId ?? raw?.goods_id ?? '5001'),
-    };
+function defaultFixtureSpecNames() {
+  return [
+    { id: 8640, label: '颜色', key: 'type1', recommended: true },
+    { id: 8641, label: '颜色分类', key: 'type1', recommended: true },
+    { id: 1445193069, label: '尺码', key: 'type2', recommended: true },
+    { id: 1445193070, label: '参考分类', key: 'type2', recommended: true },
+  ];
+}
+
+function buildDefaultCategoryDetail(fixtureStore, catId) {
+  const raw = tryLoadFixture(fixtureStore, 'goods-publish/category.json');
+  if (raw) throwFixtureError(raw, 'goods-publish/category.json');
+  const numericCatId = Number(catId || raw?.cat_id || 1003);
+  const rawIds = Array.isArray(raw?.cat_ids) ? raw.cat_ids : [1001, 1002, numericCatId, 0];
+  const catIds = [
+    Number(rawIds[0] || 0),
+    Number(rawIds[1] || 0),
+    Number(rawIds[2] || numericCatId),
+    Number(rawIds[3] || 0),
+  ];
+  const rawCats = Array.isArray(raw?.cats)
+    ? raw.cats
+    : (Array.isArray(raw?.cates) ? raw.cates : ['服饰', '女装', 'T恤', null]);
+  const cats = [0, 1, 2, 3].map((idx) => (rawCats[idx] ? String(rawCats[idx]).trim() : null));
+  return {
+    catId: numericCatId,
+    catIds,
+    cats,
+    categoryPath: cats.filter(Boolean).join(' > '),
+    invalidQualification: false,
+    priceRangeRatio: null,
+    raw: { success: true, errorCode: 0, result: { id: numericCatId } },
   };
 }
 
-function toOutgoingProperties(propertyPlan = []) {
-  const rows = [];
-  for (const property of propertyPlan) {
-    for (const value of property.values ?? []) {
-      rows.push({
-        template_module_id: property.templateModuleId,
-        template_pid: property.templatePid,
-        pid: property.pid,
-        vid: value.vid ?? null,
-        value: value.value ?? '',
-      });
+function buildDefaultCommitDetail(savedPayload, params) {
+  const saved = savedPayload ?? {};
+  const raw = {
+    success: true,
+    error_code: 1000000,
+    result: {
+      id: saved.goods_commit_id ?? params?.goods_commit_id ?? '7001',
+      goods_name: saved.goods_name ?? '',
+      cost_template_id: saved.cost_template_id ?? null,
+      galleries: Array.isArray(saved.gallery) ? saved.gallery : [],
+      sku: Array.isArray(saved.skus) ? saved.skus : [],
+      ...(saved.two_pieces_discount != null ? { two_pieces_discount: saved.two_pieces_discount } : {}),
+      size_spec_id: saved.size_spec_id ?? null,
+    },
+  };
+  return { detail: raw.result, raw };
+}
+
+function createFixturePublishClient(baseClient, { fixtureStore, state }) {
+  let specIdCounter = 0;
+
+  async function callBase(spec, params, ctx) {
+    if (typeof baseClient?.call === 'function') {
+      return baseClient.call(spec, params, ctx);
     }
+    const { data } = await baseClient.execute(spec, params, ctx);
+    return data;
   }
-  return rows;
-}
 
-function skuColorFromSpecValues(specValues) {
-  const entries = Object.entries(specValues ?? {}).filter(([name]) => /颜色|花色/.test(name));
-  return entries.length === 1 ? String(entries[0][1]).trim() : '';
-}
-
-function buildOutgoingSkus(skuPricing, uploadedSkuPreviewPlan) {
-  const previewByColor = new Map(
-    (uploadedSkuPreviewPlan ?? []).map((item) => [String(item.merchantColor).trim(), item.uploadedImageUrl]),
-  );
-  return (skuPricing ?? []).map((sku) => {
-    const color = skuColorFromSpecValues(sku.specValues);
-    const thumbUrl = previewByColor.get(color) ?? '';
-    return {
-      spec: Object.values(sku.specValues ?? {}),
-      multi_price: Math.round(Number(sku.groupPrice) * 100),
-      price: Math.round(Number(sku.singlePrice) * 100),
-      quantity: sku.stock,
-      ...(thumbUrl ? { thumb_url: thumbUrl } : {}),
-    };
-  });
-}
-
-function appendOutgoingProperties(target, additions) {
-  const seen = new Set(target.map((item) => `${item.template_pid}:${item.vid ?? ''}:${item.value ?? ''}`));
-  for (const entry of additions) {
-    const key = `${entry.template_pid}:${entry.vid ?? ''}:${entry.value ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    target.push(entry);
+  function hasEndpointFixture(spec) {
+    return tryLoadFixture(fixtureStore, `endpoints/${spec.name}.json`) !== null;
   }
-}
 
-export function createFixtureDraftSession({ draft, fixtureStore, fullCountDiscountPayload } = {}) {
-  const state = {
-    goods_name: '',
-    gallery: [],
-    skus: [],
-    goods_properties: [],
-    two_pieces_discount: undefined,
+  return {
+    async call(spec, params = {}, ctx = {}) {
+      if (spec === GOODS_PUBLISH_CATEGORY_DETAIL) {
+        return hasEndpointFixture(spec)
+          ? callBase(spec, params, ctx)
+          : buildDefaultCategoryDetail(fixtureStore, params.cat_id);
+      }
+      if (spec === GOODS_PUBLISH_CATEGORY_IS_OPEN) {
+        return hasEndpointFixture(spec)
+          ? callBase(spec, params, ctx)
+          : { open: true, raw: { success: true, errorCode: 0, result: { [params.cat_id]: true } } };
+      }
+      if (spec === GOODS_PUBLISH_CREATE_DRAFT) {
+        const draftFixture = tryLoadFixture(fixtureStore, 'goods-publish/draft.json');
+        if (draftFixture) {
+          throwFixtureError(draftFixture, 'goods-publish/draft.json');
+          return {
+            goods_commit_id: String(draftFixture.goodsCommitId ?? draftFixture.goods_commit_id ?? '7001'),
+            goods_id: String(draftFixture.goodsId ?? draftFixture.goods_id ?? '5001'),
+            raw: draftFixture,
+          };
+        }
+        return hasEndpointFixture(spec)
+          ? callBase(spec, params, ctx)
+          : { goods_commit_id: '7001', goods_id: '5001', raw: { success: true, errorCode: 0 } };
+      }
+      if (spec === GOODS_PUBLISH_TEMPLATE && state.savedPayload) {
+        const regular = state.savedPayload.goods_properties.filter((entry) => entry.spec_id == null);
+        return { savedProperties: { ok: true, regular } };
+      }
+      if (spec === GOODS_PUBLISH_QUERY_SPEC_NAME_LIST) {
+        return hasEndpointFixture(spec)
+          ? callBase(spec, params, ctx)
+          : { specs: defaultFixtureSpecNames(), raw: { success: true, errorCode: 0 } };
+      }
+      if (spec === GOODS_PUBLISH_QUERY_SPEC_BY_NAME) {
+        if (hasEndpointFixture(spec)) return callBase(spec, params, ctx);
+        specIdCounter += 1;
+        const specId = 31958274900 + specIdCounter;
+        return { specId, raw: { success: true, errorCode: 0, result: specId } };
+      }
+      if (spec === GOODS_PUBLISH_UPLOAD_SIGNATURE) {
+        return hasEndpointFixture(spec)
+          ? callBase(spec, params, ctx)
+          : { signature: 'FIXTURE_SIGN' };
+      }
+      if (spec === GOODS_PUBLISH_SIZE_SPEC_CLASS) {
+        return hasEndpointFixture(spec)
+          ? callBase(spec, params, ctx)
+          : { leafClassId: null, raw: { success: true, errorCode: 0, result: null } };
+      }
+      if (spec === GOODS_PUBLISH_EDIT_DRAFT) {
+        state.savedPayload = params.payload ?? null;
+        return hasEndpointFixture(spec)
+          ? callBase(spec, params, ctx)
+          : { success: true, raw: { success: true, errorCode: 0, result: true } };
+      }
+      if (spec === GOODS_PUBLISH_SAVE_DECORATION) {
+        state.savedDecorationFloors = Array.isArray(params.decoration_floor_list)
+          ? params.decoration_floor_list
+          : [];
+        return hasEndpointFixture(spec)
+          ? callBase(spec, params, ctx)
+          : { success: true, raw: { success: true, errorCode: 0, result: true } };
+      }
+      if (spec === GOODS_PUBLISH_QUERY_DECORATION) {
+        return hasEndpointFixture(spec)
+          ? callBase(spec, params, ctx)
+          : {
+            floorList: state.savedDecorationFloors,
+            decoration: { floor_list: state.savedDecorationFloors },
+            raw: { success: true, errorCode: 0, result: { floor_list: state.savedDecorationFloors } },
+          };
+      }
+      if (spec === GOODS_PUBLISH_COMMIT_DETAIL) {
+        const detailOverride = tryLoadFixture(fixtureStore, 'goods-publish/draft-detail.json');
+        if (detailOverride) {
+          throwFixtureError(detailOverride, 'goods-publish/draft-detail.json');
+          const cloned = structuredClone(detailOverride);
+          return { detail: cloned?.result ?? null, raw: cloned };
+        }
+        return hasEndpointFixture(spec)
+          ? callBase(spec, params, ctx)
+          : buildDefaultCommitDetail(state.savedPayload, params);
+      }
+      return callBase(spec, params, ctx);
+    },
   };
-  let dynamicStep = 0;
+}
 
-  return Object.freeze({
-    async fillBaseAndMedia({ source, pricingPlan, propertyPlan, skuPreviewPlan }) {
-      const uploadedSkuPreviewPlan = (skuPreviewPlan ?? []).map((item, idx) => ({
-        merchantColor: item.merchantColor,
-        uploadedImageUrl: `https://img.pddpic.com/fixture-uploaded-${idx + 1}.jpg`,
-      }));
-      state.goods_name = source?.goodsName ?? '';
-      state.gallery = [...(source?.carousel ?? [])];
-      state.skus = buildOutgoingSkus(pricingPlan?.skuPricing, uploadedSkuPreviewPlan);
-      appendOutgoingProperties(state.goods_properties, toOutgoingProperties(propertyPlan));
-      return { uploadedSkuPreviewPlan };
-    },
-    async readDynamicTemplate(currentTemplate) {
-      const raw = tryLoadFixture(fixtureStore, 'goods-publish/dynamic-template.json');
-      if (!raw) return currentTemplate;
-      throwFixtureError(raw, 'goods-publish/dynamic-template.json');
-      const steps = Array.isArray(raw.steps) ? raw.steps : [];
-      const definitions = steps[dynamicStep];
-      dynamicStep += 1;
-      if (!definitions) return currentTemplate;
-      return mergeDynamicPropertyTemplate(currentTemplate, definitions);
-    },
-    async fillDependentProperties(dependentPropertyPlan) {
-      appendOutgoingProperties(state.goods_properties, toOutgoingProperties(dependentPropertyPlan));
-    },
-    async disableSizeChart() {
-      const raw = tryLoadFixture(fixtureStore, 'goods-publish/size-chart.json');
-      if (raw) throwFixtureError(raw, 'goods-publish/size-chart.json');
-      return { changed: Boolean(raw?.active), disabled: true };
-    },
-    async fillFullCountDiscount(rate) {
-      if (rate === undefined) return { rate: undefined, displayValue: null, payloadValue: null };
-      const payloadValue = fullCountDiscountPayload(rate);
-      state.two_pieces_discount = payloadValue;
-      return { rate, displayValue: (payloadValue / 10).toFixed(1), payloadValue };
-    },
-    async saveDraft(saveOptions) {
-      let body = {
-        goods_name: state.goods_name,
-        gallery: state.gallery,
-        skus: state.skus,
-        goods_properties: state.goods_properties,
-        ...(state.two_pieces_discount != null ? { two_pieces_discount: state.two_pieces_discount } : {}),
-      };
+export function createFixtureMerchantDraftEditor({
+  fixtureStore,
+  endpoint,
+  clock,
+  convergeDynamic,
+  preparePayload,
+  verifyDetail,
+} = {}) {
+  const state = {
+    dynamicStep: 0,
+    savedPayload: null,
+    savedDecorationFloors: [],
+  };
+
+  const liveEditor = createLiveMerchantDraftEditor({
+    endpoint,
+    mode: 'fixture',
+    clock,
+    checkRisk: async () => {},
+    convergeDynamic,
+    preparePayload: (rawBody, opts) => {
       const override = tryLoadFixture(fixtureStore, 'goods-publish/edit-payload.json');
       if (override) {
         throwFixtureError(override, 'goods-publish/edit-payload.json');
-        body = { ...body, ...structuredClone(override) };
+        const merged = { ...(typeof rawBody === 'string' ? JSON.parse(rawBody) : rawBody), ...structuredClone(override) };
+        return preparePayload(merged, opts);
       }
-
-      const prepared = saveOptions.prepareEditPayload(JSON.stringify(body), {
-        costTemplateId: saveOptions.costTemplateId,
-        expectedCostTemplateId: saveOptions.costTemplateId,
-        expectedSkuPricing: saveOptions.expectedSkuPricing,
-        expectedPropertyPlan: saveOptions.expectedPropertyPlan,
-        expectedSkuPreviewPlan: saveOptions.expectedSkuPreviewPlan,
-        expectedFullCountDiscountRate: saveOptions.expectedFullCountDiscountRate,
-        strictPayload: Boolean(saveOptions.strictPayload),
-      });
-
-      const detailOverride = tryLoadFixture(fixtureStore, 'goods-publish/draft-detail.json');
-      const detailResponse = detailOverride
-        ? structuredClone(detailOverride)
-        : {
-          success: true,
-          error_code: 1000000,
-          result: {
-            goods_name: prepared.body.goods_name,
-            cost_template_id: prepared.body.cost_template_id,
-            gallery: prepared.body.gallery,
-            ...(prepared.body.two_pieces_discount != null
-              ? { two_pieces_discount: prepared.body.two_pieces_discount }
-              : {}),
-          },
-        };
-
-      const verification = saveOptions.verifyDraftDetail(detailResponse, {
-        goodsCommitId: draft?.goodsCommitId,
-        expectedCostTemplateId: saveOptions.costTemplateId,
-        expectedFullCountDiscountRate: saveOptions.expectedFullCountDiscountRate,
-        strictVerify: Boolean(saveOptions.strictVerify),
-      });
-      return {
-        success: true,
-        payload_validation: prepared.validation?.summary ?? null,
-        verification,
-      };
+      return preparePayload(rawBody, opts);
     },
-    async checkRiskControl() {},
+    verifyDetail,
+    readApiDynamicTemplate: async (args) => {
+      const raw = tryLoadFixture(fixtureStore, 'goods-publish/dynamic-template.json');
+      if (raw) {
+        throwFixtureError(raw, 'goods-publish/dynamic-template.json');
+        const steps = Array.isArray(raw.steps) ? raw.steps : [];
+        const definitions = steps[state.dynamicStep];
+        state.dynamicStep += 1;
+        return definitions ? mergeDynamicPropertyTemplate(args.currentTemplate, definitions) : args.currentTemplate;
+      }
+      if (tryLoadFixture(fixtureStore, `endpoints/${GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY.name}.json`) !== null) {
+        return readApiDynamicPropertyTemplate(args);
+      }
+      return args.currentTemplate;
+    },
+    uploadCarousel: async (urls) => ({
+      uploaded: (urls ?? []).map((url, idx) => ({ sourceIndex: idx, url, width: 800, height: 800 })),
+      warnings: [],
+    }),
+    uploadSkuPreviews: async (previewPlan) => (previewPlan ?? []).map((item, idx) => ({
+      merchantColor: item.merchantColor,
+      uploadedImageUrl: `https://img.pddpic.com/fixture-uploaded-${idx + 1}.jpg`,
+      width: 500,
+      height: 500,
+    })),
+    uploadDetail: async (urls) => ({
+      uploaded: (urls ?? []).map((url, idx) => ({ sourceIndex: idx, url, width: 750, height: 1000 })),
+      warnings: [],
+    }),
+  });
+
+  return Object.freeze({
+    openDraft(args = {}) {
+      state.dynamicStep = 0;
+      state.savedPayload = null;
+      state.savedDecorationFloors = [];
+      const client = createFixturePublishClient(args.client ?? endpoint, { fixtureStore, state });
+      return liveEditor.openDraft({ ...args, client });
+    },
+    populateAndSaveDraft(args = {}) {
+      const client = createFixturePublishClient(args.client ?? endpoint, { fixtureStore, state });
+      return liveEditor.populateAndSaveDraft({ ...args, client });
+    },
+    submitDraft(draft, args = {}) {
+      const client = createFixturePublishClient(args.client ?? endpoint, { fixtureStore, state });
+      return liveEditor.submitDraft(draft, { ...args, client });
+    },
   });
 }

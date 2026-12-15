@@ -8,6 +8,7 @@ import {
   planPreDraftPublish,
   normalizeGoodsPropertyTemplate,
   buildInitialPropertyPlan,
+  propertyMappingError,
   mergeDynamicPropertyTemplate,
   reconcileDynamicTemplate,
   convergeDynamicProperties,
@@ -395,6 +396,73 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
       assert.deepEqual(mixedSlash.plan[0].values, [{ vid: 10012, value: '棉/涤纶' }]);
     });
 
+    it('maps 面料/材质 to both 面料俗称 and control_type=18 材质成分 with exact-first and two-segment split fallback', () => {
+      const template = makeTemplate([
+        makeRawProp(1001, 2001, '101', '面料俗称', ['棉', '法兰绒'], { required: true }),
+        makeRawProp(1002, 2002, '3292', '材质成分', ['棉', '涤纶（聚酯纤维）', '氨纶'], {
+          required: true,
+          controlType: 18,
+          chooseMaxNum: 7,
+        }),
+      ]);
+
+      const cotton = buildInitialPropertyPlan([{ name: '面料/材质', values: ['棉/棉'] }], template);
+      assert.equal(cotton.ok, true);
+      assert.deepEqual(
+        cotton.plan.map((item) => ({ name: item.name, controlType: item.controlType, values: item.values })),
+        [
+          { name: '面料俗称', controlType: 1, values: [{ vid: 10011, value: '棉' }] },
+          { name: '材质成分', controlType: 18, values: [{ vid: 10021, value: '棉' }] },
+        ],
+      );
+
+      const flannel = buildInitialPropertyPlan(
+        [{ name: '面料/材质', values: ['法兰绒/涤纶（聚酯纤维）'] }],
+        template,
+      );
+      assert.equal(flannel.ok, true);
+      assert.deepEqual(
+        flannel.plan.map((item) => ({ name: item.name, values: item.values })),
+        [
+          { name: '面料俗称', values: [{ vid: 10012, value: '法兰绒' }] },
+          { name: '材质成分', values: [{ vid: 10022, value: '涤纶(聚酯纤维)' }] },
+        ],
+      );
+
+      const directWithPct = buildInitialPropertyPlan([
+        { name: '面料/材质', values: ['棉/棉'] },
+        { name: '材质成分', values: ['棉 95.5%', '氨纶 4.5%'] },
+      ], template);
+      assert.equal(directWithPct.ok, true);
+      assert.deepEqual(
+        directWithPct.plan.map((item) => ({ name: item.name, values: item.values })),
+        [
+          { name: '面料俗称', values: [{ vid: 10011, value: '棉' }] },
+          {
+            name: '材质成分',
+            values: [
+              { vid: 10021, value: '棉', tableValue: '95.5' },
+              { vid: 10023, value: '氨纶', tableValue: '4.5' },
+            ],
+          },
+        ],
+      );
+
+      for (const badValues of [
+        ['棉 95%'],
+        ['棉 95%', '氨纶'],
+        ['棉 95%及以上'],
+        ['棉 60%', '氨纶 50%'],
+      ]) {
+        const failed = buildInitialPropertyPlan([
+          { name: '面料俗称', values: ['棉'] },
+          { name: '材质成分', values: badValues },
+        ], template);
+        assert.equal(failed.ok, false);
+        assert.ok(failed.issues.includes('required_property_unmapped'));
+      }
+    });
+
     it.each([
       {
         label: 'unmapped required property',
@@ -443,6 +511,60 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
       assert.equal(result.skippedCount, 1);
       assert.deepEqual(result.warnings, ['property_mapping_partial']);
       assert.deepEqual(result.plan.map((item) => item.name), ['面料俗称']);
+    });
+
+    it('fails closed with sanitized drift diagnostics on required/important unsupported control_type while skipping optional unsupported control_type', () => {
+      const templateWithRequiredUnknown = makeTemplate([
+        makeRawProp(1001, 2001, '101', '面料俗称', ['棉'], { required: true }),
+        makeRawProp(1002, 2002, '102', '安全类别', [], {
+          required: true,
+          controlType: 9,
+          omitValues: true,
+        }),
+        makeRawProp(1003, 2003, '103', '生产日期', [], {
+          required: false,
+          important: false,
+          controlType: 12,
+          omitValues: true,
+        }),
+      ]);
+
+      const failed = buildInitialPropertyPlan([
+        { name: '面料俗称', values: ['棉'], refPid: '101' },
+        { name: '安全类别', values: ['A类'], refPid: '102' },
+      ], templateWithRequiredUnknown);
+      assert.equal(failed.ok, false);
+      assert.ok(failed.issues.includes('required_property_unmapped'));
+      assert.ok(failed.issues.includes('unsupported_control_type'));
+      assert.deepEqual(failed.diagnostics.unsupported_control_types, [9, 12]);
+      assert.deepEqual(failed.diagnostics.unmapped_required_names, ['安全类别']);
+      assert.equal(failed.diagnostics.unmapped_required_count, 1);
+
+      const err = propertyMappingError(failed);
+      assert.ok(err instanceof PddCliError);
+      assert.equal(err.code, 'E_BUSINESS');
+      assert.deepEqual(err.detail.unsupported_control_types, [9, 12]);
+      assert.deepEqual(err.detail.unmapped_required_names, ['安全类别']);
+      assert.equal(err.detail.unmapped_required_count, 1);
+      assert.equal(Object.hasOwn(err.detail, 'rawTemplate'), false);
+
+      const templateWithOptionalUnknown = makeTemplate([
+        makeRawProp(1001, 2001, '101', '面料俗称', ['棉'], { required: true }),
+        makeRawProp(1003, 2003, '103', '生产日期', [], {
+          required: false,
+          important: false,
+          controlType: 12,
+          omitValues: true,
+        }),
+      ]);
+      const okWithOptionalUnknown = buildInitialPropertyPlan([
+        { name: '面料俗称', values: ['棉'], refPid: '101' },
+        { name: '生产日期', values: ['2026-01-01'], refPid: '103' },
+      ], templateWithOptionalUnknown);
+      assert.equal(okWithOptionalUnknown.ok, true);
+      assert.equal(okWithOptionalUnknown.skippedCount, 1);
+      assert.deepEqual(okWithOptionalUnknown.warnings, ['property_mapping_partial']);
+      assert.deepEqual(okWithOptionalUnknown.diagnostics.unsupported_control_types, [12]);
     });
   });
 
@@ -502,6 +624,43 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
       const merged = mergeDynamicPropertyTemplate(base, candidateDefinitions, visibleLabels);
       assert.equal(merged.ok, false);
       assert.deepEqual(merged.issues, ['dynamic_property_template_invalid']);
+    });
+
+    it('reports sanitized field-level schema drift diagnostics on existing PIDs and propagates them through convergeDynamicProperties', async () => {
+      const base = normalizeGoodsPropertyTemplate(makeTemplate([
+        makeRawProp(1001, 2001, '101', '面料俗称', ['棉'], { required: true, controlType: 1 }),
+      ]));
+      const initialPlan = buildInitialPropertyPlan([{ name: '面料俗称', values: ['棉'], refPid: '101' }], base);
+
+      const drifted = mergeDynamicPropertyTemplate(
+        base,
+        [makeRawProp(1001, 2001, '101', '面料俗称', ['棉', '涤纶'], { required: false, controlType: 18 })],
+        ['面料俗称'],
+      );
+      assert.equal(drifted.ok, false);
+      assert.deepEqual(drifted.issues, ['dynamic_property_template_invalid']);
+      assert.equal(drifted.diagnostics.reason, 'property_schema_drift');
+      assert.deepEqual(drifted.diagnostics.drifted_properties, [{
+        template_pid: '1001',
+        name: '面料俗称',
+        changed_fields: ['required', 'controlType', 'values'],
+      }]);
+
+      await assert.rejects(
+        convergeDynamicProperties({
+          sourceProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101' }],
+          initialTemplate: base,
+          initialPlan,
+          readDynamicTemplate: async () => drifted,
+          fillDependentProperties: async () => {},
+        }),
+        (err) => err instanceof PddCliError
+          && err.code === 'E_BUSINESS'
+          && err.detail?.issues?.includes('dynamic_property_template_invalid')
+          && err.detail?.drift_reason === 'property_schema_drift'
+          && err.detail?.drifted_properties?.[0]?.template_pid === '1001'
+          && !JSON.stringify(err.detail).includes('涤纶'),
+      );
     });
 
     it('converges within 5 rounds and rejects instability after 5 non-converging rounds', async () => {

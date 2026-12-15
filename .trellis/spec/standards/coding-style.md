@@ -27,6 +27,7 @@ export async function doThing(ctx, options) {
 
 ## 3. Contracts
 
+- 评审和修复时，只有真实业务中大概率遇到的情况才新增防御性分支。对仅靠构造输入触发的低概率场景，默认跳过，避免长期维护闲置代码。（2026-12-15 用户确认）
 - Use ESM `import` / `export`; do not add CommonJS `require` unless a local compatibility boundary already owns it。
 - Prefer `const`; use `let` only for real reassignment。
 - Use `async/await`; avoid `.then()` chains in project code。

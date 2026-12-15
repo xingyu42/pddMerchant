@@ -4,8 +4,8 @@ import { detectPageRisk } from './risk-detector.js';
 import { evaluateInMainWorld } from '../browser.js';
 
 const KNOWN_SPEC_DIMS = new Set([
-  '颜色分类', '颜色', '主要颜色', '花色',
-  '尺码', '尺寸', '大小',
+  '颜色分类', '颜色', '主要颜色', '花色', '色系',
+  '尺码', '尺寸', '大小', '身高', '码数', '参考分类',
   '规格', '款式', '型号', '版本',
   '口味', '容量', '重量', '包装', '数量',
   '套餐', '套餐类型',
@@ -111,13 +111,23 @@ function extractPageData(nodeGoodsId) {
     return [];
   }
 
+  function readId(record, keys) {
+    const raw = readValue(record, keys);
+    if (typeof raw === 'number') return Number.isSafeInteger(raw) && raw >= 0 ? String(raw) : undefined;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      return trimmed || undefined;
+    }
+    return undefined;
+  }
+
   function projectDimensionValue(rawValue) {
     if (typeof rawValue === 'string' || typeof rawValue === 'number') {
       return { id: rawValue, text: rawValue };
     }
     if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) return null;
     return {
-      id: readValue(rawValue, ['id', 'valueId', 'specValueId', 'spec_value_id', 'specValueID']),
+      id: readValue(rawValue, ['id', 'valueId', 'value_id', 'specValueId', 'spec_value_id', 'specValueID']),
       text: readValue(rawValue, [
         'text', 'name', 'value', 'label', 'spec_value', 'specValue', 'value_name',
       ]),
@@ -130,24 +140,80 @@ function extractPageData(nodeGoodsId) {
     const value = readValue(rawSpec, [
       'text', 'value', 'label', 'specValue', 'spec_value', 'value_name',
     ]);
-    return name && value ? { name, text: value } : null;
+    if (!name || !value) return null;
+    const specKeyId = readId(rawSpec, [
+      'specKeyId', 'spec_key_id', 'specKeyID', 'keyId', 'key_id', 'parentSpecId', 'parent_spec_id',
+    ]);
+    const specValueId = readId(rawSpec, [
+      'specValueId', 'spec_value_id', 'specValueID', 'valueId', 'value_id', 'id',
+    ]);
+    const projected = { name, text: value };
+    if (specKeyId) projected.specKeyId = specKeyId;
+    if (specValueId) projected.specValueId = specValueId;
+    return projected;
   }
 
-  function dimensionsFromSkus(rawSkus) {
-    const grouped = new Map();
+  function collectSkuSpecIdIndex(rawSkus) {
+    const valuesByDim = new Map();
+    const keyIdsByDim = new Map();
+    const valueIdsByDim = new Map();
     for (const rawSku of rawSkus) {
       const rawSpecs = toList(readValue(rawSku, ['specs', 'properties']));
       for (const spec of rawSpecs.map(projectSpec).filter(Boolean)) {
         const name = String(spec.name);
         const text = String(spec.text);
-        if (!grouped.has(name)) grouped.set(name, new Set());
-        grouped.get(name).add(text);
+        if (!valuesByDim.has(name)) valuesByDim.set(name, new Set());
+        valuesByDim.get(name).add(text);
+        if (spec.specKeyId) {
+          if (!keyIdsByDim.has(name)) keyIdsByDim.set(name, new Set());
+          keyIdsByDim.get(name).add(spec.specKeyId);
+        }
+        if (spec.specValueId) {
+          if (!valueIdsByDim.has(name)) valueIdsByDim.set(name, new Map());
+          const byText = valueIdsByDim.get(name);
+          if (!byText.has(text)) byText.set(text, new Set());
+          byText.get(text).add(spec.specValueId);
+        }
       }
     }
-    return [...grouped.entries()].map(([name, values]) => ({
-      name,
-      values: [...values].map((text) => ({ id: text, text })),
-    }));
+    return { valuesByDim, keyIdsByDim, valueIdsByDim };
+  }
+
+  function enrichDimensionsWithSkuSpecIds(dimensions, rawSkus) {
+    if (!Array.isArray(dimensions) || dimensions.length === 0 || !Array.isArray(rawSkus) || rawSkus.length === 0) {
+      return dimensions;
+    }
+    const { keyIdsByDim, valueIdsByDim } = collectSkuSpecIdIndex(rawSkus);
+    return dimensions.map((dimension) => {
+      const name = String(dimension.name);
+      const keyIds = keyIdsByDim.get(name);
+      const specKeyId = dimension.specKeyId ?? (keyIds && keyIds.size === 1 ? [...keyIds][0] : undefined);
+      const byText = valueIdsByDim.get(name);
+      const values = dimension.values.map((value) => {
+        const text = String(value.text);
+        const hasDistinctId = value.id != null && String(value.id).trim() !== '' && String(value.id) !== text;
+        if (hasDistinctId) return value;
+        const ids = byText?.get(text);
+        const enrichedId = ids && ids.size === 1 ? [...ids][0] : value.id;
+        return { ...value, id: enrichedId };
+      });
+      return specKeyId ? { name: dimension.name, specKeyId, values } : { name: dimension.name, values };
+    });
+  }
+
+  function dimensionsFromSkus(rawSkus) {
+    const { valuesByDim, keyIdsByDim, valueIdsByDim } = collectSkuSpecIdIndex(rawSkus);
+    return [...valuesByDim.entries()].map(([name, values]) => {
+      const keyIds = keyIdsByDim.get(name);
+      const specKeyId = keyIds && keyIds.size === 1 ? [...keyIds][0] : undefined;
+      const byText = valueIdsByDim.get(name);
+      const projectedValues = [...values].map((text) => {
+        const ids = byText?.get(text);
+        const id = ids && ids.size === 1 ? [...ids][0] : text;
+        return { id, text };
+      });
+      return specKeyId ? { name, specKeyId, values: projectedValues } : { name, values: projectedValues };
+    });
   }
 
   function projectDimensions(goods, rawSkus) {
@@ -166,16 +232,19 @@ function extractPageData(nodeGoodsId) {
         const rawValues = toList(readValue(rawDimension, [
           'values', 'options', 'children', 'valueList', 'value_list', 'specValues', 'spec_values',
         ]));
-        return {
-          name: readValue(rawDimension, [
-            'name', 'key', 'specName', 'spec_name', 'specKey', 'spec_key',
-          ]),
-          values: rawValues.map(projectDimensionValue).filter((value) => value?.text),
-        };
+        const specKeyId = readId(rawDimension, [
+          'specKeyId', 'spec_key_id', 'specKeyID', 'keyId', 'key_id', 'parentSpecId', 'parent_spec_id', 'specId', 'spec_id', 'id',
+        ]);
+        const values = rawValues.map(projectDimensionValue).filter((value) => value?.text);
+        const name = readValue(rawDimension, [
+          'name', 'key', 'specName', 'spec_name', 'specKey', 'spec_key',
+        ]);
+        return specKeyId ? { name, specKeyId, values } : { name, values };
       }).filter((dimension) => dimension?.name && dimension.values.length > 0);
-      if (nested.length > 0) return nested;
+      if (nested.length > 0) return enrichDimensionsWithSkuSpecIds(nested, rawSkus);
 
       const grouped = new Map();
+      const groupedKeyIds = new Map();
       for (const rawOption of rawDimensions) {
         if (!rawOption || typeof rawOption !== 'object' || Array.isArray(rawOption)) continue;
         const name = readValue(rawOption, [
@@ -183,11 +252,24 @@ function extractPageData(nodeGoodsId) {
         ]);
         const value = projectDimensionValue(rawOption);
         if (!name || !value?.text) continue;
-        if (!grouped.has(String(name))) grouped.set(String(name), []);
-        grouped.get(String(name)).push(value);
+        const dimName = String(name);
+        if (!grouped.has(dimName)) grouped.set(dimName, []);
+        grouped.get(dimName).push(value);
+        const specKeyId = readId(rawOption, [
+          'specKeyId', 'spec_key_id', 'specKeyID', 'keyId', 'key_id', 'parentSpecId', 'parent_spec_id',
+        ]);
+        if (specKeyId) {
+          if (!groupedKeyIds.has(dimName)) groupedKeyIds.set(dimName, new Set());
+          groupedKeyIds.get(dimName).add(specKeyId);
+        }
       }
       if (grouped.size > 0) {
-        return [...grouped.entries()].map(([name, values]) => ({ name, values }));
+        const flatDimensions = [...grouped.entries()].map(([name, values]) => {
+          const keyIds = groupedKeyIds.get(name);
+          const specKeyId = keyIds && keyIds.size === 1 ? [...keyIds][0] : undefined;
+          return specKeyId ? { name, specKeyId, values } : { name, values };
+        });
+        return enrichDimensionsWithSkuSpecIds(flatDimensions, rawSkus);
       }
     }
     return dimensionsFromSkus(rawSkus);

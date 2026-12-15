@@ -1,5 +1,5 @@
 import { PDD_HOME } from '../auth-state.js';
-import { responseShapeError } from '../../infra/errors.js';
+import { ExitCodes, PddCliError, responseShapeError } from '../../infra/errors.js';
 import { isSuccessfulResponse, mapWriteBusinessError, WRITE_SUCCESS_RULE } from '../response-interpreter.js';
 
 function isCount(value) {
@@ -75,47 +75,40 @@ export const GOODS_LIST = {
   successRule: { mode: 'flag' },
 };
 
-export const GOODS_UPDATE_STATUS = {
-  name: 'goods.update.status',
-  urlPattern: /vodka\/v2\/mms\/pc\/(onSale|offSale)/,
-  nav: {
-    url: (params) => {
-      const tab = params.status === 'onsale' ? 'key_4' : 'key_2';
-      return `https://mms.pinduoduo.com/goods/goods_list?activeKeyNew=${tab}`;
-    },
-    readyEl: 'table, [class*="goods"], [class*="list"]',
-  },
-  trigger: async (page, params) => {
-    const goodsId = String(params.goods_id);
-    const btnText = params.status === 'onsale' ? '上架' : '下架';
-
-    const searchInput = page.locator('input[placeholder*="多个查询"]').first();
-    await searchInput.fill(goodsId);
-    await page.locator('button:has-text("查询")').click();
-    await page.waitForResponse((r) => r.url().includes('goodsList') && r.status() === 200);
-
-    const row = page.locator(`tr:has-text("${goodsId}")`).first();
-    await row.waitFor({ timeout: 10000 });
-    await row.locator(`a:has-text("${btnText}")`).click();
-
-    const confirmBtn = page.locator('[class*="MDL_okBtn"], button:has-text("确认")').first();
-    await confirmBtn.waitFor({ timeout: 5000 });
-    await confirmBtn.click();
-  },
-  requiredTrigger: true,
-  normalize: (raw) => ({
-    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    raw,
-  }),
-  successRule: WRITE_SUCCESS_RULE,
-  errorMapper: mapWriteBusinessError,
-};
-
 const PAGE_API_WRITE_ENDPOINT = {
   strategy: 'page-api',
   nav: { url: PDD_HOME },
   successRule: WRITE_SUCCESS_RULE,
   errorMapper: mapWriteBusinessError,
+};
+
+const GOODS_STATUS_API_URLS = Object.freeze({
+  onsale: '/vodka/v2/mms/pc/onSale',
+  offline: '/vodka/v2/mms/pc/offSale',
+});
+
+function resolveGoodsStatusApiUrl(params = {}) {
+  const status = params?.status;
+  if (!Object.hasOwn(GOODS_STATUS_API_URLS, status)) {
+    throw new PddCliError({
+      code: 'E_USAGE',
+      message: `goods.update.status: status 必须为 onsale 或 offline，收到: ${status}`,
+      hint: '请传入 onsale 或 offline',
+      exitCode: ExitCodes.USAGE,
+    });
+  }
+  return GOODS_STATUS_API_URLS[status];
+}
+
+export const GOODS_UPDATE_STATUS = {
+  ...PAGE_API_WRITE_ENDPOINT,
+  name: 'goods.update.status',
+  apiUrl: resolveGoodsStatusApiUrl,
+  buildPayload: (params = {}) => ({ goodsId: params.goods_id }),
+  normalize: (raw) => ({
+    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
+    raw,
+  }),
 };
 
 function normalizeBatchWriteResult(raw) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
+import { encodePropertyPlanOutbound } from '../../src/adapter/goods-publish/property-handlers.js';
 import {
   validateDraftEditPayload,
   prepareEditPayload,
@@ -110,6 +111,16 @@ function makeValidationOptions(overrides = {}) {
 
 describe('draft-guard', () => {
   describe('validateDraftEditPayload & prepareEditPayload', () => {
+    it('matches structured SKU values intact, ignoring parent names and numeric IDs', () => {
+      const body = makeValidEditBody();
+      const options = makeValidationOptions();
+      body.skus[0].spec = [{ spec_name: '白色' }, { spec_name: '165/88A', spec_id: 110 }];
+      options.expectedSkuPricing[0].specValues.尺码 = '165/88A';
+      assert.equal(validateDraftEditPayload(body, options).ok, true);
+      options.expectedSkuPricing[0].specValues.尺码 = '110';
+      assert.ok(validateDraftEditPayload(body, options).issues.includes('sku_combination_mismatch'));
+    });
+
     it('injects cost_template_id and accepts valid payload including enumerated vid-only match, cm normalization, and stock=0', () => {
       const body = makeValidEditBody();
       delete body.cost_template_id;
@@ -119,7 +130,7 @@ describe('draft-guard', () => {
         strictPayload: true,
       });
       assert.equal(prepared.body.cost_template_id, 3001);
-      assert.equal(prepared.validation.ok, true);
+    assert.equal(prepared.validation.ok, true);
       assert.deepEqual(prepared.validation.issues, []);
       assert.deepEqual(prepared.validation.summary, {
         gallery_count: 1,
@@ -130,6 +141,312 @@ describe('draft-guard', () => {
         sku_count: 2,
         sku_thumb_count: 2,
       });
+    });
+
+    it('validates control_type=18 ingredient properties by vid and optional/explicit table_info_dto percentage', () => {
+      const ingredientProp = {
+        templateModuleId: 8001,
+        templatePid: 671428,
+        pid: 16,
+        refPid: '3292',
+        name: '材质成分',
+        required: true,
+        important: false,
+        controlType: 18,
+        valueType: 0,
+        chooseMaxNum: 7,
+        values: [{ vid: 10571, value: '棉' }],
+      };
+
+      const validEmptyPct = validateDraftEditPayload(makeValidEditBody({
+        goods_properties: [
+          ...makeValidEditBody().goods_properties,
+          {
+            template_module_id: 8001,
+            template_pid: 671428,
+            pid: 16,
+            ref_pid: 3292,
+            vid: 10571,
+            content: '棉',
+            table_info_dto: { table_value_list: [{ value: null, unit: '%' }] },
+          },
+        ],
+      }), makeValidationOptions({
+        expectedPropertyPlan: [...makeValidPropertyPlan(), ingredientProp],
+      }));
+      assert.equal(validEmptyPct.ok, true);
+      assert.equal(validEmptyPct.summary.goods_property_expected_enumerated_value_count, 2);
+      assert.equal(validEmptyPct.summary.goods_property_matched_value_count, 3);
+
+      const ingredientWithPct = {
+        ...ingredientProp,
+        values: [
+          { vid: 10571, value: '棉', tableValue: '95' },
+          { vid: 12962, value: '氨纶', tableValue: '5' },
+        ],
+      };
+      const validExplicitPct = validateDraftEditPayload(makeValidEditBody({
+        goods_properties: [
+          ...makeValidEditBody().goods_properties,
+          {
+            template_module_id: 8001,
+            template_pid: 671428,
+            pid: 16,
+            vid: 10571,
+            content: '棉',
+            table_info_dto: { table_value_list: [{ value: '95', unit: '%' }] },
+          },
+          {
+            template_module_id: 8001,
+            template_pid: 671428,
+            pid: 16,
+            vid: 12962,
+            content: '氨纶',
+            table_info_dto: { table_value_list: [{ value: 5, unit: '%' }] },
+          },
+        ],
+      }), makeValidationOptions({
+        expectedPropertyPlan: [...makeValidPropertyPlan(), ingredientWithPct],
+      }));
+      assert.equal(validExplicitPct.ok, true);
+
+      const badPct = validateDraftEditPayload(makeValidEditBody({
+        goods_properties: [
+          ...makeValidEditBody().goods_properties,
+          {
+            template_module_id: 8001,
+            template_pid: 671428,
+            pid: 16,
+            vid: 10571,
+            content: '棉',
+            table_info_dto: { table_value_list: [{ value: '80', unit: '%' }] },
+          },
+          {
+            template_module_id: 8001,
+            template_pid: 671428,
+            pid: 16,
+            vid: 12962,
+            content: '氨纶',
+            table_info_dto: { table_value_list: [{ value: '20', unit: '%' }] },
+          },
+        ],
+      }), makeValidationOptions({
+        expectedPropertyPlan: [...makeValidPropertyPlan(), ingredientWithPct],
+      }));
+      assert.equal(badPct.ok, false);
+      assert.ok(badPct.issues.includes('goods_property_mismatch'));
+
+      const unexpectedPct = validateDraftEditPayload(makeValidEditBody({
+        goods_properties: [
+          ...makeValidEditBody().goods_properties,
+          {
+            template_module_id: 8001,
+            template_pid: 671428,
+            pid: 16,
+            vid: 10571,
+            content: '棉',
+            table_info_dto: { table_value_list: [{ value: '100', unit: '%' }] },
+          },
+        ],
+      }), makeValidationOptions({
+        expectedPropertyPlan: [...makeValidPropertyPlan(), ingredientProp],
+      }));
+      assert.equal(unexpectedPct.ok, false);
+      assert.ok(unexpectedPct.issues.includes('goods_property_mismatch'));
+    });
+
+    it('rejects duplicate outbound parent_id/spec_id spec combinations', () => {
+      const duplicateSpec = [
+        { parent_id: 8640, parent_name: '颜色分类', spec_id: 49751, spec_name: '白色', spec_value: '白色', is_custom: 0 },
+        { parent_id: 1445193069, parent_name: '参考分类', spec_id: 1445179317, spec_name: '110', spec_value: '110', is_custom: 0 },
+      ];
+      const body = makeValidEditBody({
+        skus: [
+          { ...makeValidEditBody().skus[0], spec: duplicateSpec },
+          { ...makeValidEditBody().skus[1], spec: structuredClone(duplicateSpec) },
+        ],
+      });
+      const checked = validateDraftEditPayload(body, makeValidationOptions());
+      assert.equal(checked.ok, false);
+      assert.ok(checked.issues.includes('sku_combination_duplicate'));
+    });
+
+    it('round-trips encodePropertyPlanOutbound across controlType 0, 1, and 18 and rejects unsupported controlType fail-closed', () => {
+      const fullPlan = [
+        ...makeValidPropertyPlan(),
+        {
+          templateModuleId: 8001,
+          templatePid: 671428,
+          pid: 16,
+          refPid: '3292',
+          name: '材质成分',
+          required: true,
+          important: false,
+          controlType: 18,
+          valueType: 0,
+          chooseMaxNum: 7,
+          values: [
+            { vid: 10571, value: '棉', tableValue: '95.5' },
+            { vid: 12962, value: '氨纶', tableValue: '4.5' },
+          ],
+        },
+      ];
+      const encodedProperties = encodePropertyPlanOutbound(fullPlan);
+      const checked = validateDraftEditPayload(
+        makeValidEditBody({ goods_properties: encodedProperties }),
+        makeValidationOptions({ expectedPropertyPlan: fullPlan }),
+      );
+      assert.equal(checked.ok, true);
+      assert.deepEqual(checked.issues, []);
+      assert.equal(checked.summary.goods_property_expected_value_count, 4);
+      assert.equal(checked.summary.goods_property_expected_enumerated_value_count, 3);
+      assert.equal(checked.summary.goods_property_matched_value_count, 4);
+
+      const unsupportedCheck = validateDraftEditPayload(
+        makeValidEditBody(),
+        makeValidationOptions({
+          expectedPropertyPlan: [
+            ...makeValidPropertyPlan(),
+            {
+              templateModuleId: 8001,
+              templatePid: 9999,
+              pid: 4001,
+              refPid: '',
+              name: '未知控件',
+              controlType: 9,
+              values: [{ vid: null, value: 'X' }],
+            },
+          ],
+        }),
+      );
+      assert.equal(unsupportedCheck.ok, false);
+      assert.ok(unsupportedCheck.issues.includes('unsupported_control_type'));
+      assert.ok(unsupportedCheck.issues.includes('goods_property_mismatch'));
+    });
+
+    it('matches SKU thumb URLs for 颜色分类+参考分类, 色系, and non-standard inferred color dimensions (款式) while failing closed on ambiguity', () => {
+      const refSizes = ['90', '100', '110', '120', '130', '140'];
+      const refCheck = validateDraftEditPayload(
+        makeValidEditBody({
+          skus: refSizes.map((size) => ({
+            spec: [{ spec_value: '黄色' }, { spec_value: size }],
+            multi_price: 3940,
+            price: 4380,
+            quantity_delta: 1000,
+            thumb_url: 'https://img.pddpic.com/uploaded-yellow.jpg',
+          })),
+        }),
+        makeValidationOptions({
+          expectedSkuPricing: refSizes.map((size, idx) => ({
+            sourceSkuId: `sku-ref-${idx}`,
+            specValues: { 颜色分类: '黄色', 参考分类: size },
+            groupPrice: '39.40',
+            singlePrice: '43.80',
+            stock: 1000,
+          })),
+          expectedSkuPreviewPlan: [
+            { merchantColor: '黄色', uploadedImageUrl: 'https://img.pddpic.com/uploaded-yellow.jpg' },
+          ],
+        }),
+      );
+      assert.equal(refCheck.ok, true);
+      assert.deepEqual(refCheck.issues, []);
+
+      const nonStandardPricing = [
+        { sourceSkuId: 'sku-b-90', specValues: { 款式: '小熊款', 参考分类: '90' }, groupPrice: '29.00', singlePrice: '39.00', stock: 5 },
+        { sourceSkuId: 'sku-b-100', specValues: { 款式: '小熊款', 参考分类: '100' }, groupPrice: '29.00', singlePrice: '39.00', stock: 5 },
+        { sourceSkuId: 'sku-r-90', specValues: { 款式: '小兔款', 参考分类: '90' }, groupPrice: '29.00', singlePrice: '39.00', stock: 5 },
+        { sourceSkuId: 'sku-r-100', specValues: { 款式: '小兔款', 参考分类: '100' }, groupPrice: '29.00', singlePrice: '39.00', stock: 5 },
+      ];
+      const nonStandardPreview = [
+        { merchantColor: '小熊款', uploadedImageUrl: 'https://img.pddpic.com/uploaded-bear.jpg' },
+        { merchantColor: '小兔款', uploadedImageUrl: 'https://img.pddpic.com/uploaded-rabbit.jpg' },
+      ];
+      const nonStandardSkus = [
+        { spec: ['小熊款', '90'], multi_price: 2900, price: 3900, quantity_delta: 5, thumb_url: 'https://img.pddpic.com/uploaded-bear.jpg' },
+        { spec: ['小熊款', '100'], multi_price: 2900, price: 3900, quantity_delta: 5, thumb_url: 'https://img.pddpic.com/uploaded-bear.jpg' },
+        { spec: ['小兔款', '90'], multi_price: 2900, price: 3900, quantity_delta: 5, thumb_url: 'https://img.pddpic.com/uploaded-rabbit.jpg' },
+        { spec: ['小兔款', '100'], multi_price: 2900, price: 3900, quantity_delta: 5, thumb_url: 'https://img.pddpic.com/uploaded-rabbit.jpg' },
+      ];
+      const nonStandardOk = validateDraftEditPayload(
+        makeValidEditBody({ skus: nonStandardSkus }),
+        makeValidationOptions({
+          expectedSkuPricing: nonStandardPricing,
+          expectedSkuPreviewPlan: nonStandardPreview,
+        }),
+      );
+      assert.equal(nonStandardOk.ok, true);
+
+      const nonStandardSwapped = validateDraftEditPayload(
+        makeValidEditBody({
+          skus: [
+            { ...nonStandardSkus[0], thumb_url: 'https://img.pddpic.com/uploaded-rabbit.jpg' },
+            ...nonStandardSkus.slice(1),
+          ],
+        }),
+        makeValidationOptions({
+          expectedSkuPricing: nonStandardPricing,
+          expectedSkuPreviewPlan: nonStandardPreview,
+        }),
+      );
+      assert.equal(nonStandardSwapped.ok, false);
+      assert.ok(nonStandardSwapped.issues.includes('sku_thumb_url_mismatch'));
+
+      const paletteOk = validateDraftEditPayload(
+        makeValidEditBody({
+          skus: [
+            { spec: ['暖色', '90'], multi_price: 2900, price: 3900, quantity_delta: 5, thumb_url: 'https://img.pddpic.com/warm.jpg' },
+          ],
+        }),
+        makeValidationOptions({
+          expectedSkuPricing: [
+            { sourceSkuId: 'sku-warm', specValues: { 色系: '暖色', 参考分类: '90' }, groupPrice: '29.00', singlePrice: '39.00', stock: 5 },
+          ],
+          expectedSkuPreviewPlan: [
+            { merchantColor: '暖色', uploadedImageUrl: 'https://img.pddpic.com/warm.jpg' },
+          ],
+        }),
+      );
+      assert.equal(paletteOk.ok, true);
+
+      const duplicateColor = validateDraftEditPayload(
+        makeValidEditBody({
+          skus: [
+            { spec: ['白色', '条纹'], multi_price: 1470, price: 2580, quantity_delta: 10, thumb_url: 'https://img.pddpic.com/w.jpg' },
+          ],
+        }),
+        makeValidationOptions({
+          expectedSkuPricing: [
+            { sourceSkuId: 'sku-dup', specValues: { 颜色: '白色', 花色: '条纹' }, groupPrice: '14.70', singlePrice: '25.80', stock: 10 },
+          ],
+          expectedSkuPreviewPlan: [
+            { merchantColor: '白色', uploadedImageUrl: 'https://img.pddpic.com/w.jpg' },
+          ],
+        }),
+      );
+      assert.equal(duplicateColor.ok, false);
+      assert.ok(duplicateColor.issues.includes('sku_thumb_url_mismatch'));
+
+      const sizeOnlyRef = validateDraftEditPayload(
+        makeValidEditBody({
+          skus: [
+            { spec: ['90'], multi_price: 1470, price: 2580, quantity_delta: 10, thumb_url: 'https://img.pddpic.com/90.jpg' },
+            { spec: ['100'], multi_price: 1470, price: 2580, quantity_delta: 10, thumb_url: 'https://img.pddpic.com/100.jpg' },
+          ],
+        }),
+        makeValidationOptions({
+          expectedSkuPricing: [
+            { sourceSkuId: 'sku-90', specValues: { 参考分类: '90' }, groupPrice: '14.70', singlePrice: '25.80', stock: 10 },
+            { sourceSkuId: 'sku-100', specValues: { 参考分类: '100' }, groupPrice: '14.70', singlePrice: '25.80', stock: 10 },
+          ],
+          expectedSkuPreviewPlan: [
+            { merchantColor: '90', uploadedImageUrl: 'https://img.pddpic.com/90.jpg' },
+            { merchantColor: '100', uploadedImageUrl: 'https://img.pddpic.com/100.jpg' },
+          ],
+        }),
+      );
+      assert.equal(sizeOnlyRef.ok, false);
+      assert.ok(sizeOnlyRef.issues.includes('sku_thumb_url_mismatch'));
     });
 
     it.each([
@@ -330,6 +647,59 @@ describe('draft-guard', () => {
       assert.equal(verified.ok, true);
       assert.equal(verified.skipped, false);
       assert.deepEqual(verified.warnings, []);
+    });
+
+    it('normalizes live query/commit/detail shape with galleries, sku, size_spec_id=null and rejects empty galleries', () => {
+      const liveDetailResponse = {
+        success: true,
+        errorCode: 0,
+        result: {
+          id: 208700604622,
+          goods_name: '纯棉儿童套装',
+          cost_template_id: 545736332677433,
+          galleries: [{ url: 'https://img.pddpic.com/g1.jpg', type: 1 }],
+          sku: [{ multi_price: 1790, price: 3340, quantity_delta: 10 }],
+          two_pieces_discount: 95,
+          size_spec_id: null,
+          goods_property_list: null,
+        },
+      };
+      const normalized = normalizeDraftDetailResponse(liveDetailResponse);
+      assert.equal(normalized.available, true);
+      assert.equal(normalized.data.gallery.length, 1);
+      assert.equal(normalized.data.sku.length, 1);
+      assert.equal(normalized.data.size_spec_id, null);
+
+      const verified = verifyDraftDetail(liveDetailResponse, {
+        goodsCommitId: '208700604622',
+        expectedCostTemplateId: 545736332677433,
+        expectedFullCountDiscountRate: 0.95,
+        strictVerify: true,
+      });
+      assert.equal(verified.ok, true);
+      assert.deepEqual(verified.issues, []);
+
+      const flatNormalized = normalizeDraftDetailResponse({
+        goods_name: '纯棉儿童套装',
+        cost_template_id: 3001,
+        galleries: [{ url: 'https://img.pddpic.com/g1.jpg' }],
+      });
+      assert.equal(flatNormalized.available, true);
+      assert.equal(flatNormalized.observation.candidate_path, 'root');
+
+      assert.throws(
+        () => verifyDraftDetail({
+          success: true,
+          errorCode: 0,
+          result: { ...liveDetailResponse.result, galleries: [] },
+        }, {
+          goodsCommitId: '208700604622',
+          expectedCostTemplateId: 545736332677433,
+          expectedFullCountDiscountRate: 0.95,
+          strictVerify: true,
+        }),
+        (err) => err instanceof PddCliError && err.detail?.issues?.includes('no_images'),
+      );
     });
 
     it.each([
