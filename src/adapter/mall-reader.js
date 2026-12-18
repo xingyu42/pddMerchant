@@ -2,6 +2,7 @@ import { PddCliError, ExitCodes } from '../infra/errors.js';
 import { hasMallId, readActiveIdFromXhr } from './mall-xhr-probe.js';
 import { evaluateInMainWorld } from './browser.js';
 import { buildMallContext, resolveTargetPage } from './mall-context.js';
+import { requireMallId } from './mall-id.js';
 import { executePageApiRequest } from './page-api-client.js';
 
 const USERINFO_API_URL = '/janus/api/userinfo';
@@ -51,7 +52,7 @@ const STORAGE_ACTIVE_ID_KEYS = [
 const MALL_CONTEXT_HINT =
   '若 pdd doctor 显示已登录但店铺识别失败，请确认页面已加载商家后台（/janus/api/userinfo 或 /earth/api/mallInfo/commonMallInfo 可用），或使用 --mall <id> 手动指定';
 
-export function rethrowIfMallReadAborted(err, signal) {
+function rethrowIfMallReadAborted(err, signal) {
   if (err?.code === 'E_ABORTED' || err?.name === 'AbortError' || signal?.aborted) throw err;
 }
 
@@ -272,6 +273,40 @@ export async function listMalls(target, opts = {}) {
     message: '未能获取店铺列表',
     hint: '确认已登录商家后台（可先执行 pdd doctor 检查登录状态）',
     exitCode: ExitCodes.GENERAL,
+  });
+}
+
+const SINGLE_MALL_SWITCH_HINT =
+  'PDD 商家网页版单会话仅绑定单个店铺，请通过多账号切换（--account <slug>、pdd accounts use <slug> 或 pdd login）';
+
+export async function switchTo(target, mallId, { strict, signal, timeoutMs, pageApiDiscovery } = {}) {
+  const page = resolveTargetPage(target);
+  const validatedId = requireMallId(mallId, { strict });
+  const readOpts = { signal, timeoutMs, pageApiDiscovery };
+
+  const before = await currentLiveMall(page, readOpts).catch((err) => {
+    rethrowIfMallReadAborted(err, signal);
+    return null;
+  });
+  if (before && before.id === validatedId) return before;
+
+  const message = before?.id
+    ? `当前会话已绑定店铺 ${before.id}，无法在浏览器会话内切换到店铺 ${validatedId}`
+    : '拼多多商家网页版不支持在当前会话内切换店铺（未找到店铺切换入口）';
+  throw new PddCliError({
+    code: 'E_MALL_SWITCH_NO_UI',
+    message,
+    hint: SINGLE_MALL_SWITCH_HINT,
+    exitCode: ExitCodes.GENERAL,
+  });
+}
+
+/** Create a Live MallPort backed by page-api and browser state detection. */
+export function createLiveMallPort() {
+  return Object.freeze({
+    detectCurrentMall: (target, opts) => detectLiveMallContext(target, opts),
+    listMalls: (target) => listMalls(target),
+    switchMall: (target, mallId, opts) => switchTo(target, mallId, opts),
   });
 }
 

@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, vi } from 'vitest';
-import { createLiveMallPort } from '../../src/adapter/mall-port.js';
-import { currentLiveMall, detectLiveMallContext, listMalls } from '../../src/adapter/mall-reader.js';
-import { switchTo } from '../../src/adapter/mall-writer.js';
+import { createLiveMallPort, currentLiveMall, detectLiveMallContext, listMalls, switchTo } from '../../src/adapter/mall-reader.js';
 import { createFixtureMallPort } from '../../src/adapter/fixtures/mall.js';
 import { FixtureStore } from '../../src/adapter/fixtures/core.js';
 import { createInMemoryMallPort } from '../helpers/in-memory-ports.js';
 import { createCliSandbox } from '../helpers/isolated-cli.js';
-import { toShopListView } from '../../src/services/views/shops.js';
+import { toShopListView } from '../../src/services/shops.js';
 
 const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
 

@@ -367,7 +367,7 @@ Wrong：total - (direct + indirect)，推广失败时输出 0。Correct：仅减
 - 成本先精确 spec，后商品默认，无匹配则利润/率 null；货本乘 goods_number，按单项只扣一次，缺数量只影响依赖数量的项。cost_updated_at 是实际使用记录的最大时间，default_fallback_order_count 为非空规格未命中后实际回落单数；成本只有当前值，历史查询会重算。
 - goods-profit-promo.js 以 `pageSize: 100`（经 `yingxiao-api` 零导航直发）完整分页 entityReport，保留已删除推广历史，只按 goodsId 归属，无名称回退。全店模式下，商品花费按实体归属合计，全店 promo_spend_yuan 取 totals.spend，shop_promo_spend_yuan 为总计减归属合计；负差额为 null/hint，已知总计和按总计计算的净利润保留。totals 每页不累加；口径固定提示“仅含商品推广报表口径”，关注/询单覆盖留后续研究。
 - 推广失败/截断/限流相关花费与净利润 null；完整无该商品记录为 0，金额无效保留 null。窗口订单采集不完整时窗口财务 null，observed_order_count/observed_revenue_yuan 保留样本。summary 严格传播所需未知输入，禁止仅合计有成本商品。
-- view 白名单由 views/goods-cost.js / goods-profit.js 导出，中文 availability 表在 labels.js，利润 hints 归 goods-profit view 的报表声明所有。gross_margin_pct/net_margin_pct 为有符号百分数，可超过 ±100 且原样保留，零收入为 null。传入 `--goods-id`（`filter_goods_id` 非 null）时进入单品作用域（ADR 0004 2026-12-09 修订）：`orders.list` 下推 `goodsId`，`summary` 仅汇总目标商品且 `shop_promo_spend_yuan` 固定为 `null`（不降级 `data_status`），并附单品口径提示。固定提示当前成本重算、运费险取平台逐单收费记录与两项高估：仅退款不退货、商家共担补贴。
+- view 白名单由 services/goods-cost.js / views/goods-profit.js 导出，中文 availability 表在 labels.js，利润 hints 归 goods-profit view 的报表声明所有。gross_margin_pct/net_margin_pct 为有符号百分数，可超过 ±100 且原样保留，零收入为 null。传入 `--goods-id`（`filter_goods_id` 非 null）时进入单品作用域（ADR 0004 2026-12-09 修订）：`orders.list` 下推 `goodsId`，`summary` 仅汇总目标商品且 `shop_promo_spend_yuan` 固定为 `null`（不降级 `data_status`），并附单品口径提示。固定提示当前成本重算、运费险取平台逐单收费记录与两项高估：仅退款不退货、商家共担补贴。
 - 测试：goods-cost*、goods-profit* 服务/视图单测，orders-scope/orders-contract/promo-money 回归，两个 goods 成本/利润 fixture e2e 与五个命令的 data-contract-v2；共享 runner/存储改动执行 npm test。
 
 ## Scenario: Goods Estimated Receipt

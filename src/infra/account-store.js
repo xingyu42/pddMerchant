@@ -1,6 +1,34 @@
+import { createHash } from 'node:crypto';
 import { all as databaseAll, get as databaseGet, run, transaction, isInTransaction } from './db.js';
-import { slugifyStorageName } from './path-slug.js';
 import { accountNotFound, accountAmbiguous, PddCliError, ExitCodes, runStorageOperation } from './errors.js';
+
+const WINDOWS_RESERVED = new Set([
+  'con', 'prn', 'aux', 'nul',
+  'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9',
+  'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9',
+]);
+
+function slugifyStorageName(displayName, {
+  existingSlugs,
+  stableId,
+  fallback = 'account',
+} = {}) {
+  let slug = String(displayName ?? '').normalize('NFKC').toLowerCase();
+  slug = slug.replace(/[^a-z0-9一-鿿_-]/g, '-');
+  slug = slug.replace(/[-_]{2,}/g, '-');
+  slug = slug.replace(/^[-_]+|[-_]+$/g, '');
+  slug = slug.slice(0, 32);
+  if (!slug) slug = fallback;
+  if (WINDOWS_RESERVED.has(slug)) slug = `_${slug}`;
+  if (existingSlugs instanceof Set && existingSlugs.has(slug)) {
+    const hash = createHash('sha256')
+      .update(`${displayName ?? ''}:${stableId ?? ''}`)
+      .digest('hex')
+      .slice(0, 6);
+    slug = `${slug.slice(0, 25)}-${hash}`;
+  }
+  return slug;
+}
 
 const ACCOUNT_STORE_ERROR = Object.freeze({ code: 'E_AUTH_ACCOUNT_SAVE_FAILED', message: '账号存储暂不可用', exitCode: ExitCodes.AUTH });
 

@@ -1,5 +1,5 @@
 import { createLiveBrowserRuntime } from '../../adapter/browser.js';
-import { createLiveMallPort } from '../../adapter/mall-port.js';
+import { createLiveMallPort } from '../../adapter/mall-reader.js';
 import { createLiveAuthPort } from '../../adapter/auth-port.js';
 import { createLiveDaemonProcessPort } from '../../adapter/daemon-process.js';
 import { createLiveEndpointTransport } from '../../adapter/endpoint-client.js';

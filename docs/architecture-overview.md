@@ -167,7 +167,7 @@ export const ORDER_LIST = {
 #### 3.4.3 鉴权与店铺上下文
 
 - 商家鉴权：`auth-port.js`（冻结 3 方法 `AuthPort`，支持 `checkMerchant({ scope: 'login' | 'shop_read' })` 无浏览器预检与 `verifyAndSeal`）、`merchant-auth.js`、`merchant-auth-probe.js`（多目标 RFC 6265 选择与并行店铺双接口探测）、`auth-cookie-diff.js`（认证作用域 Cookie 脏检）、`merchant-auth-storage.js`（可配置等待预算租约 + revision CAS 持久化）、`password-login.js` / `password-credential.js`、`interactive-login.js`；消费者：`consumer-qr-login.js`、`consumer-identity.js`。
-- 店铺上下文：`mall-port.js`（`MallPort`）、`mall-reader.js` 探测链 mock → state → url → cookie → storage → xhr → dom（普通认证命令省略 `--mall` 时由 `MerchantSession` 直接采用 `querySimpleCredential` 权威身份，跳过盲探）；`mall-writer.js` 切换店铺。
+- 店铺上下文：`mall-reader.js`（`MallPort`、探测链 mock → state → url → cookie → storage → xhr → dom 与店铺切换拒切，普通认证命令省略 `--mall` 时由 `MerchantSession` 直接采用 `querySimpleCredential` 权威身份，跳过盲探）。
 - fixture 提供方（`src/adapter/fixtures/`）：由 `src/runtime/bundles/fixture-bundle.js` 按实例注入；`fixtures/core.js` 拥有按实例持有的 `FixtureStore` 缓存，`fixtures/endpoint.js` 按 `endpoints/<spec.name>[.<variant>|.page<N>].json` 查找原始响应，`fixtures/{auth,browser,daemon,goods-publish,mall}.js` 提供对应仿真端口。
 
 #### 3.4.4 商品发布子模块 (`adapter/goods-publish/`)
@@ -188,7 +188,7 @@ export const ORDER_LIST = {
 
 #### 3.4.5 常驻进程相关
 
-`daemon-process.js`（后台进程启动）、`takeover.js` / `takeover-dialog.js`（控制台 CDP 接管登录页面）、`latest-frames.js`（画面帧缓存）、`console-login-driver.js` / `console-login-fixture.js`（`ConsoleLoginDriverPort` Live/Fixture 适配器）。
+`daemon-process.js`（后台进程启动）、`takeover.js`（控制台 CDP 接管登录页面）、`latest-frames.js`（画面帧缓存）、`console-login-driver.js` / `console-login-fixture.js`（`ConsoleLoginDriverPort` Live/Fixture 适配器）。
 
 ### 3.5 基础设施层 (`src/infra/`)
 
@@ -197,9 +197,9 @@ export const ORDER_LIST = {
 | `output.js` / `output-sink.js` / `errors.js` | envelope 合约、单次发射 `OutputSink`、`PddCliError`、退出码映射 |
 | `logger.js` | pino + `REDACT_KEYS` 指纹脱敏 |
 | `config.js` / `config-management.js` | 配置三层合并（示例基线 → `config.json` → 环境变量）与 zod 校验 |
-| `paths.js` / `path-slug.js` / `runtime-cleanup.js` | 数据/配置/日志/缓存路径、slug 规整、进程清理钩子 |
+| `paths.js` / `runtime-cleanup.js` | 数据/配置/日志/缓存路径、进程清理钩子 |
 | `db.js` / `master-key.js` / `secret-box.js` | SQLite schema 与迁移、主密钥、登录态加密（local-substitutable 内部存储接缝） |
-| `account-store.js` / `account-resolver.js` / `consumer-account-resolver.js` | 账号存取与 `--account` 解析 |
+| `account-store.js` / `account-resolver.js` / `consumer-account-resolver.js` | 账号存取、slug 规整与 `--account` 解析 |
 | `leases.js` / `daemon-state.js` | 账号租约、daemon 单实例状态 |
 | `goods-cost-store.js` | 商品成本表 |
 | `units.js` / `metrics.js` | 分转元、百分比、时间格式与指标投影 |

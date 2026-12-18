@@ -2,7 +2,7 @@
 
 ## 1. Scope / Trigger
 
-适用于修改 `src/adapter/auth-state.js`、`src/adapter/auth-port.js`、`src/adapter/merchant-auth-probe.js`、`src/adapter/auth-cookie-diff.js`、`src/adapter/merchant-auth-storage.js`、`src/adapter/consumer-qr-login.js`、`src/adapter/mall-reader.js`、`src/adapter/mall-writer.js`、`src/adapter/mall-id.js`、`src/services/auth.js`、`src/services/auth-account-storage.js`、`src/services/merchant-session.js`、`src/commands/login.js`、账号解析与商家即时认证检查。存储层本身（库、主密钥、加密、租约、账号表）见 [sqlite-storage.md](../infra/sqlite-storage.md)。
+适用于修改 `src/adapter/auth-state.js`、`src/adapter/auth-port.js`、`src/adapter/merchant-auth-probe.js`、`src/adapter/auth-cookie-diff.js`、`src/adapter/merchant-auth-storage.js`、`src/adapter/consumer-qr-login.js`、`src/adapter/mall-reader.js`、`src/adapter/mall-id.js`、`src/services/auth.js`、`src/services/auth-account-storage.js`、`src/services/merchant-session.js`、`src/commands/login.js`、账号解析与商家即时认证检查。存储层本身（库、主密钥、加密、租约、账号表）见 [sqlite-storage.md](../infra/sqlite-storage.md)。
 
 ## 2. Signatures
 
@@ -15,8 +15,7 @@ src/infra/account-store.js              account CRUD on the accounts table
 src/infra/account-resolver.js           merchant account resolution (flag / default / auto-single)
 src/infra/consumer-account-resolver.js  consumer account resolution (same three sources)
 src/adapter/consumer-qr-login.js        owns CONSUMER_LOGIN_URL
-src/adapter/mall-reader.js              resolves mall context
-src/adapter/mall-writer.js              switches requested mall
+src/adapter/mall-reader.js              resolves mall context, switches requested mall, and exports MallPort
 src/commands/login.js / init            login and QR login commands
 ```
 
@@ -54,7 +53,7 @@ shops.list / cross-shop --mall / unauthenticated: mall-reader probe order: state
 - `--mall <id>` MUST resolve/switch mall context before domain endpoint execution。
 - Default mall id parsing is strict `1-15` digits; `PDD_MALL_ID_STRICT_PARSE=0` MAY allow up to 64 chars。
 - Mall context readers (`src/adapter/mall-reader.js`) MUST follow `state` (zero-RTT when both `activeId` and `activeName` are present) -> `page-api` (`POST /janus/api/userinfo` with payload `{}`, fallback `GET /earth/api/mallInfo/commonMallInfo` when primary fails, strictly projecting only `mall_id` and `mall_name` and never logging/returning PII such as `mobile`, `company_phone`, `company_address`, `refund_address`, or `logo`) -> partial `state` -> `url` -> `cookie` -> `storage` -> `xhr` for `shops.list`, cross-shop `--mall`, and unauthenticated flows; per ADR 0009, ordinary authenticated commands omitting `--mall` (other than `shops.list`) construct `mallCtx` directly from authoritative `querySimpleCredential` identity (`source: 'verified_shop_endpoint'`), and explicit `--mall` matching `activeMallId` short-circuits after `requireMallId` without navigating or switching.
-- PDD MMS web is single-mall-per-session (no in-browser mall switcher UI or switch API): `src/adapter/mall-writer.js` keeps the idempotent fast-path when `before.id === validatedId`, and immediately fails with `E_MALL_SWITCH_NO_UI` directing users to account-level switching (`--account <slug>`, `pdd accounts use <slug>`, or `pdd login`) when switching to another shop.
+- PDD MMS web is single-mall-per-session (no in-browser mall switcher UI or switch API): `src/adapter/mall-reader.js` keeps the idempotent fast-path when `before.id === validatedId`, and immediately fails with `E_MALL_SWITCH_NO_UI` directing users to account-level switching (`--account <slug>`, `pdd accounts use <slug>`, or `pdd login`) when switching to another shop.
 
 ## 4. Validation & Error Matrix
 

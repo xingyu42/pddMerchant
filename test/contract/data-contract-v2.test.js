@@ -14,7 +14,7 @@ import {
 } from '../fixtures/test-data.js';
 import { ACCOUNT_VIEW_FIELDS, ACCOUNT_REMOVED_VIEW_FIELDS } from '../../src/services/views/account.js';
 import { CONFIG_FIELD_VIEW_FIELDS } from '../../src/services/views/config.js';
-import { SHOP_VIEW_FIELDS } from '../../src/services/views/shops.js';
+import { SHOP_VIEW_FIELDS } from '../../src/services/shops.js';
 import { ORDER_DETAIL_VIEW_FIELDS, ORDER_VIEW_FIELDS, ORDER_REGIONS_FIELDS, ORDER_REGION_ITEM_FIELDS } from '../../src/services/views/order.js';
 import {
   AFTER_SALES_CASE_FIELDS, AFTER_SALES_CASE_WITH_DELIVERY_FIELDS, AFTER_SALES_DELIVERY_SUMMARY_FIELDS,
@@ -34,7 +34,7 @@ import { STALE_SAMPLE_FIELDS } from '../../src/services/views/diagnose.js';
 import { DAEMON_STATUS_VIEW_FIELDS } from '../../src/services/views/daemon.js';
 import { runDaemonContract, runDaemonLinkContract } from '../helpers/daemon-cli.js';
 import { runCostContract, runProfitContract } from '../helpers/goods-cost-cli.js';
-import { GOODS_COST_ENTRY_FIELDS } from '../../src/services/views/goods-cost.js';
+import { GOODS_COST_ENTRY_FIELDS } from '../../src/services/goods-cost.js';
 import { GOODS_PROFIT_ITEM_FIELDS, GOODS_PROFIT_SUMMARY_FIELDS, GOODS_PROFIT_QUALITY_FIELDS } from '../../src/services/views/goods-profit.js';
 import { EXPERIENCE_INDICATOR_FIELDS, EXPERIENCE_TREND_ITEM_FIELDS,
   EXPERIENCE_SNAPSHOT_FIELDS } from '../../src/services/views/experience.js';

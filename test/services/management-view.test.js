@@ -1,6 +1,6 @@
 import { describe, it } from 'vitest';
 import assert from 'node:assert/strict';
-import { toShopListView } from '../../src/services/views/shops.js';
+import { toShopListView } from '../../src/services/shops.js';
 import { toDoctorView, toMerchantLoginView, renderDoctor } from '../../src/services/views/auth.js';
 import { insertAccount, listAccounts, updateAccount } from '../../src/infra/account-store.js';
 import { loadAuthState, saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';

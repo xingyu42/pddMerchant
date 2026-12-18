@@ -1,6 +1,6 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
-import { GOODS_COST_ENTRY_FIELDS, toGoodsCostEntry } from '../../src/services/views/goods-cost.js';
+import { GOODS_COST_ENTRY_FIELDS, toGoodsCostEntry } from '../../src/services/goods-cost.js';
 import { assertDataContractV2 } from '../helpers/data-contract.js';
 
 it('whitelists cost entries, yuan values and Shanghai timestamps', () => {

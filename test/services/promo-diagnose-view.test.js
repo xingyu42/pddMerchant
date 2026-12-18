@@ -6,7 +6,7 @@ import { toDimensionView, toShopView } from '../../src/services/views/diagnose.j
 import { diagnoseShop, summarizeAfterSales, summarizeInventory, summarizePromo } from '../../src/services/diagnose/index.js';
 import { renderSingleDashboard, renderShopDashboard } from '../../src/commands/diagnose/_render.js';
 import { SAMPLE_PROMO_ENTITIES, SAMPLE_GOODS, SAMPLE_LIST_STATS } from '../fixtures/test-data.js';
-import { toGoodsSegmentView } from '../../src/services/views/goods-segmentation.js';
+import { toGoodsSegmentView } from '../../src/services/goods-segmentation.js';
 
 describe('promo ROI view', () => {
   it('projects rows onto the whitelist with yuan, percentages and labels', () => {

@@ -9,13 +9,27 @@ import {
 import { analyzePromoRoi, getPromoReport } from './promo.js';
 import { getLogger } from '../infra/logger.js';
 import { settleAll } from '../infra/abort.js';
-import { toFiniteNumber } from '../infra/units.js';
-import { toGoodsSegmentView } from './views/goods-segmentation.js';
+import { labelOf, toFiniteNumber } from '../infra/units.js';
+import { mallIdOf } from './views/_shared.js';
+import { DATA_COMPLETENESS_LABEL } from './views/labels.js';
 
 const EPSILON = 0.001;
 const SEGMENT_WINDOW_DAYS = 30;
 
-export { GOODS_SEGMENT_ITEM_FIELDS } from './views/goods-segmentation.js';
+export const GOODS_SEGMENT_ITEM_FIELDS = Object.freeze([
+  'goods_id', 'goods_name', 'units_sold', 'quantity', 'stock_days', 'promo_roi',
+]);
+
+export function toGoodsSegmentView(data, ctx) {
+  return {
+    ...data,
+    summary: {
+      ...data.summary,
+      data_completeness: labelOf(DATA_COMPLETENESS_LABEL, data.summary.data_completeness),
+    },
+    mall_id: mallIdOf(ctx),
+  };
+}
 
 function segmentHeadline(items, summary) {
   const { data_quality: quality } = summary;
