@@ -8,14 +8,14 @@ import { AFTER_SALES_QUALITY_REPORT } from '../../services/views/sale-quality.js
 
 function registerServiceReports(diagnose, wireAction) {
   wireAction(withReportDays(diagnose.command('traffic').description('全店逐日流量与平台同行指标'), TRAFFIC_REPORT),
-    'diagnose.traffic', lazyCommand(async () => (await import('../diagnose/traffic.js')).run));
+    'diagnose.traffic', lazyCommand(async () => (await import('../diagnose/report-commands.js')).DIAGNOSE_REPORT_HANDLERS.traffic));
   wireAction(
     withReportDays(diagnose.command('customer-service').description('多多客服人工回复数据与逐日趋势'), CUSTOMER_SERVICE_REPORT),
-    'diagnose.customer-service', lazyCommand(async () => (await import('../diagnose/customer-service.js')).run)
+    'diagnose.customer-service', lazyCommand(async () => (await import('../diagnose/report-commands.js')).DIAGNOSE_REPORT_HANDLERS['customer-service'])
   );
   wireAction(
     withReportDays(diagnose.command('reviews').description('评价标签、问题类型与中差评汇总'), REVIEWS_REPORT),
-    'diagnose.reviews', lazyCommand(async () => (await import('../diagnose/reviews.js')).run)
+    'diagnose.reviews', lazyCommand(async () => (await import('../diagnose/report-commands.js')).DIAGNOSE_REPORT_HANDLERS.reviews)
   );
 }
 
@@ -39,6 +39,6 @@ export function register(program, wireAction) {
   wireAction(
     withReportDays(diagnose.command('after-sales').description('数据中心售后质量汇总、逐日趋势与高退款商品'), AFTER_SALES_QUALITY_REPORT),
     'diagnose.after-sales',
-    lazyCommand(async () => (await import('../diagnose/after-sales.js')).run)
+    lazyCommand(async () => (await import('../diagnose/report-commands.js')).DIAGNOSE_REPORT_HANDLERS['after-sales'])
   );
 }

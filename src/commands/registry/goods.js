@@ -81,7 +81,7 @@ function registerStatusAndPrice(goodsUpdate, wireAction) {
   wireAction(
     statusCommand,
     'goods.update.status',
-    lazyCommand(async () => (await import('../goods/update/status.js')).run)
+    lazyCommand(async () => (await import('../goods/update/handlers.js')).GOODS_UPDATE_HANDLERS.status)
   );
   const priceCommand = goodsUpdate
     .command('price')
@@ -94,7 +94,7 @@ function registerStatusAndPrice(goodsUpdate, wireAction) {
   wireAction(
     priceCommand,
     'goods.update.price',
-    lazyCommand(async () => (await import('../goods/update/price.js')).run)
+    lazyCommand(async () => (await import('../goods/update/handlers.js')).GOODS_UPDATE_HANDLERS.price)
   );
 }
 
@@ -110,7 +110,7 @@ function registerOtherUpdates(goodsUpdate, wireAction) {
   wireAction(
     stockCommand,
     'goods.update.stock',
-    lazyCommand(async () => (await import('../goods/update/stock.js')).run)
+    lazyCommand(async () => (await import('../goods/update/handlers.js')).GOODS_UPDATE_HANDLERS.stock)
   );
   const titleCommand = goodsUpdate
     .command('title')
@@ -122,7 +122,7 @@ function registerOtherUpdates(goodsUpdate, wireAction) {
   wireAction(
     titleCommand,
     'goods.update.title',
-    lazyCommand(async () => (await import('../goods/update/title.js')).run)
+    lazyCommand(async () => (await import('../goods/update/handlers.js')).GOODS_UPDATE_HANDLERS.title)
   );
   wireAction(
     goodsUpdate

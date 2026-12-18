@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { beforeEach, describe, it } from 'vitest';
-import { run as updateStatus } from '../../src/commands/goods/update/status.js';
-import { run as updatePrice } from '../../src/commands/goods/update/price.js';
-import { run as updateStock } from '../../src/commands/goods/update/stock.js';
-import { run as updateTitle } from '../../src/commands/goods/update/title.js';
+import { GOODS_UPDATE_HANDLERS } from '../../src/commands/goods/update/handlers.js';
 import { run as updateBatch } from '../../src/commands/goods/update/batch.js';
+
+const {
+  status: updateStatus,
+  price: updatePrice,
+  stock: updateStock,
+  title: updateTitle,
+} = GOODS_UPDATE_HANDLERS;
 import { saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { insertAccount } from '../../src/infra/account-store.js';
 import { PddCliError } from '../../src/infra/errors.js';
