@@ -2,9 +2,19 @@ import { openDatabase, closeDatabase, run, transaction, getDatabasePath } from '
 import { saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { getMasterKey } from '../../src/infra/master-key.js';
 import { savePasswordCredential } from '../../src/adapter/password-credential.js';
-import { putReloginState } from '../../src/infra/account-store.js';
+import { insertAccount, putReloginState } from '../../src/infra/account-store.js';
 
 export const DEFAULT_ACCOUNT = Object.freeze({ slug: 'synthetic-shop', display_name: 'Synthetic Shop', identity: '900001', is_default: 1 });
+
+export function seedConsumerAccount({
+  identity = 'consumer-1001',
+  displayName = 'Synthetic Consumer',
+  cookies = [{ name: 'PDDAccessToken', value: 'synthetic-consumer-token', domain: '.yangkeduo.com', path: '/' }],
+} = {}) {
+  const account = insertAccount({ kind: 'consumer', identity, displayName }, { setDefault: true });
+  saveAuthStateSnapshot({ cookies, origins: [] }, account.id);
+  return account;
+}
 
 export function seedDb(dbPath, { accounts = [], authStates = [], passwordCredentials = [], reloginStates = [] } = {}) {
   const previous = process.env.PDD_DB_PATH ? getDatabasePath() : null;

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { PassThrough } from 'node:stream';
 import { afterEach, it } from 'vitest';
 import { run as goodsProfit } from '../../src/commands/goods/profit.js';
 import { run as goodsCostSet } from '../../src/commands/goods/cost/set.js';
 import { openDatabase, closeDatabase } from '../../src/infra/db.js';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
+import { invokeJsonCommand } from '../helpers/common.js';
 import { createCliSandbox, runtimeConfig } from '../helpers/isolated-cli.js';
 import { seedDb, DEFAULT_ACCOUNT } from '../helpers/seed-db.js';
 import { createProfitFixtures, createProfitOrders, createUpstreamOrderInsurance } from '../fixtures/test-data.js';
@@ -19,17 +19,6 @@ afterEach(() => {
   for (const sandbox of sandboxes.splice(0)) sandbox.dispose();
 });
 
-function makeMemoryStreams() {
-  const stdoutChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-  };
-}
-
 function useShop(fixtures) {
   const sandbox = createCliSandbox(fixtures);
   sandboxes.push(sandbox);
@@ -39,26 +28,16 @@ function useShop(fixtures) {
   openDatabase(sandbox.env.PDD_DB_PATH);
 }
 
-async function invoke(run, opts) {
-  const { streams, readStdout } = makeMemoryStreams();
-  const runtime = await composeCommandRuntime({
+const invoke = (run, opts) => invokeJsonCommand(run, opts, {
+  defaultOpts: { timeoutMs: 10000 },
+  createRuntime: (streams) => composeCommandRuntime({
     mode: 'fixture',
     runtimeConfigPolicy: 'maintenance',
     env: { PDD_TEST_FIXTURE_DIR: activeSandbox.fixtureDir },
     streams,
     overrides: { runtimeConfig },
-  });
-  let envelope;
-  try {
-    envelope = await run({ json: true, timeoutMs: 10000, ...opts }, { runtime });
-    assert.equal(runtime.outputSink.hasEmitted(), true);
-  } finally {
-    await runtime.closeAll();
-  }
-  const lines = readStdout().trim().split(/\r?\n/);
-  assert.equal(lines.length, 1);
-  return JSON.parse(lines[0]);
-}
+  }),
+});
 
 async function setCost(overrides = {}) {
   const envelope = await invoke(goodsCostSet, { ...COSTS, ...overrides, confirm: true });

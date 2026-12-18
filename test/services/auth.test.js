@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, it, vi } from 'vitest';
@@ -16,11 +15,12 @@ import {
 } from '../../src/services/auth.js';
 import { createFixtureAuthPort, createFixtureInteractiveLogin } from '../../src/adapter/fixtures/auth.js';
 import * as fixtureMall from '../../src/adapter/fixtures/mall.js';
+import { createTempDirRegistry } from '../helpers/common.js';
 import { createCliSandbox } from '../helpers/isolated-cli.js';
 import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
 
 const sandboxes = [];
-const tempDirs = [];
+const { makeTempDir, cleanup: cleanupTempDirs } = createTempDirRegistry('pdd-auth-svc-');
 
 function makeSandbox(fixtures = {}) {
   const sandbox = createCliSandbox(fixtures);
@@ -28,20 +28,12 @@ function makeSandbox(fixtures = {}) {
   return sandbox;
 }
 
-function makeTempDir() {
-  const dir = mkdtempSync(join(tmpdir(), 'pdd-auth-svc-'));
-  tempDirs.push(dir);
-  return dir;
-}
-
 afterEach(() => {
   vi.restoreAllMocks();
   while (sandboxes.length > 0) {
     sandboxes.pop().dispose();
   }
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop(), { recursive: true, force: true });
-  }
+  cleanupTempDirs();
 });
 
 describe('fixture merchant auth verification without ports.auth', () => {

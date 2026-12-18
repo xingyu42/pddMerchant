@@ -1,145 +1,42 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, describe, it, vi } from 'vitest';
-import { loadAuthState, saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
-import { insertAccount } from '../../src/infra/account-store.js';
+import { loadAuthState } from '../../src/adapter/auth-state.js';
 import { get } from '../../src/infra/db.js';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 import { createLogger } from '../../src/infra/logger.js';
 import { createScrapeCooldown } from '../../src/infra/scrape-cooldown.js';
 import { createSourceGoodsCache } from '../../src/services/goods-publish-source-cache.js';
 import { createSourceProductFetcher } from '../../src/services/goods-publish/source-product-fetcher.js';
+import { createTempDirRegistry } from '../helpers/common.js';
+import {
+  createMemorySourceCache as makeMemoryCache,
+  makeNormalizedCachedSource,
+  makeSourceObservation,
+} from '../helpers/goods-publish.js';
 import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
+import { seedConsumerAccount } from '../helpers/seed-db.js';
 
-const tempDirs = [];
-
-function makeTempDir(prefix = 'pdd-source-file-') {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
+const tempDirs = createTempDirRegistry('pdd-source-file-');
+const makeTempDir = (prefix) => tempDirs.makeTempDir(prefix);
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop(), { recursive: true, force: true });
-  }
+  tempDirs.cleanup();
   vi.useRealTimers();
   createLogger({ level: 'silent' });
 });
 
-function seedConsumerAccount({
-  identity = 'consumer-2001',
-  displayName = 'Fetcher Consumer',
-  cookies = [{ name: 'PDDAccessToken', value: 'token-123', domain: '.yangkeduo.com', path: '/' }],
-} = {}) {
-  const account = insertAccount({ kind: 'consumer', identity, displayName }, { setDefault: true });
-  saveAuthStateSnapshot({ cookies, origins: [] }, account.id);
-  return account;
-}
+const makeValidObservation = (overrides = {}) => makeSourceObservation({
+  singleSku: true,
+  goodsName: 'Fetcher Cotton Tee',
+  url: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET_UIN',
+  visitedObjects: 8,
+  ...overrides,
+});
 
-function makeMemoryCache(initial = {}) {
-  const store = new Map(Object.entries(initial).map(([k, v]) => [String(k), structuredClone(v)]));
-  const calls = { read: [], write: [], remove: [] };
-  const faults = { read: null, write: null, remove: null };
-  return {
-    calls,
-    faults,
-    async read(goodsId) {
-      calls.read.push(String(goodsId));
-      if (faults.read) throw faults.read;
-      const entry = store.get(String(goodsId));
-      return entry ? structuredClone(entry) : null;
-    },
-    async write(goodsId, source) {
-      calls.write.push(String(goodsId));
-      if (faults.write) throw faults.write;
-      store.set(String(goodsId), structuredClone(source));
-      return true;
-    },
-    async remove(goodsId) {
-      calls.remove.push(String(goodsId));
-      if (faults.remove) throw faults.remove;
-      return store.delete(String(goodsId));
-    },
-    peek(goodsId) {
-      const entry = store.get(String(goodsId));
-      return entry ? structuredClone(entry) : null;
-    },
-  };
-}
-
-function makeValidObservation(overrides = {}) {
-  return {
-    goodsID: '123456',
-    goodsName: 'Fetcher Cotton Tee',
-    catID: 1003,
-    catID1: 1001,
-    catID2: 1002,
-    catID3: 1003,
-    price: '14.70',
-    carousel: ['https://img.pddpic.com/carousel-1.jpg'],
-    skuText: '颜色\n白色',
-    properties: '',
-    detailImgs: ['https://img.pddpic.com/detail-1.jpg'],
-    _fiberFound: true,
-    _maskHint: false,
-    _url: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET_UIN',
-    _title: 'Fetcher Cotton Tee',
-    _bodyLen: 800,
-    _roots: 'app',
-    _appWall: false,
-    _decodedSkuSource: {
-      goodsID: '123456',
-      linePrice: '59',
-      skuDimensions: [{ name: '颜色', values: [{ id: '1', text: '白色' }] }],
-      skus: [
-        {
-          skuID: 'sku-w',
-          groupPrice: '14.70',
-          normalPrice: '25.80',
-          quantity: 10,
-          thumbUrl: 'https://img.pddpic.com/white.jpg',
-          specValues: { 颜色: '白色' },
-        },
-      ],
-      goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' }],
-      visitedObjects: 8,
-    },
-    ...overrides,
-  };
-}
-
-function makeCachedSource() {
-  return {
-    goodsID: '123456',
-    goodsName: 'Cached Cotton Tee',
-    catID: 1003,
-    catID1: 1001,
-    catID2: 1002,
-    catID3: 1003,
-    price: '14.70',
-    sourceReferencePriceCents: 5900,
-    carousel: ['https://img.pddpic.com/carousel-1.jpg'],
-    skuText: '颜色\n白色',
-    skuDimensions: [{ name: '颜色', values: [{ id: '1', text: '白色' }] }],
-    skus: [
-      {
-        sourceSkuId: 'sku-w',
-        specValues: { 颜色: '白色' },
-        sourcePriceCents: 1470,
-        sourceNormalPriceCents: 2580,
-        stock: 10,
-        thumbUrl: 'https://img.pddpic.com/white.jpg',
-      },
-    ],
-    goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' }],
-    properties: '',
-    detailImgs: ['https://img.pddpic.com/detail-1.jpg'],
-  };
-}
+const makeCachedSource = () => makeNormalizedCachedSource({ singleSku: true, goodsName: 'Cached Cotton Tee' });
 
 function makeFakeLogger() {
   return { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };

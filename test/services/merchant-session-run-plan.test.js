@@ -7,9 +7,12 @@ import { PddCliError, ExitCodes } from '../../src/infra/errors.js';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { MerchantSession } from '../../src/services/merchant-session.js';
 import { RUN_SCHEDULE_CATEGORIES } from '../../src/commands/run-plan.js';
+import { createDeferred } from '../helpers/common.js';
 import { mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
-import { createInMemoryBrowserRuntime, createInMemoryMallPort } from '../helpers/in-memory-ports.js';
+import { createInMemoryMallPort, createTrackedLiveBrowser as createBaseTrackedLiveBrowser } from '../helpers/in-memory-ports.js';
 import { createMemoryEndpointTransport } from '../helpers/test-ctx.js';
+
+const createTrackedLiveBrowser = () => createBaseTrackedLiveBrowser({ trackPages: true });
 
 const VALID_COOKIE = Object.freeze({
   name: 'PASS_ID',
@@ -27,76 +30,6 @@ const BOUND_META = Object.freeze({
   checked_at: '2026-12-08T00:00:00.000Z',
   last_check: { verdict: 'verified', reason: 'shop_read', checked_at: '2026-12-08T00:00:00.000Z' },
 });
-
-function createDeferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-function createTrackedLiveBrowser() {
-  const base = createInMemoryBrowserRuntime();
-  const createdPages = [];
-  const closedPages = [];
-  const pageGotos = [];
-  const snapshotCalls = [];
-  let pageSeq = 0;
-
-  function wrapPage(page, isPrimary) {
-    const id = ++pageSeq;
-    const origGoto = page.goto.bind(page);
-    const origClose = page.close.bind(page);
-    const record = { id, isPrimary, closed: false };
-    createdPages.push(record);
-    return {
-      ...page,
-      __pageId: id,
-      async goto(url, opts) {
-        pageGotos.push({ pageId: id, url });
-        return origGoto(url, opts);
-      },
-      async close() {
-        record.closed = true;
-        closedPages.push(record);
-        return origClose();
-      },
-    };
-  }
-
-  return {
-    ...base,
-    createdPages,
-    closedPages,
-    pageGotos,
-    snapshotCalls,
-    async openSession(options = {}) {
-      const real = await base.openSession(options);
-      const origNewPage = real.context.newPage.bind(real.context);
-      const origCreateSnapshot = real.createSnapshotContext.bind(real);
-      const wrappedContext = {
-        ...real.context,
-        async newPage() {
-          const p = wrapPage(await origNewPage(), false);
-          return { ...p, context: () => wrappedContext };
-        },
-      };
-      const primaryPage = wrapPage(real.page, true);
-      return {
-        ...real,
-        page: { ...primaryPage, context: () => wrappedContext },
-        context: wrappedContext,
-        async createSnapshotContext(state) {
-          snapshotCalls.push(structuredClone(state));
-          return origCreateSnapshot(state);
-        },
-      };
-    },
-  };
-}
 
 function makeQuery({
   index,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { PassThrough, Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 import { describe, it, vi } from 'vitest';
 import { insertAccount } from '../../src/infra/account-store.js';
 import { saveAuthStateSnapshot, loadAuthState } from '../../src/adapter/auth-state.js';
@@ -7,6 +7,7 @@ import { acquireLease, releaseLease } from '../../src/infra/leases.js';
 import { ExitCodes } from '../../src/infra/errors.js';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { run as runCommand } from '../../src/commands/run.js';
+import { makeMemoryStreams } from '../helpers/common.js';
 import { mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
 import { assertEnvelopeShape } from '../helpers/envelope-assertions.js';
 import {
@@ -33,20 +34,6 @@ const BOUND_META = Object.freeze({
   checked_at: '2026-12-08T00:00:00.000Z',
   last_check: { verdict: 'verified', reason: 'shop_read', checked_at: '2026-12-08T00:00:00.000Z' },
 });
-
-function makeMemoryStreams() {
-  const stdoutChunks = [];
-  const stderrChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-    readStderr: () => stderrChunks.join(''),
-  };
-}
 
 function makeOrderGoodsTransport(overrides = {}) {
   return createMemoryEndpointTransport({

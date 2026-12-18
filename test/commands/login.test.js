@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
 import { describe, it, vi } from 'vitest';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { createOutputSink } from '../../src/infra/output-sink.js';
@@ -8,22 +7,9 @@ import { createCandidateSeal } from '../../src/infra/candidate-seal.js';
 import { ExitCodes } from '../../src/infra/errors.js';
 import { run as runLogin } from '../../src/commands/login.js';
 import { loginConsumerInteractive, loginMerchantInteractive } from '../../src/adapter/interactive-login.js';
+import { makeMemoryStreams } from '../helpers/common.js';
 import { createInMemoryAuthPort, createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
 import { assertEnvelopeShape } from '../helpers/envelope-assertions.js';
-
-function makeMemoryStreams() {
-  const stdoutChunks = [];
-  const stderrChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-    readStderr: () => stderrChunks.join(''),
-  };
-}
 
 describe('login command lifecycle lowering', () => {
   it('declares local lifecycle with required runtimeConfigPolicy on login', () => {

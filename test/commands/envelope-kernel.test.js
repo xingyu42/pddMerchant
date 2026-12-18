@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it, vi } from 'vitest';
 import { executeSingle, withCommand } from '../../src/commands/_runner.js';
@@ -16,26 +15,13 @@ import * as configCmd from '../../src/commands/config.js';
 import { link as daemonLink, status as daemonStatus } from '../../src/commands/daemon.js';
 import { run as goodsCostList } from '../../src/commands/goods/cost/list.js';
 import { run as ordersList } from '../../src/commands/orders/list.js';
+import { makeMemoryStreams } from '../helpers/common.js';
 import { runCli, createCliSandbox, spawnNode } from '../helpers/isolated-cli.js';
 import { assertEnvelopeShape } from '../helpers/envelope-assertions.js';
 import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
 
 const exampleConfig = fileURLToPath(new URL('../../config/config.example.json', import.meta.url));
 const tempDirs = [];
-
-function makeMemoryStreams() {
-  const stdoutChunks = [];
-  const stderrChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-    readStderr: () => stderrChunks.join(''),
-  };
-}
 
 function makeTempConfigDir({ corrupt = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'pdd-kernel-cfg-'));

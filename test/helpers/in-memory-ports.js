@@ -683,3 +683,151 @@ export function createInMemoryConsoleLoginDriver({
     lastSession: () => (orderedIds.length ? sessions.get(orderedIds.at(-1)) : null),
   });
 }
+
+export function createTrackedLiveBrowser({ onOpen, trackPages = false } = {}) {
+  const base = createInMemoryBrowserRuntime();
+  const snapshotCalls = [];
+  const closedSessions = [];
+  const openCalls = [];
+  const pageGotos = [];
+  const createdPages = [];
+  const closedPages = [];
+  let pageSeq = 0;
+
+  function wrapPage(page, isPrimary) {
+    const id = ++pageSeq;
+    const origGoto = page.goto.bind(page);
+    const origClose = page.close.bind(page);
+    const record = trackPages ? { id, isPrimary, closed: false } : null;
+    if (record) createdPages.push(record);
+    return {
+      ...page,
+      ...(trackPages ? { __pageId: id } : {}),
+      async goto(url, opts) {
+        pageGotos.push(trackPages ? { pageId: id, url } : url);
+        return origGoto(url, opts);
+      },
+      ...(trackPages ? {
+        async close() {
+          record.closed = true;
+          closedPages.push(record);
+          return origClose();
+        },
+      } : {}),
+    };
+  }
+
+  return {
+    ...base,
+    snapshotCalls,
+    closedSessions,
+    openCalls,
+    pageGotos,
+    ...(trackPages ? { createdPages, closedPages } : {}),
+    async openSession(options = {}) {
+      openCalls.push(structuredClone(options));
+      if (onOpen) await onOpen(options);
+      const real = await base.openSession(options);
+      const origCreateSnapshot = real.createSnapshotContext.bind(real);
+      const origNewPage = real.context.newPage.bind(real.context);
+      const origClose = real.close.bind(real);
+      const wrappedContext = {
+        ...real.context,
+        async newPage() {
+          const p = wrapPage(await origNewPage(), false);
+          return trackPages ? { ...p, context: () => wrappedContext } : p;
+        },
+      };
+      const wrapped = {
+        ...real,
+        page: { ...wrapPage(real.page, true), context: () => wrappedContext },
+        context: wrappedContext,
+        async createSnapshotContext(state) {
+          snapshotCalls.push(structuredClone(state));
+          return origCreateSnapshot(state);
+        },
+        async close() {
+          closedSessions.push(wrapped);
+          return origClose();
+        },
+      };
+      return wrapped;
+    },
+  };
+}
+
+export function createControlledBrowserRuntime({
+  getInitialState = () => ({ cookies: [], origins: [] }),
+  dynamicState = false,
+  shouldFailNewPage = () => false,
+  onPageGoto,
+  onOpenSession,
+  onSnapshot,
+  wrapFn = (fn) => fn,
+} = {}) {
+  const launches = [];
+  const snapshots = [];
+  const sessions = [];
+  const makePage = (context) => ({
+    context: () => context,
+    close: wrapFn(async () => {}),
+    goto: wrapFn(async () => { if (onPageGoto) await onPageGoto(); }),
+  });
+  const makeContext = (browser, state, readDynamic = false) => {
+    const context = {
+      session: state,
+      browser: () => browser,
+      cookies: async () => structuredClone((readDynamic ? getInitialState() : context.session).cookies),
+      storageState: async () => structuredClone(readDynamic ? getInitialState() : context.session),
+      close: wrapFn(async () => {}),
+      newPage: wrapFn(async () => {
+        if (shouldFailNewPage()) throw new Error('synthetic private browser error');
+        return makePage(context);
+      }),
+    };
+    return context;
+  };
+  const openSession = async (options = {}) => {
+    launches.push(options);
+    const browser = {};
+    const initial = getInitialState();
+    const useDynamic = dynamicState && (options.storageState == null || options.storageState === initial);
+    const context = makeContext(browser, structuredClone(options.storageState ?? initial), useDynamic);
+    const page = {
+      context: () => context,
+      goto: wrapFn(async () => {
+        if (onPageGoto) await onPageGoto((nextState) => { context.session = structuredClone(nextState); });
+      }),
+      close: wrapFn(async () => {}),
+    };
+    let closed = false;
+    const session = {
+      page,
+      context,
+      close: wrapFn(async () => {
+        if (closed) return;
+        closed = true;
+        await context.close();
+      }),
+      createSnapshotContext: async (snapshotState) => {
+        const snapCtx = makeContext(browser, structuredClone(snapshotState), false);
+        const entry = { input: structuredClone(snapshotState), context: snapCtx };
+        snapshots.push(entry);
+        if (onSnapshot) onSnapshot(entry);
+        return snapCtx;
+      },
+    };
+    const record = { input: structuredClone(options.storageState ?? null), session, context, page };
+    sessions.push(record);
+    if (onOpenSession) onOpenSession(record);
+    return session;
+  };
+  return {
+    launches,
+    snapshots,
+    sessions,
+    openSession,
+    withSession: async (options, fn) => fn(await openSession(options)),
+    closeAll: async () => {},
+  };
+}

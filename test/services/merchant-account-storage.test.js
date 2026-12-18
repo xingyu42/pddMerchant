@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { PassThrough } from 'node:stream';
 import { beforeEach, describe, it } from 'vitest';
+import { makeMemoryStreams as createMemoryStreams } from '../helpers/common.js';
+import { createControlledBrowserRuntime } from '../helpers/in-memory-ports.js';
 import { mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
 import { verifyMerchantContext, assertMerchantVerified } from '../../src/adapter/merchant-auth.js';
 import { provisionMerchantLogin, provisionConsumerAuth } from '../../src/services/auth-account-storage.js';
@@ -21,49 +22,9 @@ const fakeCreateSnapshotContext = async (_browser, snapshot) => ({
   close: async () => {},
 });
 
-function createMemoryStreams() {
-  const stdoutChunks = [];
-  const stderrChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-    readStderr: () => stderrChunks.join(''),
-  };
-}
-
-function createBrowserOverride() {
-  const launches = [];
-  const openSession = async (options = {}) => {
-    launches.push(options);
-    let current = structuredClone(options.storageState ?? { cookies: [], origins: [] });
-    const context = {
-      browser: () => ({}),
-      storageState: async () => structuredClone(current),
-      cookies: async () => structuredClone(current.cookies),
-      close: async () => {},
-    };
-    const page = {
-      goto: async () => control.onLoginPage(() => { current = structuredClone(state); }),
-      close: async () => {},
-    };
-    return {
-      page,
-      context,
-      close: async () => {},
-      createSnapshotContext: async (snapshot) => fakeCreateSnapshotContext(null, snapshot),
-    };
-  };
-  return {
-    launches,
-    openSession,
-    withSession: async (options, fn) => fn(await openSession(options)),
-    closeAll: async () => {},
-  };
-}
+const createBrowserOverride = () => createControlledBrowserRuntime({
+  onPageGoto: (setState) => control.onLoginPage(() => setState(state)),
+});
 
 beforeEach(() => {
   control.mallId = 900001;

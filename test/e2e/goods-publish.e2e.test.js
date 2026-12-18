@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import { describe, it } from 'vitest';
 import { DATA_DIR, SCRAPE_COOLDOWN_PATH } from '../../src/infra/paths.js';
 import { COST_TEMPLATE_VIEW_FIELDS } from '../../src/services/views/goods.js';
 import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
+import { snapshotDir, snapshotFile } from '../helpers/common.js';
 import { assertDataContractV2 } from '../helpers/data-contract.js';
 import {
   createFactFixtures,
@@ -21,20 +22,6 @@ import { DEFAULT_ACCOUNT, seedDb } from '../helpers/seed-db.js';
 const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
 const cliPath = join(projectRoot, 'bin', 'pdd.js');
 const preloadUrl = new URL('../helpers/offline-preload.js', import.meta.url).href;
-
-function snapshotDir(dirPath) {
-  if (!existsSync(dirPath)) return null;
-  return readdirSync(dirPath).sort().map((name) => {
-    const stat = lstatSync(join(dirPath, name));
-    return { name, mtimeMs: stat.mtimeMs, size: stat.size };
-  });
-}
-
-function snapshotFile(filePath) {
-  if (!existsSync(filePath)) return null;
-  const stat = lstatSync(filePath);
-  return { mtimeMs: stat.mtimeMs, size: stat.size };
-}
 
 describe('goods templates and goods publish fixture E2E', () => {
   it('lists cost templates in v2 shape and handles empty template lists', () => {

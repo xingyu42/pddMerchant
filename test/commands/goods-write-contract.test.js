@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { PassThrough } from 'node:stream';
 import { beforeEach, describe, it } from 'vitest';
 import { GOODS_UPDATE_HANDLERS } from '../../src/commands/goods/update/handlers.js';
 import { run as updateBatch } from '../../src/commands/goods/update/batch.js';
@@ -14,6 +13,7 @@ import { saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { insertAccount } from '../../src/infra/account-store.js';
 import { PddCliError } from '../../src/infra/errors.js';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
+import { invokeJsonCommand, makeMemoryStreams } from '../helpers/common.js';
 import { runtimeConfig } from '../helpers/isolated-cli.js';
 import {
   createInMemoryAuthPort,
@@ -21,17 +21,6 @@ import {
   createInMemoryMallPort,
 } from '../helpers/in-memory-ports.js';
 import { createMemoryEndpointTransport } from '../helpers/test-ctx.js';
-
-function makeMemoryStreams() {
-  const stdoutChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-  };
-}
 
 let transport;
 beforeEach(() => {
@@ -56,23 +45,11 @@ async function createRuntime(streams) {
   });
 }
 
-async function invoke(run, opts) {
-  const { streams, readStdout } = makeMemoryStreams();
-  const runtime = await createRuntime(streams);
-  let envelope;
-  try {
-    envelope = await run({
-      json: true, timeoutMs: 2000, ...opts,
-    }, { runtime });
-    assert.equal(runtime.outputSink.hasEmitted(), true);
-  } finally {
-    await runtime.closeAll();
-  }
-  const lines = readStdout().trim().split(/\r?\n/);
-  assert.equal(lines.length, 1);
-  assert.deepEqual(JSON.parse(lines[0]), envelope);
-  return envelope;
-}
+const invoke = (run, opts) => invokeJsonCommand(run, opts, {
+  createRuntime,
+  defaultOpts: { timeoutMs: 2000 },
+  assertEnvelope: true,
+});
 
 const singleWrites = [
   { field: 'status', echoField: 'status', run: updateStatus, opts: { status: 'offline' }, value: '下架',

@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, it, vi } from 'vitest';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
@@ -10,22 +7,14 @@ import { run as runLogin } from '../../src/commands/login.js';
 import { insertAccount } from '../../src/infra/account-store.js';
 import { ExitCodes } from '../../src/infra/errors.js';
 import { TIMEOUTS } from '../../src/infra/timeouts.js';
+import { createTempDirRegistry } from '../helpers/common.js';
 import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
 import { assertEnvelopeShape } from '../helpers/envelope-assertions.js';
 
-const tempDirs = [];
+const tempDirs = createTempDirRegistry('pdd-login-cooldown-');
+const makeTempStatePath = () => tempDirs.makeTempPath('scrape-cooldown.json');
 
-function makeTempStatePath() {
-  const dir = mkdtempSync(join(tmpdir(), 'pdd-login-cooldown-'));
-  tempDirs.push(dir);
-  return join(dir, 'scrape-cooldown.json');
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop(), { recursive: true, force: true });
-  }
-});
+afterEach(() => tempDirs.cleanup());
 
 describe('login --consumer runtime scrapeCooldown wiring', () => {
   it('clears the runtime-injected persistent scrapeCooldown upon successful consumer login', async () => {
@@ -248,8 +237,7 @@ describe('login --consumer runtime scrapeCooldown wiring', () => {
       },
     });
 
-    const qrDir = mkdtempSync(join(tmpdir(), 'pdd-login-qr-'));
-    tempDirs.push(qrDir);
+    const qrDir = tempDirs.makeTempDir('pdd-login-qr-');
     const runtime = await composeCommandRuntime({
       mode: 'live',
       runtimeConfigPolicy: 'maintenance',

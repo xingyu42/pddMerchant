@@ -16,6 +16,7 @@ import { saveAuthStateSnapshot, loadAuthState } from '../../src/adapter/auth-sta
 import { setAccountPassword, clearAccountPassword } from '../../src/services/relogin-policy.js';
 import { createConsoleApp } from '../../src/services/console-login.js';
 import { composeDaemonRuntime } from '../../src/runtime/daemon-runtime.js';
+import { createDeferred } from '../helpers/common.js';
 import { createInMemoryAuthPort, createInMemoryConsoleLoginDriver } from '../helpers/in-memory-ports.js';
 import { createCliSandbox } from '../helpers/isolated-cli.js';
 
@@ -65,16 +66,6 @@ function createControllableClock(initialMs = Date.parse('2026-11-24T10:00:00.000
   }
 
   return { now: () => nowMs, sleep, advance };
-}
-
-function createDeferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }
 
 function passCookie() {

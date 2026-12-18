@@ -1,25 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, describe, it } from 'vitest';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 import { normalizeJsonFilePath, readBoundedJsonFile, readBoundedJsonStream } from '../../src/infra/json-file.js';
+import { createTempDirRegistry } from '../helpers/common.js';
 
-const tempDirs = [];
+const { makeTempDir, cleanup } = createTempDirRegistry('pdd-json-file-');
 
-function makeTempDir() {
-  const dir = mkdtempSync(join(tmpdir(), 'pdd-json-file-'));
-  tempDirs.push(dir);
-  return dir;
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop(), { recursive: true, force: true });
-  }
-});
+afterEach(cleanup);
 
 describe('infra/json-file', () => {
   it('validates and trims non-empty .json file paths', () => {

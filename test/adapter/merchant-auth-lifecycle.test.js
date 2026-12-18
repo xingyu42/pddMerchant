@@ -4,7 +4,7 @@ import { insertAccount, getReloginState, listPendingActions, insertPendingAction
 import { loadAuthState, saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { beforeEach, describe, it, vi } from 'vitest';
 import { mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
-import { createInMemoryDaemonProcessPort } from '../helpers/in-memory-ports.js';
+import { createControlledBrowserRuntime, createInMemoryDaemonProcessPort } from '../helpers/in-memory-ports.js';
 import { savePasswordCredential } from '../../src/adapter/password-credential.js';
 import { TIMEOUTS } from '../../src/infra/timeouts.js';
 import { acquireDaemonLease } from '../../src/infra/daemon-state.js';
@@ -29,58 +29,19 @@ vi.mock('../../src/adapter/password-login.js', () => ({
 }));
 import { attemptPasswordLogin } from '../../src/adapter/password-login.js';
 
-function createBrowserOverride() {
-  const createSnapshotContext = async (browser, state) => {
-    const session = structuredClone(state);
-    const context = {
-      session, cookies: async () => structuredClone(session.cookies), close: vi.fn(async () => {}),
-      storageState: async () => structuredClone(session), browser: () => browser,
-      newPage: vi.fn(async () => {
-        if (control.failPage) throw new Error('synthetic private browser error');
-        return { context: () => context, close: vi.fn(async () => {}), goto: vi.fn(async () => {}) };
-      }),
-    };
-    control.snapshots.push({ input: structuredClone(state), context });
-    return context;
-  };
-  const openSession = async (options = {}) => {
+const createBrowserOverride = () => createControlledBrowserRuntime({
+  getInitialState: () => control.state,
+  dynamicState: true,
+  shouldFailNewPage: () => control.failPage,
+  wrapFn: vi.fn,
+  onSnapshot: (entry) => control.snapshots.push(entry),
+  onOpenSession: (record) => {
     control.browserCalls++;
-    const browser = {};
-    const useDynamicState = options.storageState == null || options.storageState === control.state;
-    const sessionState = structuredClone(options.storageState ?? control.state);
-    const context = {
-      session: sessionState,
-      cookies: async () => structuredClone((useDynamicState ? control.state : sessionState).cookies),
-      storageState: async () => structuredClone(useDynamicState ? control.state : sessionState),
-      browser: () => browser,
-      close: vi.fn(async () => {}),
-      newPage: vi.fn(async () => {
-        if (control.failPage) throw new Error('synthetic private browser error');
-        return { context: () => context, close: vi.fn(async () => {}), goto: vi.fn(async () => {}) };
-      }),
-    };
-    control.page = { context: () => context, goto: vi.fn(async () => {}), close: vi.fn(async () => {}) };
-    control.originalContext = context;
-    let closed = false;
-    const session = {
-      page: control.page,
-      context,
-      close: vi.fn(async () => {
-        if (closed) return;
-        closed = true;
-        await context.close();
-      }),
-      createSnapshotContext: (state) => createSnapshotContext(browser, state),
-    };
-    control.sessions.push({ input: structuredClone(options.storageState ?? null), session });
-    return session;
-  };
-  return {
-    openSession,
-    withSession: async (_options, fn) => fn(await openSession()),
-    closeAll: async () => {},
-  };
-}
+    control.page = record.page;
+    control.originalContext = record.context;
+    control.sessions.push(record);
+  },
+});
 
 function createMallOverride() {
   return {

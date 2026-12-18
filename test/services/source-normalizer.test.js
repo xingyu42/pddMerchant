@@ -13,87 +13,16 @@ import {
   serializeSourceCachePayload,
   parseSourceCachePayload,
 } from '../../src/services/goods-publish/source-normalizer.js';
+import { makeRawPublishSource, makeSourceObservation } from '../helpers/goods-publish.js';
 
-function makeValidRawSource(overrides = {}) {
-  return {
-    goodsID: '123456',
-    goodsName: 'Pure Cotton Tee',
-    catID: 1003,
-    catID1: 1001,
-    catID2: 1002,
-    catID3: 1003,
-    price: '14.70',
-    linePrice: '59',
-    carousel: ['https://img.pddpic.com/carousel-1.jpg'],
-    skuText: '颜色\n白色\n黑色',
-    properties: '',
-    detailImgs: ['https://img.pddpic.com/detail-1.jpg'],
-    skuDimensions: [
-      {
-        name: '颜色',
-        values: [
-          { id: '1', text: '白色' },
-          { id: '2', text: '黑色' },
-        ],
-      },
-    ],
-    skus: [
-      {
-        skuID: 'sku-w',
-        groupPrice: '14.7',
-        normalPrice: '25.8',
-        quantity: 10,
-        thumbUrl: 'https://img.pddpic.com/white.jpg',
-        specValues: { 颜色: '白色' },
-      },
-      {
-        skuID: 'sku-b',
-        groupPrice: 16,
-        normalPrice: 28,
-        quantity: 0,
-        thumbUrl: 'https://img.pddpic.com/black.jpg',
-        specValues: { 颜色: '黑色' },
-      },
-    ],
-    goodsProperties: [
-      { name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' },
-    ],
-    ...overrides,
-  };
-}
+const makeValidRawSource = (overrides = {}) => makeRawPublishSource({ goodsName: 'Pure Cotton Tee', ...overrides });
 
-function makeRawObservation(overrides = {}) {
-  const valid = makeValidRawSource();
-  return {
-    goodsID: valid.goodsID,
-    goodsName: valid.goodsName,
-    catID: valid.catID,
-    catID1: valid.catID1,
-    catID2: valid.catID2,
-    catID3: valid.catID3,
-    price: valid.price,
-    carousel: valid.carousel,
-    skuText: valid.skuText,
-    properties: valid.properties,
-    detailImgs: valid.detailImgs,
-    _fiberFound: true,
-    _maskHint: false,
-    _url: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET_UIN',
-    _title: 'Pure Cotton Tee',
-    _bodyLen: 800,
-    _roots: 'app',
-    _appWall: false,
-    _decodedSkuSource: {
-      goodsID: '123456',
-      linePrice: '59',
-      skuDimensions: valid.skuDimensions,
-      skus: valid.skus,
-      goodsProperties: valid.goodsProperties,
-      visitedObjects: 12,
-    },
-    ...overrides,
-  };
-}
+const makeRawObservation = (overrides = {}) => makeSourceObservation({
+  goodsName: 'Pure Cotton Tee',
+  url: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET_UIN',
+  visitedObjects: 12,
+  ...overrides,
+});
 
 describe('source-normalizer', () => {
   describe('parseGoodsUrl', () => {

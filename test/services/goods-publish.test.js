@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, it, vi } from 'vitest';
-import { loadAuthState, saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
+import { loadAuthState } from '../../src/adapter/auth-state.js';
 import {
   GOODS_PUBLISH_CATEGORY_DETAIL,
   GOODS_PUBLISH_CATEGORY_IS_OPEN,
@@ -22,7 +21,6 @@ import {
 import { createLiveMerchantDraftEditor } from '../../src/adapter/goods-publish/merchant-draft-editor.js';
 import { mergeDynamicPropertyTemplate } from '../../src/adapter/goods-publish/property-template.js';
 import { abortableSleep } from '../../src/infra/abort.js';
-import { insertAccount } from '../../src/infra/account-store.js';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 import {
   DATA_DIR,
@@ -37,26 +35,27 @@ import {
 } from '../../src/services/goods-publish/draft-planner.js';
 import { createSourceProductFetcher } from '../../src/services/goods-publish/source-product-fetcher.js';
 import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
+import { createTempDirRegistry, snapshotDir, snapshotFile } from '../helpers/common.js';
+import {
+  createMemorySourceCache,
+  makeNormalizedCachedSource,
+  makeRawPublishProperty as makeRawProperty,
+  makeSourceObservation as makeExtractedSource,
+} from '../helpers/goods-publish.js';
 import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
+import { seedConsumerAccount } from '../helpers/seed-db.js';
 import { createMemoryEndpointTransport, createTestCtx } from '../helpers/test-ctx.js';
 
 const activeSessions = [];
-const tempSourceDirs = [];
-
-function makeTempSourceDir() {
-  const dir = mkdtempSync(join(tmpdir(), 'pdd-publish-source-file-'));
-  tempSourceDirs.push(dir);
-  return dir;
-}
+const tempSourceDirs = createTempDirRegistry('pdd-publish-source-file-');
+const makeTempSourceDir = () => tempSourceDirs.makeTempDir();
 
 afterEach(async () => {
   while (activeSessions.length > 0) {
     const session = activeSessions.pop();
     await session.close().catch(() => {});
   }
-  while (tempSourceDirs.length > 0) {
-    rmSync(tempSourceDirs.pop(), { recursive: true, force: true });
-  }
+  tempSourceDirs.cleanup();
 });
 
 function createMemoryScrapeCooldown({ threshold = 2, cooldownMs = 60_000, now = Date.now } = {}) {
@@ -86,182 +85,8 @@ function createMemoryScrapeCooldown({ threshold = 2, cooldownMs = 60_000, now = 
   };
 }
 
-function createMemorySourceCache(initialEntries = {}) {
-  const store = new Map(
-    Object.entries(initialEntries).map(([key, value]) => [String(key), structuredClone(value)]),
-  );
-  const calls = { read: [], write: [], remove: [] };
-  const faults = { read: null, write: null, remove: null };
-
-  return {
-    calls,
-    faults,
-    async read(goodsId) {
-      calls.read.push(String(goodsId));
-      if (faults.read) throw faults.read;
-      const hit = store.get(String(goodsId));
-      return hit ? structuredClone(hit) : null;
-    },
-    async write(goodsId, source) {
-      calls.write.push(String(goodsId));
-      if (faults.write) throw faults.write;
-      store.set(String(goodsId), structuredClone(source));
-      return true;
-    },
-    async remove(goodsId) {
-      calls.remove.push(String(goodsId));
-      if (faults.remove) throw faults.remove;
-      return store.delete(String(goodsId));
-    },
-    peek(goodsId) {
-      const entry = store.get(String(goodsId));
-      return entry ? structuredClone(entry) : null;
-    },
-  };
-}
-
-function seedConsumerAccount({
-  identity = 'consumer-1001',
-  displayName = 'Synthetic Consumer',
-  cookies = [{ name: 'PDDAccessToken', value: 'synthetic-consumer-token', domain: '.yangkeduo.com', path: '/' }],
-} = {}) {
-  const account = insertAccount({ kind: 'consumer', identity, displayName }, { setDefault: true });
-  saveAuthStateSnapshot({ cookies, origins: [] }, account.id);
-  return account;
-}
-
-function makeExtractedSource(overrides = {}) {
-  return {
-    goodsID: '123456',
-    goodsName: 'Synthetic Cotton Tee',
-    catID: 1003,
-    catID1: 1001,
-    catID2: 1002,
-    catID3: 1003,
-    price: '14.70',
-    carousel: ['https://img.pddpic.com/carousel-1.jpg'],
-    skuText: '颜色\n白色\n黑色',
-    properties: '',
-    detailImgs: ['https://img.pddpic.com/detail-1.jpg'],
-    _fiberFound: true,
-    _maskHint: false,
-    _url: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456',
-    _title: 'Synthetic Cotton Tee',
-    _bodyLen: 800,
-    _roots: 'app',
-    _appWall: false,
-    _decodedSkuSource: {
-      goodsID: '123456',
-      linePrice: '59',
-      skuDimensions: [
-        {
-          name: '颜色',
-          values: [
-            { id: '1', text: '白色' },
-            { id: '2', text: '黑色' },
-          ],
-        },
-      ],
-      skus: [
-        {
-          skuID: 'sku-w',
-          groupPrice: '14.70',
-          normalPrice: '25.80',
-          quantity: 10,
-          thumbUrl: 'https://img.pddpic.com/white.jpg',
-          specValues: { 颜色: '白色' },
-        },
-        {
-          skuID: 'sku-b',
-          groupPrice: '16.00',
-          normalPrice: '28.00',
-          quantity: 0,
-          thumbUrl: 'https://img.pddpic.com/black.jpg',
-          specValues: { 颜色: '黑色' },
-        },
-      ],
-      goodsProperties: [
-        { name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' },
-      ],
-      visitedObjects: 10,
-    },
-    ...overrides,
-  };
-}
-
-function makeNormalizedCachedSource(overrides = {}) {
-  return {
-    goodsID: '123456',
-    goodsName: 'Synthetic Cotton Tee',
-    catID: 1003,
-    catID1: 1001,
-    catID2: 1002,
-    catID3: 1003,
-    price: '14.70',
-    sourceReferencePriceCents: 5900,
-    carousel: ['https://img.pddpic.com/carousel-1.jpg'],
-    skuText: '颜色\n白色\n黑色',
-    skuDimensions: [
-      {
-        name: '颜色',
-        values: [
-          { id: '1', text: '白色' },
-          { id: '2', text: '黑色' },
-        ],
-      },
-    ],
-    skus: [
-      {
-        sourceSkuId: 'sku-w',
-        specValues: { 颜色: '白色' },
-        sourcePriceCents: 1470,
-        sourceNormalPriceCents: 2580,
-        stock: 10,
-        thumbUrl: 'https://img.pddpic.com/white.jpg',
-      },
-      {
-        sourceSkuId: 'sku-b',
-        specValues: { 颜色: '黑色' },
-        sourcePriceCents: 1600,
-        sourceNormalPriceCents: 2800,
-        stock: 0,
-        thumbUrl: 'https://img.pddpic.com/black.jpg',
-      },
-    ],
-    goodsProperties: [
-      { name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' },
-    ],
-    properties: '',
-    detailImgs: ['https://img.pddpic.com/detail-1.jpg'],
-    ...overrides,
-  };
-}
-
-function makeRawProperty(id, pid, refPid, name, valueTexts, { required = true, important = false } = {}) {
-  return {
-    id,
-    pid,
-    ref_pid: refPid,
-    name_alias: name,
-    required,
-    is_important: important,
-    control_type: 1,
-    value_type: 0,
-    choose_max_num: 1,
-    values: valueTexts.map((text, index) => ({ vid: id * 10 + index + 1, value: text })),
-  };
-}
-
 function makeRawTemplate(properties = [makeRawProperty(1001, 2001, '101', '面料俗称', ['棉'])]) {
-  return {
-    id: 9001,
-    modules: [
-      {
-        id: 8001,
-        propertys: properties,
-      },
-    ],
-  };
+  return { id: 9001, modules: [{ id: 8001, propertys: properties }] };
 }
 
 function toNormalizedTemplateProperty(raw, templateModuleId = 8001) {
@@ -278,22 +103,6 @@ function toNormalizedTemplateProperty(raw, templateModuleId = 8001) {
     chooseMaxNum: raw.choose_max_num,
     values: raw.values,
   };
-}
-
-function snapshotFile(filePath) {
-  if (!existsSync(filePath)) return null;
-  const stat = lstatSync(filePath);
-  return { mtimeMs: stat.mtimeMs, size: stat.size };
-}
-
-function snapshotDir(dirPath) {
-  if (!existsSync(dirPath)) return null;
-  return readdirSync(dirPath)
-    .sort()
-    .map((name) => {
-      const stat = lstatSync(join(dirPath, name));
-      return { name, mtimeMs: stat.mtimeMs, size: stat.size };
-    });
 }
 
 function captureRepoIsolationState() {

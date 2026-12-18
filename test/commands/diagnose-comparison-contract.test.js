@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { PassThrough } from 'node:stream';
 import { beforeEach, it, vi } from 'vitest';
 import { run } from '../../src/commands/diagnose/shop.js';
 import { saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { insertAccount } from '../../src/infra/account-store.js';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { createFactResponses } from '../fixtures/test-data.js';
+import { makeMemoryStreams } from '../helpers/common.js';
 import { runtimeConfig } from '../helpers/isolated-cli.js';
 import {
   createInMemoryAuthPort,
@@ -18,17 +18,6 @@ const FIXED_NOW_MS = Date.parse('2023-11-15T06:13:20+08:00');
 const FIXED_NOW_SEC = FIXED_NOW_MS / 1000;
 const CURRENT_WINDOW_START_SEC = FIXED_NOW_SEC - 7 * 86400;
 const PREVIOUS_WINDOW_START_SEC = FIXED_NOW_SEC - 14 * 86400;
-
-function makeMemoryStreams() {
-  const stdoutChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-  };
-}
 
 beforeEach(() => {
   const account = insertAccount({ identity: '900001', displayName: 'Synthetic Shop' }, { setDefault: true });

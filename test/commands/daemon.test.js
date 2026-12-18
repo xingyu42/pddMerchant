@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { PassThrough } from 'node:stream';
 import { it, vi } from 'vitest';
 import { executeSingle } from '../../src/commands/runner/single-lifecycle.js';
 import { getDaemonStatus } from '../../src/services/daemon.js';
@@ -9,19 +8,9 @@ import { acquireDaemonLease } from '../../src/infra/daemon-state.js';
 import { run as doctor } from '../../src/commands/doctor.js';
 import { saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
+import { makeMemoryStreams } from '../helpers/common.js';
 import { createInMemoryDaemonProcessPort } from '../helpers/in-memory-ports.js';
 import { createCliSandbox } from '../helpers/isolated-cli.js';
-
-function makeMemoryStreams() {
-  const stdoutChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-  };
-}
 
 function makeDaemonProcessOverride() {
   const port = createInMemoryDaemonProcessPort();

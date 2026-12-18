@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { PassThrough } from 'node:stream';
 import { describe, it } from 'vitest';
 import { saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import { run as doctor } from '../../src/commands/doctor.js';
@@ -10,6 +9,7 @@ import { getDatabasePath } from '../../src/infra/db.js';
 import { ExitCodes } from '../../src/infra/errors.js';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { renderDoctor } from '../../src/services/views/auth.js';
+import { makeMemoryStreams } from '../helpers/common.js';
 import { assertDataContractV2 } from '../helpers/data-contract.js';
 import { assertEnvelopeShape } from '../helpers/envelope-assertions.js';
 import { createInMemoryAuthPort, createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
@@ -20,17 +20,6 @@ const VALID_STATE = {
   cookies: [{ name: 'PASS_ID', value: 'synthetic-pass', domain: '.pinduoduo.com', path: '/' }],
   origins: [],
 };
-
-function makeMemoryStreams() {
-  const stdoutChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-  };
-}
 
 describe('doctor command lifecycle and runtime port wiring', () => {
   it('declares local lifecycle preset and rejects --all-accounts with E_USAGE and 0 browsers', async () => {

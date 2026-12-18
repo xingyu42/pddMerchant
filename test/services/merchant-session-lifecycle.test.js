@@ -10,7 +10,7 @@ import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { executeSingle } from '../../src/commands/runner/single-lifecycle.js';
 import { MerchantSession } from '../../src/services/merchant-session.js';
 import { mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
-import { createInMemoryBrowserRuntime, createInMemoryMallPort } from '../helpers/in-memory-ports.js';
+import { createInMemoryMallPort, createTrackedLiveBrowser } from '../helpers/in-memory-ports.js';
 
 const VALID_COOKIE = Object.freeze({
   name: 'PASS_ID',
@@ -28,62 +28,6 @@ const BOUND_META = Object.freeze({
   checked_at: '2026-12-08T00:00:00.000Z',
   last_check: { verdict: 'verified', reason: 'shop_read', checked_at: '2026-12-08T00:00:00.000Z' },
 });
-
-function createTrackedLiveBrowser({ onOpen } = {}) {
-  const base = createInMemoryBrowserRuntime();
-  const snapshotCalls = [];
-  const closedSessions = [];
-  const openCalls = [];
-  const pageGotos = [];
-
-  function trackPage(page) {
-    const origGoto = page.goto.bind(page);
-    return {
-      ...page,
-      async goto(url, opts) {
-        pageGotos.push(url);
-        return origGoto(url, opts);
-      },
-    };
-  }
-
-  return {
-    ...base,
-    snapshotCalls,
-    closedSessions,
-    openCalls,
-    pageGotos,
-    async openSession(options = {}) {
-      openCalls.push(structuredClone(options));
-      if (onOpen) await onOpen(options);
-      const real = await base.openSession(options);
-      const trackedPage = trackPage(real.page);
-      const origCreateSnapshot = real.createSnapshotContext.bind(real);
-      const origNewPage = real.context.newPage.bind(real.context);
-      const origClose = real.close.bind(real);
-      const wrappedContext = {
-        ...real.context,
-        async newPage() {
-          return trackPage(await origNewPage());
-        },
-      };
-      const wrapped = {
-        ...real,
-        page: { ...trackedPage, context: () => wrappedContext },
-        context: wrappedContext,
-        async createSnapshotContext(state) {
-          snapshotCalls.push(structuredClone(state));
-          return origCreateSnapshot(state);
-        },
-        async close() {
-          closedSessions.push(wrapped);
-          return origClose();
-        },
-      };
-      return wrapped;
-    },
-  };
-}
 
 async function createLiveSessionRuntime({
   account,

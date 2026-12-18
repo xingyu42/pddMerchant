@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { PassThrough } from 'node:stream';
 import { describe, it } from 'vitest';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { createOutputSink } from '../../src/infra/output-sink.js';
@@ -10,22 +9,9 @@ import { insertAccount, putCredential, putReloginState } from '../../src/infra/a
 import { ExitCodes } from '../../src/infra/errors.js';
 import { saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
 import * as accountCmd from '../../src/commands/account.js';
+import { makeMemoryStreams } from '../helpers/common.js';
 import { assertDataContractV2 } from '../helpers/data-contract.js';
 import { assertEnvelopeShape } from '../helpers/envelope-assertions.js';
-
-function makeMemoryStreams() {
-  const stdoutChunks = [];
-  const stderrChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-    readStderr: () => stderrChunks.join(''),
-  };
-}
 
 describe('account.* commands unified via withCommand local lifecycle', () => {
   it('declares local lifecycle and required runtimeConfigPolicy on all 3 handlers', () => {

@@ -1,25 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, it } from 'vitest';
 import * as scrapeCooldownModule from '../../src/infra/scrape-cooldown.js';
 import { PddCliError } from '../../src/infra/errors.js';
+import { createTempDirRegistry } from '../helpers/common.js';
 
 const { createScrapeCooldown } = scrapeCooldownModule;
-const tempDirs = [];
+const tempDirs = createTempDirRegistry('pdd-scrape-cooldown-');
+const makeTempStatePath = () => tempDirs.makeTempPath('scrape-cooldown.json');
 
-function makeTempStatePath() {
-  const dir = mkdtempSync(join(tmpdir(), 'pdd-scrape-cooldown-'));
-  tempDirs.push(dir);
-  return join(dir, 'scrape-cooldown.json');
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop(), { recursive: true, force: true });
-  }
-});
+afterEach(() => tempDirs.cleanup());
 
 describe('scrape-cooldown (instance-scoped persistent store)', () => {
   it('retires getSharedScrapeCooldown global singleton export and exposes createScrapeCooldown', () => {

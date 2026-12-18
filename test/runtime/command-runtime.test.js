@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { PassThrough } from 'node:stream';
 import { describe, it, vi } from 'vitest';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { get, run } from '../../src/infra/db.js';
@@ -15,6 +14,7 @@ import { runEndpoint } from '../../src/adapter/run-endpoint.js';
 import { TRAFFIC_READY_TIME } from '../../src/adapter/endpoints/traffic.js';
 import { insertAccount, insertPendingAction } from '../../src/infra/account-store.js';
 import { saveAuthStateSnapshot } from '../../src/adapter/auth-state.js';
+import { makeMemoryStreams } from '../helpers/common.js';
 import {
   createInMemoryBrowserRuntime,
   createInMemoryMallPort,
@@ -47,20 +47,6 @@ function trackBrowserCloses(inner) {
 
 const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
 const exampleConfigPath = join(projectRoot, 'config', 'config.example.json');
-
-function makeMemoryStreams() {
-  const stdoutChunks = [];
-  const stderrChunks = [];
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
-  stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
-  return {
-    streams: { stdout, stderr },
-    readStdout: () => stdoutChunks.join(''),
-    readStderr: () => stderrChunks.join(''),
-  };
-}
 
 function makeTempConfigDir({ corrupt = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'pdd-cmd-rt-'));
