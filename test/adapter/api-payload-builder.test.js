@@ -6,6 +6,7 @@ import {
   classifySpecDimensionRole,
   classifySpecDimensions,
   isStandardSizeToken,
+  normalizeSkuSpecValue,
   resolvePreviewColorDimension,
 } from '../../src/adapter/goods-publish/draft-contract.js';
 import {
@@ -101,6 +102,12 @@ describe('draft-contract spec dimension role helpers', () => {
     ]) {
       assert.equal(isStandardSizeToken(token), false, `expected non-size token: ${token}`);
     }
+  });
+
+  it('normalizes full-width SKU spec values consistently with template text', () => {
+    assert.equal(normalizeSkuSpecValue('ＸＬ'), normalizeSkuSpecValue('XL'));
+    assert.equal(normalizeSkuSpecValue('１１０'), normalizeSkuSpecValue('110'));
+    assert.equal(normalizeSkuSpecValue('１１０ｃｍ'), normalizeSkuSpecValue('110cm'));
   });
 
   it('classifies dimension roles cleanly and requires a paired color dimension for value-inferred sizes', () => {

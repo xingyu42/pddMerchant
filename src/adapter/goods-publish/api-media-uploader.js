@@ -128,6 +128,15 @@ async function uploadSingleFile({
     body: formData,
     signal,
   });
+  if (response?.status === 429) {
+    throw new PddCliError({
+      code: 'E_RATE_LIMIT',
+      message: '图片上传接口触发限流',
+      hint: '图片存储接口返回 429，已停止上传，请稍后重试',
+      detail: { issue: 'image_upload_rate_limited', status: 429 },
+      exitCode: ExitCodes.RATE_LIMIT,
+    });
+  }
   if (!response?.ok) {
     throw mediaUploadError(
       'image_upload_http_failed',
@@ -139,7 +148,9 @@ async function uploadSingleFile({
   let json;
   try {
     json = await response.json();
-  } catch {
+  } catch (err) {
+    throwIfAborted(signal);
+    if (shouldStopUpload(err, signal)) throw err;
     throw mediaUploadError(
       'image_upload_response_invalid',
       '图片上传接口响应无法解析',
@@ -263,7 +274,10 @@ export async function uploadImageBatch({
         });
         uploaded.push(result);
       } catch (err) {
-        if (shouldStopUpload(err, signal)) throw err;
+        if (shouldStopUpload(err, signal)) {
+          throwIfAborted(signal);
+          throw err;
+        }
         failedUploadCount += 1;
         if (!allowPartial) {
           throw mediaUploadError(

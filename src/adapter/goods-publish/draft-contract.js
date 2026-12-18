@@ -49,7 +49,7 @@ export function fullCountDiscountPayloadValue(discountRate) {
 }
 
 export function normalizeSkuSpecValue(value) {
-  const normalized = String(value ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  const normalized = String(value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, '');
   return /^\d+(?:\.\d+)?(?:cm|厘米)$/.test(normalized)
     ? normalized.replace(/(?:cm|厘米)$/, '')
     : normalized;

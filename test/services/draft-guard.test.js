@@ -121,6 +121,14 @@ describe('draft-guard', () => {
       assert.ok(validateDraftEditPayload(body, options).issues.includes('sku_combination_mismatch'));
     });
 
+    it('matches full-width source spec values against normalized outbound SKU specs', () => {
+      const body = makeValidEditBody();
+      const options = makeValidationOptions();
+      options.expectedSkuPricing[0].specValues.尺码 = '１１０ｃｍ';
+      options.expectedSkuPricing[1].specValues.尺码 = '１１０ｃｍ';
+      assert.equal(validateDraftEditPayload(body, options).ok, true);
+    });
+
     it('injects cost_template_id and accepts valid payload including enumerated vid-only match, cm normalization, and stock=0', () => {
       const body = makeValidEditBody();
       delete body.cost_template_id;

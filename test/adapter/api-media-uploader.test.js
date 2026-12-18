@@ -403,4 +403,80 @@ describe('api-media-uploader', () => {
       (err) => err instanceof PddCliError && err.detail?.issue === 'sku_preview_plan_missing',
     );
   });
+
+  it.each([
+    ['carousel', (urls, opts) => uploadCarouselViaApi(urls, opts)],
+    ['detail', (urls, opts) => uploadDetailViaApi(urls, opts)],
+  ])('stops uploading and preserves E_RATE_LIMIT on HTTP 429 (%s)', async (_label, upload) => {
+    const fake = createFakeDownload([
+      { name: '0.jpg', bytes: TINY_PNG },
+      { name: '1.jpg', bytes: TINY_PNG },
+      { name: '2.jpg', bytes: TINY_PNG },
+    ]);
+    let fetchCalls = 0;
+    await assert.rejects(
+      upload(
+        ['https://img.pddpic.com/a.jpg', 'https://img.pddpic.com/b.jpg', 'https://img.pddpic.com/c.jpg'],
+        {
+          getSignature: async () => 'SIGN_429',
+          downloadImagesImpl: async () => ({ filePaths: fake.filePaths, warnings: [], cleanup: fake.cleanup }),
+          fetchImpl: async () => {
+            fetchCalls += 1;
+            if (fetchCalls === 1) {
+              return { ok: true, status: 200, json: async () => ({ url: 'https://img.pddpic.com/ok.jpg', width: 1, height: 1 }) };
+            }
+            return { ok: false, status: 429, json: async () => ({}) };
+          },
+        },
+      ),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_RATE_LIMIT'
+        && err.exitCode === ExitCodes.RATE_LIMIT
+        && err.detail?.issue === 'image_upload_rate_limited',
+    );
+    assert.equal(fetchCalls, 2);
+    assert.equal(fake.cleanup.mock.calls.length, 1);
+  });
+
+  it('maps timeout while reading the upload response body to E_TIMEOUT', async () => {
+    const fake = createFakeDownload([{ name: '0.jpg', bytes: TINY_PNG }]);
+    const controller = new AbortController();
+    await assert.rejects(
+      uploadImageBatch({
+        urls: ['https://img.pddpic.com/a.jpg'],
+        signal: controller.signal,
+        getSignature: async () => 'SIGN_BODY',
+        downloadImagesImpl: async () => ({ filePaths: fake.filePaths, warnings: [], cleanup: fake.cleanup }),
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          json: async () => {
+            controller.abort();
+            throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+          },
+        }),
+      }),
+      (err) => err instanceof PddCliError && err.code === 'E_TIMEOUT' && err.exitCode === ExitCodes.NETWORK,
+    );
+    assert.equal(fake.cleanup.mock.calls.length, 1);
+  });
+
+  it('rejects abort errors during upload with E_TIMEOUT when the signal is aborted', async () => {
+    const fake = createFakeDownload([{ name: '0.jpg', bytes: TINY_PNG }]);
+    const controller = new AbortController();
+    await assert.rejects(
+      uploadImageBatch({
+        urls: ['https://img.pddpic.com/a.jpg'],
+        signal: controller.signal,
+        getSignature: async () => 'SIGN_ABORT',
+        downloadImagesImpl: async () => ({ filePaths: fake.filePaths, warnings: [], cleanup: fake.cleanup }),
+        fetchImpl: async () => {
+          controller.abort();
+          throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        },
+      }),
+      (err) => err instanceof PddCliError && err.code === 'E_TIMEOUT' && err.exitCode === ExitCodes.NETWORK,
+    );
+    assert.equal(fake.cleanup.mock.calls.length, 1);
+  });
 });
