@@ -318,6 +318,25 @@ describe('offline CLI envelopes and process exits', () => {
     assert.equal(envelope.meta.xhr_count, 1);
   });
 
+  it('counts a nonzero stock failure receipt and continues with the next batch item', () => {
+    const changes = [
+      { goods_id: 102, field: 'stock', value: 17 },
+      { goods_id: 101, field: 'price_yuan', value: 19.99 },
+    ];
+    const { status, envelope } = runCli(['goods', 'update', 'batch', '--changes', JSON.stringify(changes), '--confirm'], { fixtures: {
+      'endpoints/goods.update.stock.json': { success: true, errorCode: 0, result: { fail_goods_num: 1 } },
+      'endpoints/goods.update.price.json': { success: true, fail_goods_num: 0 },
+    } });
+    assert.equal(status, 7);
+    assert.equal(envelope.data.succeeded, 1);
+    assert.equal(envelope.data.failed, 1);
+    assert.deepEqual(envelope.data.results, [
+      { goods_id: '102', field: 'stock', ok: false, error_code: 'E_BUSINESS', message: '平台返回 1 个商品修改失败' },
+      { goods_id: '101', field: 'price_yuan', ok: true },
+    ]);
+    assert.deepEqual(envelope.data.headline, ['已提交 2 项商品修改：成功 1 项，失败 1 项']);
+  });
+
   it('returns actual process exit 7 while preserving per-item partial batch results', () => {
     const changes = [
       { goods_id: 101, field: 'price_yuan', value: 19.99 },

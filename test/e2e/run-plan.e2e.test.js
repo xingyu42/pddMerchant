@@ -189,6 +189,31 @@ describe('pdd run subprocess Fixture E2E', () => {
     assert.equal(batchAllFail.envelope.data.results[0].data.failed, 1);
   });
 
+  it.each([
+    { includeSuccess: true, exit: 7, code: 'E_PARTIAL' },
+    { includeSuccess: false, exit: 6, code: 'E_RUN_ALL_FAILED' },
+  ])('propagates a nonzero price failure receipt through run with exit $exit', ({ includeSuccess, exit, code }) => {
+    const changes = [{ goods_id: 101, field: 'price_yuan', value: 19.99 }];
+    if (includeSuccess) changes.push({ goods_id: 102, field: 'stock', value: 17 });
+    const { status, envelope } = runCli(['run', '--plan', '-'], {
+      input: JSON.stringify([
+        { command: 'goods.update.batch', args: ['--changes', JSON.stringify(changes), '--confirm'] },
+      ]),
+      fixtures: {
+        'endpoints/goods.update.price.json': { success: true, fail_goods_num: 1 },
+        'endpoints/goods.update.stock.json': { success: true, fail_goods_num: 0 },
+      },
+    });
+    assert.equal(status, exit);
+    assert.equal(envelope.error.code, code);
+    const [batch] = envelope.data.results;
+    assert.equal(batch.ok, false);
+    assert.equal(batch.exit_code, exit);
+    assert.equal(batch.data.failed, 1);
+    assert.equal(batch.data.succeeded, includeSuccess ? 1 : 0);
+    assert.equal(batch.data.results[0].error_code, 'E_BUSINESS');
+  });
+
   it('returns the highest-severity exit code (E_RUN_ALL_FAILED) when every query in the plan fails', () => {
     const res = runCli(['run', 'orders.list', 'goods.list'], {
       fixtures: {

@@ -99,6 +99,24 @@ describe('single goods write commands', () => {
     assert.deepEqual(transport.calls[0].params, payload);
   });
 
+  it.each([
+    { field: 'price', run: updatePrice, opts: { priceYuan: '19.99' }, raw: { success: true, fail_goods_num: 1 } },
+    { field: 'stock', run: updateStock, opts: { quantity: 17 }, raw: { success: true, result: { fail_goods_num: 1 } } },
+  ])('$field reports the platform failure count in the receipt and headline', async ({ run, opts, raw }) => {
+    transport.setHandler(async () => raw);
+    const envelope = await invoke(run, { goodsId: '101', ...opts, confirm: true });
+    assert.equal(envelope.data.result.failed_count, 1);
+    assert.equal(envelope.data.headline[1], '平台返回 1 个商品修改失败');
+  });
+
+  it('sends the requested SKU and positive stock quantity in the final payload', async () => {
+    const envelope = await invoke(updateStock, { goodsId: '101', skuId: 'sku-2', quantity: '17', confirm: true });
+    assert.equal(envelope.ok, true);
+    assert.deepEqual(transport.calls[0].payload, {
+      goods_list: [{ goods_id: 101, sku_info_list: [{ sku_id: 'sku-2', quantity: 17 }] }],
+    });
+  });
+
   it.each(singleWrites)('$field returns a usage envelope without dispatch for invalid input', async ({ run, opts, invalid }) => {
     const envelope = await invoke(run, { goodsId: '101', ...opts, ...invalid, confirm: true });
     assert.equal(envelope.ok, false);

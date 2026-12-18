@@ -68,6 +68,10 @@ function toWriteResultView(result) {
   };
 }
 
+function failureMessage(count) {
+  return `平台返回 ${count} 个商品修改失败`;
+}
+
 // 写入上游：使用原始输入（price_yuan 为元字符串 / 数字），由 update* 内部再次校验并换算为分
 function applyGoodsWrite(page, { field, goodsId, value }, ctx) {
   return WRITE_FIELDS[field].update(page, validateGoodsId(goodsId), value, ctx);
@@ -81,7 +85,7 @@ export async function executeGoodsWrite(ctx, { field, goodsId, value, skuId, con
   }
   const result = toWriteResultView(await applyGoodsWrite(ctx.page, { field, goodsId, value }, ctx));
   const headline = [describeWrite(plan, { dryRun: false })];
-  if (result.failed_count > 0) headline.push(`平台返回 ${result.failed_count} 个商品修改失败`);
+  if (result.failed_count > 0) headline.push(failureMessage(result.failed_count));
   return { headline, ...plan, dry_run: false, result, mall_id: mallId };
 }
 
@@ -96,8 +100,13 @@ async function applyBatch(ctx, items) {
   for (const item of items) {
     const echo = { goods_id: String(validateGoodsId(item.goods_id)), field: item.field };
     try {
-      await applyGoodsWrite(ctx.page, { field: item.field, goodsId: item.goods_id, value: item.value }, ctx);
-      results.push({ ...echo, ok: true });
+      const receipt = await applyGoodsWrite(ctx.page, { field: item.field, goodsId: item.goods_id, value: item.value }, ctx);
+      const result = toWriteResultView(receipt);
+      if (result.failed_count > 0) {
+        results.push({ ...echo, ok: false, error_code: 'E_BUSINESS', message: failureMessage(result.failed_count) });
+      } else {
+        results.push({ ...echo, ok: true });
+      }
     } catch (err) {
       results.push({ ...echo, ok: false, error_code: err.code ?? 'E_GENERAL', message: err.message ?? '' });
     }
