@@ -11,7 +11,6 @@ import {
 
 const DEFAULT_VIEWPORT = Object.freeze({ width: 1902, height: 984 });
 const DEFAULT_SCREEN = Object.freeze({ width: 1920, height: 1080 });
-const HEADLESS_OVERRIDE_KEYS = Object.freeze(['outerWidth', 'outerHeight', 'availHeight']);
 const HEADLESS_LAUNCH_ARGS = Object.freeze(['--enable-gpu']);
 const HEADLESS_CONTEXT_BASE = Object.freeze({
   viewport: DEFAULT_VIEWPORT,
@@ -37,7 +36,7 @@ function syncLegacyCloseHook() {
   }
 }
 
-export function parseChromeMajorVersion(version) {
+function parseChromeMajorVersion(version) {
   const normalized = typeof version === 'string' ? version.trim() : '';
   const match = /^(\d+)(?:\.|$)/.exec(normalized)
     ?? /(?:Chrome|Chromium)\/(\d+)(?:\.|$)/i.exec(normalized);
@@ -48,7 +47,7 @@ export function parseChromeMajorVersion(version) {
   return major;
 }
 
-export function buildChromeUserAgent(version, runtimePlatform = process.platform) {
+function buildChromeUserAgent(version, runtimePlatform = process.platform) {
   const major = parseChromeMajorVersion(version);
   const platformToken = {
     linux: 'X11; Linux x86_64',
@@ -59,7 +58,7 @@ export function buildChromeUserAgent(version, runtimePlatform = process.platform
   return `Mozilla/5.0 (${platformToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
 
-export function installHeadlessConsistencyProfile() {
+function installHeadlessConsistencyProfile() {
   const overrides = [
     [globalThis, 'outerWidth', 1920],
     [globalThis, 'outerHeight', 1080],
@@ -86,7 +85,7 @@ export function installHeadlessConsistencyProfile() {
   }
 }
 
-export function registerBrowser(browser) {
+function registerBrowser(browser) {
   if (browser) {
     activeBrowsers.add(browser);
     syncLegacyCloseHook();
@@ -94,20 +93,16 @@ export function registerBrowser(browser) {
   return browser;
 }
 
-export function unregisterBrowser(browser) {
+function unregisterBrowser(browser) {
   activeBrowsers.delete(browser);
   syncLegacyCloseHook();
 }
 
-// patchright 冷加载约 240ms：只在真正启动浏览器或查询可执行文件路径时加载，其余命令的启动不付这笔成本。
+// patchright 冷加载约 240ms：只在真正启动浏览器时加载，其余命令的启动不付这笔成本。
 let chromiumRuntime;
 async function loadChromium() {
   chromiumRuntime ??= (await import('patchright')).chromium;
   return chromiumRuntime;
-}
-
-export async function getBrowserExecutablePath() {
-  return (await loadChromium()).executablePath();
 }
 
 export function evaluateInMainWorld(page, pageFunction, arg) {
@@ -306,34 +301,6 @@ export async function closeBrowser(browser) {
   });
 }
 
-export async function withBrowser(options, fn) {
-  const log = getLogger();
-  let browser = null;
-  let context = null;
-  let page = null;
-
-  try {
-    const result = await launchBrowser(options);
-    browser = result.browser;
-    context = result.context;
-    page = result.page;
-  } catch (err) {
-    if (page) { try { await page.close(); } catch (e) { log.warn({ err: e?.message }, 'withBrowser: page cleanup failed'); } }
-    if (context) { try { await context.close(); } catch (e) { log.warn({ err: e?.message }, 'withBrowser: context cleanup failed'); } }
-    if (browser) { try { await browser.close(); } catch (e) { log.warn({ err: e?.message }, 'withBrowser: browser cleanup failed'); } }
-    throw err;
-  }
-
-  try {
-    const result = await fn({ browser, context, page });
-    try { await closeBrowser(browser); } catch (e) { log.warn({ err: e?.message }, 'withBrowser: cleanup on success failed'); }
-    return result;
-  } catch (err) {
-    try { await closeBrowser(browser); } catch (e) { log.warn({ err: e?.message }, 'withBrowser: cleanup on error failed'); }
-    throw err;
-  }
-}
-
 export async function createConsumerContext(browser, { storageState, proxy } = {}) {
   return deriveConsumerFromProfile(browser, browserProfiles.get(browser), { storageState, proxy });
 }
@@ -344,8 +311,6 @@ export async function createSnapshotContext(browser, storageState) {
   assertValidStorageState(storageState, { required: true });
   return createConfiguredContext(browser, profile, { storageState });
 }
-
-export { DEFAULT_VIEWPORT, DEFAULT_SCREEN, HEADLESS_OVERRIDE_KEYS };
 
 // Full process tables (long Chrome/Electron command lines) can exceed execFileSync's 1 MiB default.
 const PROCESS_LIST_OPTIONS = Object.freeze({ encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 15_000 });

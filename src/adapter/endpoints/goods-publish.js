@@ -350,25 +350,6 @@ export const GOODS_PUBLISH_SUBMIT = {
   errorMapper: mapPublishSubmitError,
 };
 
-export const GOODS_PUBLISH_DELETE_DRAFT = {
-  name: 'goods.publish.delete_draft',
-  readOnly: false,
-  strategy: 'page-api',
-  method: 'POST',
-  nav: { url: PDD_HOME },
-  apiUrl: '/glide/v2/mms/edit/commit/delete',
-  buildPayload: (params = {}) => ({
-    goods_commit_id: params.goods_commit_id ?? params.goodsCommitId,
-    goods_id: params.goods_id ?? params.goodsId,
-  }),
-  normalize: (raw) => ({
-    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    raw,
-  }),
-  successRule: WRITE_SUCCESS_RULE,
-  errorMapper: mapPublishBusinessError,
-};
-
 export const GOODS_PUBLISH_UPLOAD_SIGNATURE = {
   name: 'goods.publish.upload_signature',
   readOnly: false,

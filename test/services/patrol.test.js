@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { it, vi } from 'vitest';
-import * as browser from '../../src/adapter/browser.js';
+import { createFixtureBrowserRuntime } from '../../src/adapter/fixtures/browser.js';
 import * as authStorage from '../../src/adapter/merchant-auth-storage.js';
-import * as authFixtures from '../../src/adapter/fixtures/auth.js';
+import { mockPasswordLogin } from '../../src/adapter/fixtures/auth.js';
 import * as autoRelogin from '../../src/services/auto-relogin.js';
 import { setAccountPassword } from '../../src/services/relogin-policy.js';
 import { createPatrol, patrolDelayMs, patrolIntervalMs, runPatrolRound } from '../../src/services/patrol.js';
@@ -208,14 +208,16 @@ it('checks every merchant but no consumer account, and never opens a fixture bro
   const first = account();
   const second = account('900002');
   account('900003', 'consumer');
+  const browserRuntime = createFixtureBrowserRuntime();
+  const launch = vi.fn(browserRuntime.withSession);
   const runtime = await composeDaemonRuntime({
     mode: 'fixture',
     foreground: false,
     runtimeConfig: { logLevel: 'silent', patrolEnabled: true, patrolIntervalMs: 1000, passwordReloginMinIntervalMs: 1_800_000 },
     env: {},
+    overrides: { browser: { ...browserRuntime, withSession: launch } },
   });
   const update = vi.spyOn(authStorage, 'withMerchantAuthUpdate');
-  const launch = vi.spyOn(browser, 'withBrowser');
   try {
     await runPatrolRound(context({ runtime }));
     assert.deepEqual(update.mock.calls.map((call) => call[0]), [first.id, second.id]);
@@ -529,19 +531,21 @@ it('daemon abort interrupts fixture relogin, releases the lease and skips the re
 it('honours fixture throttling and the breaker on later rounds', async () => {
   const row = account();
   setAccountPassword(row.id, credential);
+  const attempt = vi.fn((outcome, task) => mockPasswordLogin(task, { passwordLogin: outcome }));
   const networkRuntime = await composeDaemonRuntime({
     mode: 'fixture',
     foreground: false,
     runtimeConfig: { logLevel: 'silent', patrolEnabled: true, patrolIntervalMs: 1000, passwordReloginMinIntervalMs: 1_800_000 },
     env: { PDD_TEST_AUTH_INVALID: '1', PDD_TEST_PASSWORD_LOGIN: 'network_error' },
+    overrides: { passwordLogin: (_page, _credential, task) => attempt('network_error', task) },
   });
   const wrongRuntime = await composeDaemonRuntime({
     mode: 'fixture',
     foreground: false,
     runtimeConfig: { logLevel: 'silent', patrolEnabled: true, patrolIntervalMs: 1000, passwordReloginMinIntervalMs: 1_800_000 },
     env: { PDD_TEST_AUTH_INVALID: '1', PDD_TEST_PASSWORD_LOGIN: 'wrong_password' },
+    overrides: { passwordLogin: (_page, _credential, task) => attempt('wrong_password', task) },
   });
-  const attempt = vi.spyOn(authFixtures, 'mockPasswordLogin');
   try {
     await runPatrolRound(context({ runtime: networkRuntime }));
     await runPatrolRound(context({ runtime: networkRuntime }));

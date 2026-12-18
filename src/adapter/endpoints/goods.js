@@ -157,20 +157,3 @@ export const GOODS_UPDATE_TITLE = {
     raw,
   }),
 };
-
-export const GOODS_AD_STRATEGY = {
-  name: 'goods.adStrategy',
-  readOnly: true,
-  strategy: 'page-api',
-  nav: { url: PDD_HOME },
-  apiUrl: '/mms-gateway/mms/home/goods/queryMmsGoodsListAdStrategy',
-  buildPayload: (params = {}) => ({
-    clientType: 1,
-    goodsIds: params.goodsIds ?? [],
-  }),
-  normalize: (raw) => ({
-    strategies: raw?.result ?? raw?.data ?? [],
-    raw,
-  }),
-  successRule: { mode: 'flag' },
-};

@@ -142,7 +142,7 @@ export async function verifyLiveMerchantContext(target, options = {}, deps = {})
   }
 }
 
-export async function checkLiveConsumerOnline(target, {
+async function checkLiveConsumerOnline(target, {
   timeoutMs = 15000,
   consumerHomeUrl = CONSUMER_HOME,
   log,

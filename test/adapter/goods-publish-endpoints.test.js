@@ -14,7 +14,6 @@ import {
   GOODS_PUBLISH_SAVE_DECORATION,
   GOODS_PUBLISH_QUERY_DECORATION,
   GOODS_PUBLISH_SUBMIT,
-  GOODS_PUBLISH_DELETE_DRAFT,
   GOODS_PUBLISH_UPLOAD_SIGNATURE,
   GOODS_PUBLISH_SIZE_SPEC_CLASS,
   GOODS_PUBLISH_SIZE_SPEC_META,
@@ -44,7 +43,6 @@ const ALL_PUBLISH_ENDPOINTS = [
   GOODS_PUBLISH_SAVE_DECORATION,
   GOODS_PUBLISH_QUERY_DECORATION,
   GOODS_PUBLISH_SUBMIT,
-  GOODS_PUBLISH_DELETE_DRAFT,
   GOODS_PUBLISH_UPLOAD_SIGNATURE,
   GOODS_PUBLISH_SIZE_SPEC_CLASS,
   GOODS_PUBLISH_SIZE_SPEC_META,
@@ -177,7 +175,6 @@ describe('goods-publish page-api endpoints & template specModule/readback', () =
       GOODS_PUBLISH_EDIT_DRAFT,
       GOODS_PUBLISH_SAVE_DECORATION,
       GOODS_PUBLISH_SUBMIT,
-      GOODS_PUBLISH_DELETE_DRAFT,
     ]) {
       assert.equal(nonCached.readOnly, false, `${nonCached.name} must not be session-cached`);
     }
@@ -441,17 +438,6 @@ describe('goods-publish page-api endpoints & template specModule/readback', () =
     assert.deepEqual(
       GOODS_PUBLISH_SUBMIT.buildPayload({ goods_commit_id: '2087', goods_id: '1042' }),
       { goods_commit_id: '2087', goods_id: '1042' },
-    );
-    assert.deepEqual(
-      GOODS_PUBLISH_DELETE_DRAFT.buildPayload({ goods_commit_id: '2087', goods_id: '1042' }),
-      { goods_commit_id: '2087', goods_id: '1042' },
-    );
-    assert.equal(
-      interpretResponse(GOODS_PUBLISH_DELETE_DRAFT, {
-        status: 200,
-        raw: { success: true, errorCode: 0, result: true },
-      }).success,
-      true,
     );
 
     assert.deepEqual(GOODS_PUBLISH_UPLOAD_SIGNATURE.buildPayload({}), { bucket_tag: 'mms-material-img' });

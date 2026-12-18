@@ -14,15 +14,15 @@ import { createCandidateSeal, deepFreeze } from '../../infra/candidate-seal.js';
 import { PDD_HOME } from '../auth-state.js';
 import { CONSUMER_LOGIN_URL } from '../consumer-qr-login.js';
 
-export function mockIsAuthValid(options = {}) {
+function mockIsAuthValid(options = {}) {
   return !options?.authInvalid;
 }
 
-export function mockIsAuthIndeterminate(options = {}) {
+function mockIsAuthIndeterminate(options = {}) {
   return Boolean(options?.authIndeterminate);
 }
 
-export function hasFixtureRelogin(state) {
+function hasFixtureRelogin(state) {
   return state?.cookies?.some((cookie) => cookie.name === 'PDD_FIXTURE_RELOGIN' && cookie.value === '1') ?? false;
 }
 
@@ -32,7 +32,7 @@ export function createFixtureReloginContext(mallId) {
   return { fixtureMallId: mallId, storageState: async () => structuredClone(state) };
 }
 
-export function mockIsConsumerAuthValid(options = {}) {
+function mockIsConsumerAuthValid(options = {}) {
   return !options?.consumerAuthInvalid;
 }
 
