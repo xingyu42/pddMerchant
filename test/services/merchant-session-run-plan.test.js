@@ -166,7 +166,7 @@ async function createLiveRuntime({
 }
 
 describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
-  it('runs concurrent_read queries with bounded concurrency on isolated tabs and pageSessions in 1 browser launch', async () => {
+  it('runs concurrent_read queries with bounded concurrency on isolated tabs in 1 browser launch', async () => {
     const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
     saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
     mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
@@ -185,16 +185,11 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       run: async (ctx) => {
         active += 1;
         peakActive = Math.max(peakActive, active);
-        await ctx.pageSession.goto(ctx.page, PDD_HOME);
-        const sibling = await ctx.pageSession.goto(ctx.page, PDD_HOME);
-        assert.notEqual(sibling.__pageId, ctx.page.__pageId);
         ctx.warnings.push(`warn_${idx}`);
         seen.push({
           idx,
           pageId: ctx.page.__pageId,
-          siblingId: sibling.__pageId,
           correlationId: ctx.correlation_id,
-          pageSession: ctx.pageSession,
         });
         await gate.promise;
         active -= 1;
@@ -210,18 +205,13 @@ describe('MerchantSession.runPlan multi-query concurrency and barriers', () => {
       assert.equal(active, 2);
       assert.equal(peakActive, 2);
       assert.notEqual(seen[0].pageId, seen[1].pageId);
-      assert.notEqual(seen[0].pageSession, seen[1].pageSession);
 
       gates[0].resolve();
       await vi.waitFor(() => assert.equal(seen.length, 3));
       assert.equal(peakActive, 2);
 
       const q0PageRecord = browser.createdPages.find((p) => p.id === seen[0].pageId);
-      const q0SiblingRecord = browser.createdPages.find((p) => p.id === seen[0].siblingId);
-      const q1SiblingRecord = browser.createdPages.find((p) => p.id === seen[1].siblingId);
       assert.equal(q0PageRecord.closed, true);
-      assert.equal(q0SiblingRecord.closed, true);
-      assert.equal(q1SiblingRecord.closed, false);
 
       gates[1].resolve();
       gates[2].resolve();

@@ -1,54 +1,24 @@
 import assert from 'node:assert/strict';
-import { describe, it, vi } from 'vitest';
-import { executeAttempt, navigatePageWithBudget } from '../../src/adapter/endpoint-attempt.js';
+import { describe, it } from 'vitest';
+import { navigatePageWithBudget } from '../../src/adapter/endpoint-attempt.js';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 import { TIMEOUTS } from '../../src/infra/timeouts.js';
 
-function createFakePage({ currentUrl = 'about:blank', gotoImpl, waitForSelectorImpl } = {}) {
-  const listeners = new Map();
+function createFakePage({ currentUrl = 'about:blank', gotoImpl } = {}) {
   let urlValue = currentUrl;
   const gotoCalls = [];
-  const waitCalls = [];
 
   return {
     gotoCalls,
-    waitCalls,
     url: () => urlValue,
     setUrl(nextUrl) {
       urlValue = nextUrl;
-    },
-    on(event, handler) {
-      if (!listeners.has(event)) listeners.set(event, new Set());
-      listeners.get(event).add(handler);
-    },
-    off(event, handler) {
-      listeners.get(event)?.delete(handler);
-    },
-    emit(event, payload) {
-      for (const handler of [...(listeners.get(event) ?? [])]) {
-        handler(payload);
-      }
     },
     async goto(navUrl, options) {
       gotoCalls.push({ navUrl, options });
       if (gotoImpl) return gotoImpl(navUrl, options, (next) => { urlValue = next; });
       urlValue = navUrl;
     },
-    async waitForSelector(selector, options) {
-      waitCalls.push({ selector, options });
-      if (waitForSelectorImpl) return waitForSelectorImpl(selector, options);
-    },
-  };
-}
-
-function createFakeResponse(url, body = { success: true, result: { ok: 1 } }, status = 200) {
-  const req = { url };
-  return {
-    request: () => req,
-    url: () => url,
-    status: () => status,
-    json: async () => body,
-    text: async () => JSON.stringify(body),
   };
 }
 
@@ -276,122 +246,5 @@ describe('navigatePageWithBudget', () => {
     releaseGoto();
     assert.deepEqual(await Promise.all([first, second]), [true, false]);
     assert.equal(followerSettled, true);
-  });
-});
-
-describe('executeAttempt', () => {
-  it('runs grouped transport hooks, pageSession selection, readyEl wait, trigger and cleanup on success', async () => {
-    const primaryPage = createFakePage();
-    const siblingPage = createFakePage();
-    const calls = [];
-    const pageSession = {
-      selectPage: vi.fn(async () => siblingPage),
-      recordNavigation: vi.fn((pg, url) => calls.push(['recordNavigation', pg === siblingPage, url])),
-    };
-    const matchedUrl = 'https://mms.pinduoduo.com/api/test';
-    const response = createFakeResponse(matchedUrl);
-
-    const meta = {
-      name: 'test.attempt',
-      urlPattern: /\/api\/test/,
-      navTimeout: 8_000,
-      collectorTimeout: 12_000,
-      nav: { readyEl: '.ready-table' },
-      trigger: async (pg) => {
-        calls.push(['trigger', pg === siblingPage]);
-        const req = response.request();
-        pg.emit('request', req);
-        pg.emit('response', response);
-      },
-    };
-
-    const result = await executeAttempt({
-      meta,
-      params: { page: 1 },
-      ctx: {
-        page: primaryPage,
-        navUrl: 'https://mms.pinduoduo.com/list',
-        pageSession,
-        deadlineAt: 10_000,
-        clock: { now: () => 5_000 },
-        log: { debug() {} },
-      },
-      transport: {
-        prepare: async (pg) => calls.push(['prepare', pg === siblingPage]),
-        cleanup: async (pg) => calls.push(['cleanup', pg === siblingPage]),
-      },
-    });
-
-    assert.equal(result, response);
-    assert.deepEqual(siblingPage.gotoCalls[0].options, { waitUntil: 'domcontentloaded', timeout: 5_000 });
-    assert.equal(siblingPage.waitCalls[0].selector, '.ready-table');
-    assert.equal(siblingPage.waitCalls[0].options.timeout, 5_000);
-    assert.deepEqual(calls, [
-      ['prepare', true],
-      ['recordNavigation', true, 'https://mms.pinduoduo.com/list'],
-      ['trigger', true],
-      ['cleanup', true],
-    ]);
-  });
-
-  it('always cleans up transport hooks on navigation failure and wraps requiredTrigger failures as E_GENERAL', async () => {
-    const cleanup = vi.fn(async () => {});
-    const failingNavPage = createFakePage({
-      gotoImpl: async () => { throw new Error('boom'); },
-    });
-
-    await assert.rejects(
-      executeAttempt({
-        meta: { name: 'test.navFail', urlPattern: /api/ },
-        ctx: { page: failingNavPage, navUrl: 'https://mms.pinduoduo.com/x', log: { debug() {} } },
-        transport: { prepare: async () => {}, cleanup },
-      }),
-      { code: 'E_NETWORK', exitCode: ExitCodes.NETWORK },
-    );
-    assert.equal(cleanup.mock.calls.length, 1);
-
-    const triggerFailPage = createFakePage();
-    await assert.rejects(
-      executeAttempt({
-        meta: {
-          name: 'test.reqTrigger',
-          urlPattern: /api/,
-          requiredTrigger: true,
-          trigger: async () => { throw new Error('missing button'); },
-        },
-        ctx: { page: triggerFailPage, log: { debug() {} } },
-        transport: { cleanup },
-      }),
-      { code: 'E_GENERAL', exitCode: ExitCodes.GENERAL },
-    );
-    assert.equal(cleanup.mock.calls.length, 2);
-  });
-
-  it('skips readyEl wait on auto-load endpoints without a trigger', async () => {
-    const matchedUrl = 'https://yingxiao.pinduoduo.com/api/report';
-    const response = createFakeResponse(matchedUrl);
-    const page = createFakePage({
-      gotoImpl: async (navUrl, _options, setUrl) => {
-        setUrl(navUrl);
-        page.emit('request', response.request());
-        page.emit('response', response);
-      },
-    });
-
-    const result = await executeAttempt({
-      meta: {
-        name: 'test.autoLoad',
-        urlPattern: /\/api\/report/,
-        nav: { readyEl: '.slow-selector' },
-      },
-      ctx: {
-        page,
-        navUrl: 'https://yingxiao.pinduoduo.com/report',
-        log: { debug() {} },
-      },
-    });
-
-    assert.equal(result, response);
-    assert.equal(page.waitCalls.length, 0);
   });
 });

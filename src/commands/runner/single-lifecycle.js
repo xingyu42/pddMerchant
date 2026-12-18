@@ -1,4 +1,3 @@
-import { createPageSession } from '../../adapter/page-session.js';
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
 import { resolveAccountContext } from '../../infra/account-resolver.js';
 import { throwIfAborted } from '../../infra/abort.js';
@@ -46,17 +45,14 @@ async function executeUnauthenticatedLive(spec, runtime) {
     const { context, page } = session;
     const mallCtx = await resolveUnauthenticatedMall(ports.mall, spec.needsMall, page, opts, runtime.runtimeConfig);
     runtime.selectedMallId = mallCtx?.activeId ?? null;
-    const pageSession = createPageSession(context, { now: runtime.clock?.now });
     const ctx = buildCommandCtx(runtime, {
       client: ports.endpoint,
       page,
       mallCtx,
       context,
       browserSession: session,
-      pageSession,
     });
     const result = await spec.run(ctx);
-    await pageSession.closeAll();
     appendActionWarnings(spec, runtime);
     return finalizeSuccess(spec, runtime, result);
   });

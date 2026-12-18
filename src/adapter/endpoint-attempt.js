@@ -1,10 +1,7 @@
-import { createCollector } from './xhr-collector.js';
 import { PddCliError, ExitCodes } from '../infra/errors.js';
 import { TIMEOUTS } from '../infra/timeouts.js';
 import { throwIfAborted, remainingMs, timeoutError } from '../infra/abort.js';
-import { getLogger } from '../infra/logger.js';
 
-const noopAsync = async () => {};
 const inFlightOriginNavigations = new WeakMap();
 
 function parseOrigin(url) {
@@ -114,90 +111,5 @@ export async function navigatePageWithBudget(page, navUrl, meta, ctx = {}, { ski
     return true;
   } catch (err) {
     rethrowOrWrapNavigationError(err, endpoint, navUrl, ctx);
-  }
-}
-
-async function runTrigger(meta, page, params, ctx, log) {
-  if (typeof meta.trigger !== 'function') return;
-  try {
-    await meta.trigger(page, params, ctx);
-  } catch (err) {
-    if (meta.requiredTrigger) {
-      throw new PddCliError({
-        code: 'E_GENERAL',
-        message: `${meta.name}: required trigger failed: ${err?.message}`,
-        exitCode: ExitCodes.GENERAL,
-      });
-    }
-    log.debug({ endpoint: meta.name, err: err?.message }, 'trigger failed, relying on auto-load XHR');
-  }
-}
-
-async function waitForReadyElement(page, meta, ctx, log) {
-  if (!meta.nav?.readyEl) return;
-  const readyBudget = remainingMs(ctx);
-  if (readyBudget === 0) throw timeoutError();
-  try {
-    await page.waitForSelector(meta.nav.readyEl, {
-      timeout: Math.min(TIMEOUTS.ELEMENT_READY, readyBudget),
-    });
-  } catch {
-    throwIfAborted(ctx.signal);
-    if (remainingMs(ctx) === 0) throw timeoutError();
-    log.debug({ endpoint: meta.name, readyEl: meta.nav.readyEl }, 'readyEl not found, continuing');
-  }
-}
-
-export async function executeAttempt({
-  meta,
-  params = {},
-  ctx = {},
-  transport = {},
-}) {
-  const page = ctx.page;
-  const log = ctx.log ?? getLogger();
-  const navUrl = ctx.navUrl;
-  const pageSession = ctx.pageSession ?? null;
-  const prepareTransport = transport.prepare ?? noopAsync;
-  const cleanupTransport = transport.cleanup ?? noopAsync;
-  const triggerRunner = transport.trigger ?? runTrigger;
-
-  throwIfAborted(ctx.signal);
-
-  const remaining = remainingMs(ctx);
-  if (remaining === 0) throw timeoutError();
-  const collectorTimeout = Math.min(meta.collectorTimeout ?? TIMEOUTS.XHR_COLLECTOR, remaining);
-
-  const usesSelectedPage = Boolean(
-    navUrl
-    && typeof pageSession?.selectPage === 'function'
-    && typeof pageSession?.recordNavigation === 'function',
-  );
-  const attemptPage = usesSelectedPage ? await pageSession.selectPage(page, navUrl) : page;
-
-  let collector = null;
-  try {
-    await prepareTransport(attemptPage, meta, params, ctx);
-    collector = createCollector(attemptPage, {
-      pattern: meta.urlPattern,
-      timeout: collectorTimeout,
-      signal: ctx.signal,
-    });
-    if (await navigatePageWithBudget(attemptPage, navUrl, meta, ctx)) {
-      if (usesSelectedPage) pageSession.recordNavigation(attemptPage, navUrl);
-    }
-    if (typeof meta.trigger === 'function' || typeof transport.trigger === 'function') {
-      await waitForReadyElement(attemptPage, meta, ctx, log);
-    }
-    await triggerRunner(meta, attemptPage, params, ctx, log);
-    const responses = await collector.waitFor();
-    return responses[0];
-  } catch (err) {
-    collector?.dispose();
-    rethrowOrWrapNavigationError(err, meta?.name ?? 'endpoint', navUrl, ctx);
-  } finally {
-    await cleanupTransport(attemptPage, meta).catch((err) => {
-      log.debug({ err: err?.message, endpoint: meta?.name }, 'endpoint-attempt: cleanupTransport failed');
-    });
   }
 }

@@ -699,42 +699,4 @@ describe('composeCommandRuntime', () => {
       config.dispose();
     }
   });
-
-  it('emits a single error envelope when pageSession.closeAll rejects after live command body resolves', async () => {
-    const { streams, readStdout } = makeMemoryStreams();
-    const browser = createInMemoryBrowserRuntime();
-
-    const runtime = await composeCommandRuntime({
-      mode: 'live',
-      runtimeConfigPolicy: 'maintenance',
-      env: {},
-      streams,
-      overrides: { browser },
-    });
-
-    try {
-      const cmd = withCommand({
-        name: 'test.closeAllFailure',
-        needsAuth: false,
-        needsMall: 'none',
-        async run(ctx) {
-          ctx.pageSession.closeAll = async () => {
-            throw new Error('pageSession closeAll boom');
-          };
-          return { headline: ['should not succeed'] };
-        },
-      });
-
-      const envelope = await cmd({ json: true }, { runtime });
-      assert.equal(envelope.ok, false);
-      assert.match(envelope.error.message, /pageSession closeAll boom/);
-      assert.equal(runtime.outputSink.hasEmitted(), true);
-
-      const lines = readStdout().trim().split(/\r?\n/).filter(Boolean);
-      assert.equal(lines.length, 1);
-      assert.equal(JSON.parse(lines[0]).ok, false);
-    } finally {
-      await runtime.closeAll();
-    }
-  });
 });

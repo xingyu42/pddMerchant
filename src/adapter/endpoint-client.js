@@ -1,4 +1,3 @@
-import { parseBody } from './xhr-collector.js';
 import { PddCliError, ExitCodes } from '../infra/errors.js';
 import { getLogger } from '../infra/logger.js';
 import { interpretResponse } from './response-interpreter.js';
@@ -11,7 +10,7 @@ import {
   timeoutError,
 } from '../infra/abort.js';
 import { resolveEndpointStrategy, validatePageApiMethod, validatePageApiPayload } from './endpoint-strategy-resolver.js';
-import { executeAttempt, navigatePageWithBudget } from './endpoint-attempt.js';
+import { navigatePageWithBudget } from './endpoint-attempt.js';
 import { executePageApiRequest } from './page-api-client.js';
 import { executeYingxiaoApiRequest } from './yingxiao-api-client.js';
 
@@ -30,36 +29,21 @@ function resolveNavUrl(meta, params, ctx) {
   }
 }
 
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function mergePlainObjects(origPayload, payload) {
-  const merged = { ...origPayload };
-  for (const [key, value] of Object.entries(payload ?? {})) {
-    if (isPlainObject(merged[key]) && isPlainObject(value)) {
-      merged[key] = mergePlainObjects(merged[key], value);
-      continue;
-    }
-    merged[key] = value;
+async function parseBody(response) {
+  if (!response) return null;
+  if (typeof response.json === 'function') {
+    try {
+      return await response.json();
+    } catch { /* fall through */ }
   }
-  return merged;
-}
-
-// 超集合并：保留页面 JS 生成的请求体（含 crawlerInfo / Anti-Content 等风控签名），
-// buildPayload 的业务字段覆盖页面同名字段；嵌套纯对象递归合并以保留 queryRange
-// 等容器内的页面签名字段。非 JSON body（如 multipart）回退到整替模式。
-function mergePayload(origPostData, payload) {
-  if (!origPostData) return payload;
-  try {
-    const origPayload = JSON.parse(origPostData);
-    if (isPlainObject(origPayload)) {
-      return mergePlainObjects(origPayload, payload);
-    }
-  } catch {
-    return payload;
+  if (typeof response.text === 'function') {
+    try {
+      const text = await response.text();
+      if (typeof text !== 'string') return text;
+      try { return JSON.parse(text); } catch { return text; }
+    } catch { /* fall through */ }
   }
-  return payload;
+  return null;
 }
 
 function resolvePageApiUrl(meta, params, ctx) {
@@ -186,50 +170,20 @@ async function attemptDirectApi(meta, params, ctx, transportConfig) {
   });
 }
 
-async function attemptFetch(meta, params, ctx) {
-  const payload = meta.buildPayload(params, ctx);
-  let routeHandler;
-
-  return executeAttempt({
-    meta,
-    params,
-    ctx,
-    transport: {
-      prepare: async (attemptPage) => {
-        routeHandler = async (route) => {
-          const origPostData = route.request().postData();
-          const merged = mergePayload(origPostData, payload);
-          await route.continue({ postData: JSON.stringify(merged) });
-        };
-        await attemptPage.route(meta.urlPattern, routeHandler);
-      },
-      cleanup: async (attemptPage) => {
-        if (routeHandler) {
-          await attemptPage.unroute(meta.urlPattern, routeHandler).catch((err) => {
-            ctx.log.debug({ err: err?.message, endpoint: meta?.name }, 'endpoint-client: unroute failed');
-          });
-        }
-      },
-    },
-  });
-}
-
-function attemptLegacy(meta, params, ctx) {
-  return executeAttempt({ meta, params, ctx });
-}
-
 function attemptLiveOnce(meta, params, ctx) {
   const { strategy } = resolveEndpointStrategy(meta);
   if (Object.hasOwn(DIRECT_API_TRANSPORTS, strategy)) {
     return attemptDirectApi(meta, params, ctx, DIRECT_API_TRANSPORTS[strategy]);
   }
-  if (strategy === 'fetch') {
-    return attemptFetch(meta, params, ctx);
-  }
-  return attemptLegacy(meta, params, ctx);
+  throw new PddCliError({
+    code: 'E_USAGE',
+    message: `${meta?.name ?? 'endpoint'}: unsupported endpoint strategy: ${String(strategy)}`,
+    detail: { endpoint: meta?.name, strategy: strategy ?? null },
+    exitCode: ExitCodes.USAGE,
+  });
 }
 
-export function createLiveEndpointTransport({ pageSession } = {}) {
+export function createLiveEndpointTransport() {
   return {
     requiresPage: true,
     skipRateLimit: false,
@@ -245,7 +199,6 @@ export function createLiveEndpointTransport({ pageSession } = {}) {
         ...ctx,
         log: ctx.log ?? getLogger(),
         navUrl: Object.hasOwn(ctx, 'navUrl') ? ctx.navUrl : resolveNavUrl(spec, params, ctx),
-        pageSession: ctx.pageSession ?? pageSession ?? null,
       };
       const response = await attemptLiveOnce(spec, params, attemptCtx);
       const status = readResponseStatus(response);
@@ -455,10 +408,10 @@ export class EndpointClient {
 }
 
 export class PlaywrightEndpointClient extends EndpointClient {
-  constructor({ pageSession, transport, ...rest } = {}) {
+  constructor({ transport, ...rest } = {}) {
     super({
       ...rest,
-      transport: transport ?? createLiveEndpointTransport({ pageSession }),
+      transport: transport ?? createLiveEndpointTransport(),
     });
   }
 }

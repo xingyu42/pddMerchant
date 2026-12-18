@@ -3,7 +3,6 @@ import { hasAuthScopedCookieChange } from '../adapter/auth-cookie-diff.js';
 import { buildMallContext } from '../adapter/mall-context.js';
 import { requireMallId } from '../adapter/mall-id.js';
 import { commitMerchantCandidate, recordMerchantCheck } from '../adapter/merchant-auth-storage.js';
-import { createPageSession } from '../adapter/page-session.js';
 import { budgetMs, remainingMs, throwIfAborted, timeoutError } from '../infra/abort.js';
 import { assertMerchantVerified, boundMerchantMallId } from '../infra/auth-task.js';
 import { PddCliError, ExitCodes } from '../infra/errors.js';
@@ -439,7 +438,7 @@ async function resolveQueryMall(state, spec, subOpts, warnings, page) {
   return resolveLiveQueryMall(state, spec, subOpts, page);
 }
 
-function buildQueryCtx(state, subOpts, { page, pageSession, mallCtx, warnings, correlationId, client }) {
+function buildQueryCtx(state, subOpts, { page, mallCtx, warnings, correlationId, client }) {
   const { runtime } = state;
   return {
     client: client ?? runtime.ports?.endpoint ?? null,
@@ -462,7 +461,6 @@ function buildQueryCtx(state, subOpts, { page, pageSession, mallCtx, warnings, c
     runtime,
     context: state.context,
     browserSession: state.browserSession,
-    pageSession,
   };
 }
 
@@ -478,12 +476,8 @@ export async function executeSessionQuery(state, spec, subOpts = {}, runOptions 
   const queryWarnings = runOptions.warnings ?? state.runtime.warnings;
   const correlationId = runOptions.correlationId ?? state.runtime.correlationId;
   const queryPage = isolatedPage ? await state.context.newPage() : state.page;
-  const pageSession = state.mode === 'live'
-    ? createPageSession(state.context, { now: state.runtime.clock?.now })
-    : null;
 
   const isMutatingQuery = spec?.allowAllAccounts === false;
-  let succeeded = false;
   try {
     if (isMutatingQuery) state.readCache?.clear?.();
     const mallCtx = await resolveQueryMall(state, spec, subOpts, queryWarnings, queryPage);
@@ -497,22 +491,14 @@ export async function executeSessionQuery(state, spec, subOpts = {}, runOptions 
       : baseClient;
     const ctx = buildQueryCtx(state, subOpts, {
       page: queryPage,
-      pageSession,
       mallCtx,
       warnings: queryWarnings,
       correlationId,
       client: effectiveClient,
     });
     const result = await spec.run(ctx);
-    succeeded = true;
-    if (pageSession) await pageSession.closeAll();
     state.hasSucceededQuery = true;
     return result;
-  } catch (err) {
-    if (!succeeded && pageSession) {
-      await tryAsync(() => pageSession.closeAll());
-    }
-    throw err;
   } finally {
     if (isMutatingQuery) state.readCache?.clear?.();
     if (isolatedPage && queryPage && queryPage !== state.page) {

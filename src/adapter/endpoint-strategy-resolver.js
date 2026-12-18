@@ -2,7 +2,7 @@ import { PddCliError, ExitCodes } from '../infra/errors.js';
 
 export function resolveEndpointStrategy(spec) {
   if (!spec || typeof spec !== 'object') {
-    return { strategy: 'legacy', explicit: false, ambiguous: true };
+    return { strategy: null, explicit: false, ambiguous: true };
   }
 
   const hasBuildPayload = typeof spec.buildPayload === 'function';
@@ -17,15 +17,7 @@ export function resolveEndpointStrategy(spec) {
     };
   }
 
-  if (hasBuildPayload && hasApiUrl) {
-    return { strategy: 'fetch', explicit: false, ambiguous: false };
-  }
-
-  if (!hasBuildPayload && !hasApiUrl) {
-    return { strategy: 'legacy', explicit: false, ambiguous: false };
-  }
-
-  return { strategy: 'legacy', explicit: false, ambiguous: true };
+  return { strategy: null, explicit: false, ambiguous: true };
 }
 
 function normalizePageApiMethod(method = 'POST') {

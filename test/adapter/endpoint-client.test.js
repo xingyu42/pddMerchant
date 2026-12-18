@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
-import { EndpointClient, PlaywrightEndpointClient, createLiveEndpointTransport } from '../../src/adapter/endpoint-client.js';
+import { EndpointClient, PlaywrightEndpointClient } from '../../src/adapter/endpoint-client.js';
 import { executePageApiRequest } from '../../src/adapter/page-api-client.js';
 import { executeYingxiaoApiRequest } from '../../src/adapter/yingxiao-api-client.js';
 import { FixtureStore } from '../../src/adapter/fixtures/core.js';
@@ -293,94 +293,12 @@ it('prepares page-api navigation with budget clamping, same-origin skip, no-nav 
   assert.equal(executePageApiRequest.mock.calls.length, 3);
 });
 
-it('executes fetch and legacy live strategies through narrowed executeAttempt hooks', async () => {
-  function createAttemptPage() {
-    const listeners = new Map();
-    const routes = [];
-    const unroutes = [];
-    const gotoCalls = [];
-    return {
-      routes,
-      unroutes,
-      gotoCalls,
-      url: () => 'about:blank',
-      on(event, handler) {
-        if (!listeners.has(event)) listeners.set(event, new Set());
-        listeners.get(event).add(handler);
-      },
-      off(event, handler) {
-        listeners.get(event)?.delete(handler);
-      },
-      async route(pattern, handler) {
-        routes.push({ pattern, handler });
-      },
-      async unroute(pattern, handler) {
-        unroutes.push({ pattern, handler });
-      },
-      async goto(navUrl, options) {
-        gotoCalls.push({ navUrl, options });
-        const req = {
-          url: 'https://mms.pinduoduo.com/api/items',
-          postData: () => JSON.stringify({ page: 1, queryRange: { sign: 'sig', pageSize: 10 } }),
-        };
-        for (const { handler } of routes) {
-          let continued = null;
-          await handler({
-            request: () => req,
-            continue: async (data) => { continued = data; },
-          });
-          req.mergedPostData = continued?.postData;
-        }
-        const res = {
-          request: () => req,
-          url: () => req.url,
-          status: () => 200,
-          json: async () => ({ success: true, errorCode: 0, result: { posted: req.mergedPostData ?? null } }),
-        };
-        for (const handler of [...(listeners.get('request') ?? [])]) handler(req);
-        for (const handler of [...(listeners.get('response') ?? [])]) handler(res);
-      },
-    };
-  }
-
-  const client = new EndpointClient({ transport: createLiveEndpointTransport() });
-  const fetchPage = createAttemptPage();
-  const fetchSpec = {
-    name: 'test.fetch',
-    urlPattern: /\/api\/items/,
-    apiUrl: '/api/items',
-    nav: { url: 'https://mms.pinduoduo.com/items' },
-    navTimeout: 10_000,
-    buildPayload: ({ page }) => ({ page, queryRange: { pageSize: 50 } }),
-    normalize: (raw) => raw.result,
-  };
-  const fetchRes = await client.call(fetchSpec, { page: 2 }, {
-    page: fetchPage,
-    deadlineAt: 10_000,
-    clock: { now: () => 6_000 },
-    log: { debug() {} },
-  });
-  assert.deepEqual(JSON.parse(fetchRes.posted), { page: 2, queryRange: { sign: 'sig', pageSize: 50 } });
-  assert.equal(fetchPage.gotoCalls[0].options.timeout, 4_000);
-  assert.equal(fetchPage.unroutes.length, 1);
-
-  const legacyPage = createAttemptPage();
-  let navUrlEvalCount = 0;
-  const legacySpec = {
-    name: 'test.legacy',
-    urlPattern: /\/api\/items/,
-    nav: {
-      url: ({ tab }) => {
-        navUrlEvalCount += 1;
-        return `https://mms.pinduoduo.com/items?tab=${tab}`;
-      },
-    },
-    normalize: (raw) => raw.result,
-  };
-  const legacyRes = await client.call(legacySpec, { tab: 'all' }, { page: legacyPage, log: { debug() {} } });
-  assert.deepEqual(legacyRes, { posted: null });
-  assert.equal(navUrlEvalCount, 1);
-  assert.equal(legacyPage.gotoCalls[0].navUrl, 'https://mms.pinduoduo.com/items?tab=all');
+it('fails closed on unsupported non-direct live strategies', async () => {
+  const client = new PlaywrightEndpointClient();
+  await assert.rejects(
+    client.call({ name: 'test.legacy', urlPattern: /\/api\/items/ }, {}, { page: {}, log: { debug() {} } }),
+    { code: 'E_USAGE', exitCode: ExitCodes.USAGE },
+  );
 });
 
 it('executes yingxiao-api endpoints on mms origin without navigating to yingxiao and redacts transport failures', async () => {
