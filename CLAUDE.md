@@ -52,7 +52,6 @@ Layering (`commands → services → adapter → infra`) is enforced by review o
 
 - `goods.list` responses may contain `goods_id: null` — inventory matching falls back to `goods_name`, and internal `matched_by='mixed'` (output label `按商品名匹配（一侧缺少商品 ID）`) is an expected compatibility result
 - Endpoint naming inconsistent: `recentOrderList` uses camelCase (`errorCode`), `orderDetail` uses snake_case (`error_code`); `readBusinessError()` handles both
-- `createPageSession()` automatically creates a sibling page when the same normalized URL is revisited within its 1-second TTL; do not bypass that session for endpoint navigation
 - Rate limiting: HTTP 429 retries with delays `[1000, 2000, 4000] ms`; after `cooldownThreshold` (default 3) consecutive `E_RATE_LIMIT` results on the same endpoint, that endpoint cools down for `cooldownMs` (default 5 min). The cooldown is per endpoint and shared within the process
 - Mall context resolution probe chain: mock → state → url → cookie → storage → xhr → dom
 - `recentOrderList` filters: `orderType` 0=all, 1=pending ship, 2=shipped awaiting receipt, 3=received; `afterSaleType` 0=no filter, 1=only orders without after-sales, 2=after-sales in progress. Only use the verified combinations in `ORDER_LIST_SCOPES` (`src/adapter/endpoints/orders.js`); `orders list` defaults to `all` (0/0), sales statistics use internal `valid` (0/1). `pageSize=100` is rejected upstream (`单页数据量过大或非法`) while `50` works (values in between are unverified)

@@ -10,10 +10,8 @@
 
 ```js
 launchBrowser({ headed?, storageState?, ownerTag? }) -> Promise<{ browser, context, page }>
-withBrowser(options, fn) -> Promise<unknown>
 createConsumerContext(browser, { storageState?, proxy? }) -> Promise<{ context, page, close }>
 createSnapshotContext(browser, storageState) -> Promise<BrowserContext>
-getBrowserExecutablePath() -> string
 evaluateInMainWorld(pageOrFrame, pageFunction, arg?) -> Promise<unknown>
 cleanupOrphanBrowsers({ listProcesses?, kill? }) -> number
 ```
@@ -65,7 +63,7 @@ Headless 固定配置：
 
 - Patchright 默认 `page.evaluate()` 位于隔离世界。读取页面全局、React expando 或站点包装 fetch 时 MUST 使用 `evaluateInMainWorld()`，其通过 `page.evaluate(pageFunction, arg, undefined, false)` 将第四参数 `isolatedContext` 设为 `false`（适配 Patchright 1.64+ 新增的第三参数 `options`）。
 - Browser/Context/Page 清理 MUST 覆盖成功、callback 失败、版本错误、`newContext()`、`addInitScript()` 和 `newPage()` 失败。
-- `closeAllBrowsers()` 保持重入安全；`withBrowser()` MUST 保留业务错误身份。
+- `closeAllBrowsers()` 保持重入安全。
 - `ghost-cursor-playwright.createCursor()` MUST await，并传入 `locator.boundingBox()` 的具体矩形。
 - Fixture mode MUST 绕过真实 browser launch，且不得读取真实 auth state。
 - `cleanupOrphanBrowsers()` 在 fixture 下返回 0，live 枚举 Linux `/proc/*/cmdline`、Windows hidden PowerShell CIM 的 Name/CommandLine 或 macOS ps 的 comm/command，仅终止 imageName/argv0 为 chrome(.exe)、chromium、chromium-browser、headless_shell(.exe)、Google Chrome 或 Chromium 且携带 `--pdd-cli-daemon=<db8>-<owner>` 的正整数 pid（db8 为 resolved DB path 的 SHA256 前 8 位，owner 为租约 token 前 23 位，完整 tag 匹配 `/^[a-z0-9-]{1,32}$/`），跳过自身及其他 DB，吞掉枚举/终止错误并返回成功终止数，测试以 `{ pid, imageName?, commandLine }[]` 和 kill 注入。
@@ -91,7 +89,7 @@ Headless 固定配置：
 - Browser unit: unified `channel:'chromium'` launches (headless/headed), strict no-fallback error preservation, dynamic UA/platform mapping, fixed options, headed natural mode, init order and cleanup.
 - Consumer unit: RuntimeProfile inheritance, fresh Context, optional proxy, storageState and partial cleanup.
 - Real local integration (`PDD_RUN_BROWSER_INTEGRATION=1`): main page, same-origin/opaque cross-origin iframe, later page, native getter descriptors, HTTP/JS UA equality.
-- Lifecycle: `withBrowser()` error identity、page-session、browser registry re-entry。
+- Lifecycle: `withSession()` error identity、browser registry re-entry。
 - Auth/doctor: storageState、auth refresher、browser missing hint、JSON purity。
 - Shared runtime change MUST run full `npm test`; `npm run lint` 是 no-op，不能作为质量证明。
 - Production import scan MUST confirm only `src/adapter/browser.js` imports Patchright/Playwright runtime。

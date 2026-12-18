@@ -21,5 +21,5 @@
 - [ ] `bin/pdd.js` 只负责 CLI 入口、全局选项、signal/fatal handler 与注册调度。
 - [ ] command handler 是 `withCommand()` 的薄封装（按 `merchant` / `local` / `maintenance` 预设统一经 `envelope-kernel` 发射）；选项取值在 `option-parsers.js` 解析期校验。
 - [ ] service 只处理领域编排与归一化，不直接写 stdout。
-- [ ] adapter 隔离 Playwright、endpoint 传输（page-api / fetch / legacy）、auth、mall 与 fixture。
+- [ ] adapter 隔离 Playwright、endpoint 传输（page-api / yingxiao-api）、auth、mall 与 fixture。
 - [ ] infra 只提供横切能力与持久化：envelope、errors、logger、config、paths、timeouts、abort、单位换算，以及 SQLite 存储（db、account-store、leases、goods-cost-store 等）。

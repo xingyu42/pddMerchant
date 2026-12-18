@@ -2,7 +2,11 @@
 
 ## 1. Scope / Trigger
 
-适用于修改 `src/adapter/run-endpoint.js`、`src/adapter/endpoint-client.js`、`src/adapter/xhr-collector.js`、`src/adapter/endpoints/**`、rate-limit、business error 解析与 endpoint fixture。
+适用于修改 `src/adapter/run-endpoint.js`、`src/adapter/endpoint-client.js`、`src/adapter/endpoints/**`、rate-limit、business error 解析与 endpoint fixture。
+
+### 内部传输退役条件（2026-12-16 已同意，`fetch` / `legacy` 已实施）
+
+对已无生产调用方的内部能力（本次 `fetch` / `legacy` 已按此条件退役），经核实没有外部使用者、现有用户功能与可靠性完整保留、受影响测试逐项独立评审后，可退役。端点目录零命中只说明当前选择情况。仍有调用、保护有效行为或依赖范围未核实时，保留原能力与相应测试。
 
 ## 2. Signatures
 
@@ -10,9 +14,9 @@ Endpoint 访问基本链路：
 
 ```text
 service -> runEndpoint(page, ENDPOINT_SPEC, params, ctx)
-  -> endpoint-client resolves legacy / fetch / page-api strategy
-  -> legacy/fetch: navigate or trigger, then xhr-collector captures response
+  -> endpoint-client resolves page-api / yingxiao-api strategy (unsupported strategies fail closed with E_USAGE)
   -> page-api: reuse the merchant webpack signed request client in main world
+  -> yingxiao-api: exchange access token once on mms and POST directly with Anti-Content
   -> readBusinessError checks platform payload
   -> adapter returns payload or throws mapped PddCliError
 ```
@@ -43,10 +47,10 @@ export async function listGoods(page, params = {}, ctx = {}) {
 - Endpoint `spec.name` MUST match the fixture file name `endpoints/<spec.name>.json` written into the sandbox fixture dir (`PDD_TEST_FIXTURE_DIR`)。
 - Adapter MUST map platform business errors before raw payload reaches service。
 - Business error parser MUST support both camelCase (`errorCode`) and snake_case (`error_code`) conventions。
-- Same-URL sequential calls across endpoints SHOULD use independent pages because page reuse may not fire XHR。
+- `fetch` / `legacy` XHR transport and `page-session` sibling selection have been retired; live transport accepts explicit `page-api` and `yingxiao-api` strategies only and fails closed with `E_USAGE` on unsupported strategies.
 - Explicit `page-api` endpoints MUST provide `apiUrl` and `buildPayload`, MUST NOT require `urlPattern`, and MUST NOT silently fall back to XHR collection. Optional `nav.url` prepares the runtime, not a different transport. Optional `method` accepts `'GET' | 'POST'` (case-insensitive, default `'POST'`; other HTTP methods fail with `E_USAGE` / exit 2 before execution). `GET` requests MUST only carry `null`, `undefined`, or an empty plain object payload (`URLSearchParams`, arrays, or non-empty objects fail with `E_USAGE` / exit 2), enforced consistently before the fixture/live transport split and on direct calls to `executePageApiRequest`.
 - Explicit `yingxiao-api` endpoints (`promo.entityReport`、`promo.hourlyReport`、`promo.goodsPromotionList`) follow the same `apiUrl`/`buildPayload`/`method` pre-validation contract as `page-api`, declare `nav.url: PDD_HOME` to initialize the `mms` runtime in place (same-origin skip, zero `yingxiao.pinduoduo.com` navigation, zero sibling tabs), exchange `mms /janus/api/subSystem/generateAccessToken` + `yingxiao /mms-gateway/user/getToken` once per `(BrowserContext, mallId)` via singleflight cache (invalidated on HTTP `401`/`403` or `54001`), generate fresh first-party `Anti-Content` from the `mms` page's webpack runtime, and POST directly via `context.request` with `Origin`/`Referer`/`anti-content` headers and `crawlerInfo` body. `promo.hourlyReport` posts to `/mms-gateway/poseidon/api/report/queryRangeReport` with `YYYY-MM-DD` dates (the default day and explicit `Date` inputs use Asia/Shanghai, calendar strings retain their exact day, and a single-day request populates `result.hourlyReportList`; normalizer reads `result.hourlyReportList`).
-- `orders.list` and `orders.stats` declare `nav.url: PDD_HOME`. Any page-api endpoint that may run on a freshly opened page (diagnose / segment open sibling pages via `page.context().newPage()`) MUST declare `nav.url`; without it the blank page has no merchant webpack runtime and fails with "page API client unavailable" (the ORDER_STATS bug that made the diagnose orders dimension always partial). Page-api initialization MUST navigate the supplied page only when its current URL is invalid or has a different origin; same-origin pagination MUST NOT reload or use page-session sibling selection.
+- `orders.list` and `orders.stats` declare `nav.url: PDD_HOME`. Any page-api endpoint that may run on a freshly opened page (diagnose / segment open sibling pages via `page.context().newPage()`) MUST declare `nav.url`; without it the blank page has no merchant webpack runtime and fails with "page API client unavailable" (the ORDER_STATS bug that made the diagnose orders dimension always partial). Page-api initialization MUST navigate the supplied page only when its current URL is invalid or has a different origin; same-origin pagination MUST NOT reload.
 - `orders.list` filter parameters come only from `ORDER_LIST_SCOPES` (`src/adapter/endpoints/orders.js`); callers pass `params.scope` (plus optional positive-integer string `params.goodsId`), never raw `orderType` / `afterSaleType`. Live-verified semantics (`order-list-filters-2026-10-08.md`, `after-sales-refund-reason-recon-2026-11-22.md` §1.1, `yingxiao-direct-and-order-filter-recon-2026-12-09.md` §1): `orderType` 0=全部 1=待发货 2=已发货待收货 3=已收货; `afterSaleType` 0/-1=不过滤 1=仅无售后 2=售后处理中 4=退款成功. Scopes: `all` 0/0 (default), `valid` 0/1 (internal sales scope), `pending_ship` 1/1, `shipped` 2/1, `received` 3/1, `after_sales` 0/2, `refunded` 0/4. Unknown scope or non-positive-integer `goodsId` → `E_USAGE`. Only add a scope after a live sample whose counts match an independent source (e.g. `statisticWithType` or status-5 verification). `pageSize=100` is rejected upstream (`单页数据量过大或非法`, E_BUSINESS); 50 works; values in between are unverified.
 - `goods.list` (`POST /vodka/v2/mms/query/display/mall/goodsList`, `page-api` on `PDD_HOME`) supports optional server-side filters `goodsIds` → `goods_id_list` (string array) and `keyword` → `goods_name` (live-verified in `phase2-filter-insurance-sale-quality-recon-2026-12-09.md` §2). `goods.update.status` (`POST /vodka/v2/mms/pc/onSale` for `onsale`, `POST /vodka/v2/mms/pc/offSale` for `offline`, body `{ goodsId }`, invalid status fails closed with `E_USAGE`), `goods.update.price` (`/guide-api/mms/sync/edit/price`), `goods.update.stock` (`/guide-api/mms/sync/edit/quantity`), and `goods.update.title` (`/guide-api/mms/goodsName/batch_edit`) all run via `page-api` from `PDD_HOME` with `WRITE_SUCCESS_RULE` and `mapWriteBusinessError` (`fail_goods_num` reads both top-level and `result.fail_goods_num`).
 - `experiencePlan.orderInsuranceList` (`POST /mms-gateway/rfreight/postpaid/order_insurance_list`) accepts optional `orderSnList` (live-verified batch size up to 100) while always retaining `createBeginTime` / `createEndTime` (≤ 30 days span; omitting time bounds is rejected with `errorCode: 1`).
@@ -98,12 +102,12 @@ export async function listGoods(page, params = {}, ctx = {}) {
 - Unit tests for `readBusinessError()` covering camelCase and snake_case。
 - Fixture e2e for every new or renamed endpoint `spec.name`。
 - Rate-limit tests for retry delays/cooldown without real sleeps where possible。
-- XHR matching tests for same-url/sequential calls when endpoint URLs overlap。
+- Fail-closed test in `test/adapter/endpoint-client.test.js` asserting unsupported non-direct live strategies return `E_USAGE` without XHR fallback.
 - Page-api tests for Webpack 4/5 runtime capture, delayed readiness, bounded failure, envelope shape normalization, and no XHR fallback.
 - Page-api initialization tests MUST cover blank/wrong-origin preparation, same-origin pagination without reload, no-nav direct execution, navigation failure and deadline/cancellation checks; preparation time MUST reduce the subsequent request budget.
 - Order endpoint tests MUST distinguish a legitimate typed zero from absent fields。
 - `orders-contract.test.js` MUST assert the default payload is `orderType: 0, afterSaleType: 0`, every `ORDER_LIST_SCOPES` mapping, unknown scope → `E_USAGE`, and that a stray `params.orderType` is ignored。
-- `goods-response-shape.unit.test.js` and `promo-endpoint.unit.test.js` MUST distinguish absent/invalid required metrics from explicit zeros, empty collections and supported numeric aliases.
+- `test/adapter/goods-contract.test.js`, `test/adapter/promo-hourly-contract.test.js`, and `test/adapter/promo-money.test.js` MUST distinguish absent/invalid required metrics from explicit zeros, empty collections and supported numeric aliases.
 
 ## 7. Wrong vs Correct
 

@@ -127,7 +127,7 @@ run.js       → run（单次 MerchantSession 并发/串行执行多条查询计
 
 #### 3.4.1 浏览器 (`browser.js`)
 
-- `launchBrowser()`：统一使用 Patchright 内置 Chromium（`channel: 'chromium'`）；`withBrowser(options, fn)` 负责注册与关闭。
+- `launchBrowser()`：统一使用 Patchright 内置 Chromium（`channel: 'chromium'`）；`createLiveBrowserRuntime().withSession(options, fn)` 负责会话与关闭。
 - headless 使用 **Headless Consistency Profile**（ADR 0002）：由浏览器版本推导 UA，固定 viewport 1902×984、screen 1920×1080、DPR 1、`zh-CN`、`Asia/Shanghai`，只覆写 `outerWidth`、`outerHeight`、`availHeight` 三个 getter；`--headed` 保持桌面自然环境。
 - 人类行为模拟（`behavior-simulator.js`）只用于源商品抓取，`PDD_SCRAPE_SIMULATE=0` 关闭。
 
@@ -140,12 +140,12 @@ runEndpoint(page, SPEC, params, ctx)                  run-endpoint.js（共享 c
         fixture 模式：createFixtureEndpointTransport → 原始上游响应
         page-api：page-api-client.js（mms 页面内签名请求，不捕获 XHR）
         yingxiao-api：yingxiao-api-client.js（mms 免登换票 + 复用 mms 第一方 Anti-Content + context.request 直发推广网关，零 yingxiao 页面导航）
-        fetch / legacy：endpoint-attempt.js + xhr-collector.js（共享 endpoint-pages.js 预算裁剪导航 + trigger + 捕获）
+        非 page-api / yingxiao-api 策略在 live 传输层 fail-closed 返回 E_USAGE（无 XHR 回退）
     → interpretResponse(spec, …)                     response-interpreter.js：成功判定、限流识别、业务错误映射
     → spec.normalize(raw, params)                    形状校验与稳定结构
 ```
 
-- 策略由 `endpoint-strategy-resolver.js` 决定；`page-session.js` 的 `createPageSession()` 在同一规范化 URL 1 秒内重复导航时自动开 sibling page。
+- 策略由 `endpoint-strategy-resolver.js` 决定，仅接受显式 `page-api` / `yingxiao-api` 策略。
 - **endpoint spec**（`adapter/endpoints/*.js`）常用字段：`name`（同时是 fixture 文件名）、`readOnly`（显式只读标记，供会话级 singleflight 缓存按白名单启用）、`strategy`、`nav.url`、`apiUrl`、`buildPayload(params, ctx)`、`normalize(raw, params)`、`successRule`、`errorMap` / `errorMapper`、`fixtureListKey`、`fixtureVariantKey`。
 
 ```javascript
@@ -359,7 +359,6 @@ new PddCliError({ code: 'E_BUSINESS', message, hint, detail, exitCode: ExitCodes
 ### 10.2 兼容性边界
 
 - `goods.list` 按 `goods_id`、`goodsId`、`id` 顺序映射商品主键；库存匹配保留按 `goods_name` 回退，输出标签「按商品名匹配（一侧缺少商品 ID）」是预期的兼容结果。
-- `createPageSession()` 的 sibling page 机制避免页面复用漏掉 XHR，调用方不应绕过该 session。
 
 ---
 
