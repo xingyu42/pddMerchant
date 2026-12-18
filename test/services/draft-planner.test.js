@@ -13,50 +13,9 @@ import {
   reconcileDynamicTemplate,
   convergeDynamicProperties,
 } from '../../src/services/goods-publish/draft-planner.js';
+import { makeNormalizedCachedSource, makeRawPublishProperty } from '../helpers/goods-publish.js';
 
-function makeValidSource(overrides = {}) {
-  return {
-    goodsID: '123456',
-    goodsName: 'Pure Cotton Tee',
-    catID: 1003,
-    catID1: 1001,
-    catID2: 1002,
-    catID3: 1003,
-    sourceReferencePriceCents: 5900,
-    carousel: ['https://img.pddpic.com/carousel-1.jpg'],
-    skuDimensions: [
-      {
-        name: '颜色',
-        values: [
-          { id: '1', text: '白色' },
-          { id: '2', text: '黑色' },
-        ],
-      },
-    ],
-    skus: [
-      {
-        sourceSkuId: 'sku-w',
-        specValues: { 颜色: '白色' },
-        sourcePriceCents: 1470,
-        sourceNormalPriceCents: 2580,
-        stock: 10,
-        thumbUrl: 'https://img.pddpic.com/white.jpg',
-      },
-      {
-        sourceSkuId: 'sku-b',
-        specValues: { 颜色: '黑色' },
-        sourcePriceCents: 1600,
-        sourceNormalPriceCents: 2800,
-        stock: 0,
-        thumbUrl: 'https://img.pddpic.com/black.jpg',
-      },
-    ],
-    goodsProperties: [
-      { name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' },
-    ],
-    ...overrides,
-  };
-}
+const makeValidSource = (overrides = {}) => makeNormalizedCachedSource({ goodsName: 'Pure Cotton Tee', ...overrides });
 
 describe('draft-planner (pre-draft planning)', () => {
   describe('buildPricingPlan & validatePricingPlan', () => {
@@ -140,89 +99,16 @@ describe('draft-planner (pre-draft planning)', () => {
     });
 
     it.each([
-      {
-        label: 'reference price equal to max singlePrice',
-        patchPlan: { marketPrice: '28.00' },
-        expectedFragment: 'greater than max singlePrice',
-      },
-      {
-        label: 'reference price below max singlePrice',
-        patchPlan: { marketPrice: '27.99' },
-        expectedFragment: 'greater than max singlePrice',
-      },
-      {
-        label: 'reference price zero',
-        patchPlan: { marketPrice: '0.00' },
-        expectedFragment: 'must be positive',
-      },
-      {
-        label: 'groupPrice above singlePrice on SKU',
-        patchSource: {
-          skus: [
-            {
-              sourceSkuId: 'sku-bad',
-              specValues: { 颜色: '白色' },
-              sourcePriceCents: 2600,
-              sourceNormalPriceCents: 2500,
-              stock: 1,
-            },
-          ],
-        },
-        expectedFragment: 'groupPrice > singlePrice',
-      },
-      {
-        label: 'negative stock',
-        patchSource: {
-          skus: [
-            {
-              sourceSkuId: 'sku-bad',
-              specValues: { 颜色: '白色' },
-              sourcePriceCents: 1470,
-              sourceNormalPriceCents: 2580,
-              stock: -1,
-            },
-          ],
-        },
-        expectedFragment: 'stock missing',
-      },
-      {
-        label: 'duplicate multi-SKU specification combinations',
-        patchSource: {
-          skus: [
-            {
-              sourceSkuId: 'sku-1',
-              specValues: { 颜色: '白色' },
-              sourcePriceCents: 1470,
-              sourceNormalPriceCents: 2580,
-              stock: 1,
-            },
-            {
-              sourceSkuId: 'sku-2',
-              specValues: { 颜色: '白色' },
-              sourcePriceCents: 1470,
-              sourceNormalPriceCents: 2580,
-              stock: 2,
-            },
-          ],
-        },
-        expectedFragment: 'specification duplicate',
-      },
-      {
-        label: 'twoPiecesDiscount below 0.50',
-        constraints: { twoPiecesDiscount: 0.49 },
-        expectedFragment: 'twoPiecesDiscount',
-      },
-      {
-        label: 'twoPiecesDiscount above 0.99',
-        constraints: { twoPiecesDiscount: 1.0 },
-        expectedFragment: 'twoPiecesDiscount',
-      },
-      {
-        label: 'twoPiecesDiscount with non-0.01 step',
-        constraints: { twoPiecesDiscount: 0.885 },
-        expectedFragment: 'twoPiecesDiscount',
-      },
-    ])('rejects invalid pricing plan for $label', ({ patchPlan, patchSource, constraints, expectedFragment }) => {
+      ['reference price equal to max singlePrice', { patchPlan: { marketPrice: '28.00' } }, 'greater than max singlePrice'],
+      ['reference price below max singlePrice', { patchPlan: { marketPrice: '27.99' } }, 'greater than max singlePrice'],
+      ['reference price zero', { patchPlan: { marketPrice: '0.00' } }, 'must be positive'],
+      ['groupPrice above singlePrice on SKU', { patchSource: { skus: [{ sourceSkuId: 'sku-bad', specValues: { 颜色: '白色' }, sourcePriceCents: 2600, sourceNormalPriceCents: 2500, stock: 1 }] } }, 'groupPrice > singlePrice'],
+      ['negative stock', { patchSource: { skus: [{ sourceSkuId: 'sku-bad', specValues: { 颜色: '白色' }, sourcePriceCents: 1470, sourceNormalPriceCents: 2580, stock: -1 }] } }, 'stock missing'],
+      ['duplicate multi-SKU specification combinations', { patchSource: { skus: [{ sourceSkuId: 'sku-1', specValues: { 颜色: '白色' }, sourcePriceCents: 1470, sourceNormalPriceCents: 2580, stock: 1 }, { sourceSkuId: 'sku-2', specValues: { 颜色: '白色' }, sourcePriceCents: 1470, sourceNormalPriceCents: 2580, stock: 2 }] } }, 'specification duplicate'],
+      ['twoPiecesDiscount below 0.50', { constraints: { twoPiecesDiscount: 0.49 } }, 'twoPiecesDiscount'],
+      ['twoPiecesDiscount above 0.99', { constraints: { twoPiecesDiscount: 1.0 } }, 'twoPiecesDiscount'],
+      ['twoPiecesDiscount with non-0.01 step', { constraints: { twoPiecesDiscount: 0.885 } }, 'twoPiecesDiscount'],
+    ])('rejects invalid pricing plan for %s', (_label, { patchPlan, patchSource, constraints }, expectedFragment) => {
       const source = patchSource ? makeValidSource(patchSource) : makeValidSource();
       const plan = { ...buildPricingPlan(source), ...(patchPlan ?? {}) };
       const validation = validatePricingPlan(plan, constraints);
@@ -284,35 +170,14 @@ describe('draft-planner (pre-draft planning)', () => {
   });
 });
 
-function makeRawProp(id, pid, refPid, name, valueTexts, {
-  required = true,
-  important = false,
-  controlType = 1,
-  valueType = 0,
-  chooseMaxNum = 1,
-  omitValues = false,
-} = {}) {
-  return {
-    id,
-    pid,
-    ref_pid: refPid,
-    name_alias: name,
-    required,
-    is_important: important,
-    control_type: controlType,
-    value_type: valueType,
-    choose_max_num: chooseMaxNum,
-    ...(omitValues ? {} : {
-      values: valueTexts.map((text, index) => ({ vid: (id * 10) + index + 1, value: text })),
-    }),
-  };
+function makeRawProp(id, pid, refPid, name, valueTexts, { omitValues = false, ...opts } = {}) {
+  const raw = makeRawPublishProperty(id, pid, refPid, name, omitValues ? undefined : valueTexts, opts);
+  if (omitValues) delete raw.values;
+  return raw;
 }
 
 function makeTemplate(properties, { id = 9001, moduleId = 8001 } = {}) {
-  return {
-    id,
-    modules: [{ id: moduleId, propertys: properties }],
-  };
+  return { id, modules: [{ id: moduleId, propertys: properties }] };
 }
 
 describe('draft-planner (post-draft property planning & dynamic convergence)', () => {
@@ -464,35 +329,12 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
     });
 
     it.each([
-      {
-        label: 'unmapped required property',
-        template: makeTemplate([makeRawProp(1001, 2001, '101', '必填项', ['A'], { required: true, important: false })]),
-        sourceProps: [{ name: '其他', values: ['X'] }],
-        expectedIssue: 'required_property_unmapped',
-      },
-      {
-        label: 'unmapped important property',
-        template: makeTemplate([makeRawProp(1001, 2001, '101', '重要项', ['A'], { required: false, important: true })]),
-        sourceProps: [{ name: '其他', values: ['X'] }],
-        expectedIssue: 'important_property_unmapped',
-      },
-      {
-        label: 'atomic multi-value failure on required property when one value is missing',
-        template: makeTemplate([makeRawProp(1001, 2001, '101', '风格', ['休闲'], { required: true, chooseMaxNum: 2 })]),
-        sourceProps: [{ name: '风格', values: ['休闲', '不存在'], refPid: '101' }],
-        expectedIssue: 'required_property_unmapped',
-      },
-      {
-        label: 'duplicate template refPid fails closed on required property',
-        template: makeTemplate([
-          makeRawProp(1001, 2001, '101', 'A', ['1'], { required: true }),
-          makeRawProp(1002, 2002, '101', 'B', ['1'], { required: true }),
-        ]),
-        sourceProps: [{ name: 'A', values: ['1'], refPid: '101' }],
-        expectedIssue: 'required_property_unmapped',
-      },
-    ])('fails closed on $label', ({ template, sourceProps, expectedIssue }) => {
-      const result = buildInitialPropertyPlan(sourceProps, template);
+      ['unmapped required property', [makeRawProp(1001, 2001, '101', '必填项', ['A'], { required: true, important: false })], [{ name: '其他', values: ['X'] }], 'required_property_unmapped'],
+      ['unmapped important property', [makeRawProp(1001, 2001, '101', '重要项', ['A'], { required: false, important: true })], [{ name: '其他', values: ['X'] }], 'important_property_unmapped'],
+      ['atomic multi-value failure on required property when one value is missing', [makeRawProp(1001, 2001, '101', '风格', ['休闲'], { required: true, chooseMaxNum: 2 })], [{ name: '风格', values: ['休闲', '不存在'], refPid: '101' }], 'required_property_unmapped'],
+      ['duplicate template refPid fails closed on required property', [makeRawProp(1001, 2001, '101', 'A', ['1'], { required: true }), makeRawProp(1002, 2002, '101', 'B', ['1'], { required: true })], [{ name: 'A', values: ['1'], refPid: '101' }], 'required_property_unmapped'],
+    ])('fails closed on %s', (_label, props, sourceProps, expectedIssue) => {
+      const result = buildInitialPropertyPlan(sourceProps, makeTemplate(props));
       assert.equal(result.ok, false);
       assert.ok(result.issues.includes(expectedIssue));
       assert.deepEqual(result.plan, []);

@@ -481,7 +481,7 @@ describe('api-payload-builder buildApiEditPayload & validateDraftEditPayload rou
       { url: 'https://img.pddpic.com/carousel-2.jpg', width: 800, height: 800 },
     ];
 
-    const payload = buildApiEditPayload({
+    const basePayloadArgs = {
       draft: {
         goodsId: '1042058493807',
         goodsCommitId: '208700604622',
@@ -498,7 +498,8 @@ describe('api-payload-builder buildApiEditPayload & validateDraftEditPayload rou
       specResolution,
       uploadedCarousel,
       uploadedSkuPreviewPlan,
-    });
+    };
+    const payload = buildApiEditPayload(basePayloadArgs);
 
     assert.equal(payload.market_price, 5000);
     assert.equal(payload.market_price_in_yuan, '50.00');
@@ -513,22 +514,7 @@ describe('api-payload-builder buildApiEditPayload & validateDraftEditPayload rou
     assert.equal(payload.is_size_spec_sync_detail, 0);
 
     const payloadWithDisabledSizeSpec = buildApiEditPayload({
-      draft: {
-        goodsId: '1042058493807',
-        goodsCommitId: '208700604622',
-        catId: 15068,
-        catIds: [14966, 14994, 15068, 0],
-        cats: ['童装/婴儿装/亲子装', '套装', '套装', null],
-      },
-      source: { goodsName: '纯棉儿童短袖套装夏季款', catID: 15068 },
-      pricingPlan: { marketPrice: '50.00', skuPricing },
-      fullCountDiscountRate: 0.95,
-      costTemplateId: 545736332677433,
-      propertyPlan,
-      template: { propertysTid: 63525, specModule },
-      specResolution,
-      uploadedCarousel,
-      uploadedSkuPreviewPlan,
+      ...basePayloadArgs,
       sizeSpec: { sizeSpecId: 363859086, sizeParentSpecId: 1445193069 },
     });
     assert.equal(payloadWithDisabledSizeSpec.size_spec_id, 363859086);
@@ -862,70 +848,33 @@ describe('api-dynamic-properties readApiDynamicPropertyTemplate', () => {
     assert.equal(converged.diagnostics.added_count, 0);
   });
 
-  it('fails closed with dynamic_property_template_invalid on schema drift, template ID mismatch, invalid response, or request error', async () => {
-    const drifted = await readApiDynamicPropertyTemplate({
+  it.each([
+    ['schema drift', async () => ({ ok: true, propertysTid: 63525, properties: [{ ...baseTemplate.properties[0], required: false }] }), 'property_schema_drift'],
+    ['invalid response', async () => ({ success: false, result: null }), 'response_invalid'],
+    ['template ID mismatch', async () => ({ ok: true, propertysTid: 99999, properties: baseTemplate.properties }), 'template_id_mismatch'],
+    ['request error', async () => { throw new Error('network error'); }, 'request_failed'],
+  ])('fails closed with dynamic_property_template_invalid on %s', async (_label, fetchTemplateWithProperty, expectedReason) => {
+    const res = await readApiDynamicPropertyTemplate({
       catId: 15068,
       currentTemplate: baseTemplate,
       currentPlan: { plan: [] },
-      fetchTemplateWithProperty: async () => ({
-        ok: true,
-        propertysTid: 63525,
-        properties: [
-          {
-            ...baseTemplate.properties[0],
-            required: false,
-          },
-        ],
-      }),
+      fetchTemplateWithProperty,
     });
-    assert.equal(drifted.ok, false);
-    assert.deepEqual(drifted.issues, ['dynamic_property_template_invalid']);
-    assert.equal(drifted.diagnostics.reason, 'property_schema_drift');
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.issues, ['dynamic_property_template_invalid']);
+    assert.equal(res.diagnostics.reason, expectedReason);
+  });
 
-    const malformed = await readApiDynamicPropertyTemplate({
+  it.each([
+    new PddCliError({ code: 'E_RATE_LIMIT', exitCode: ExitCodes.RATE_LIMIT, message: 'rate limited' }),
+    new PddCliError({ code: 'E_AUTH_EXPIRED', exitCode: ExitCodes.AUTH, message: 'expired' }),
+    new PddCliError({ code: 'E_TIMEOUT', exitCode: ExitCodes.NETWORK, message: 'timeout' }),
+    new DOMException('cancelled', 'AbortError'),
+  ])('rethrows fatal request error %o without wrapping', async (error) => {
+    await assert.rejects(readApiDynamicPropertyTemplate({
       catId: 15068,
       currentTemplate: baseTemplate,
-      currentPlan: { plan: [] },
-      fetchTemplateWithProperty: async () => ({ success: false, result: null }),
-    });
-    assert.equal(malformed.ok, false);
-    assert.deepEqual(malformed.issues, ['dynamic_property_template_invalid']);
-    assert.equal(malformed.diagnostics.reason, 'response_invalid');
-
-    const mismatchId = await readApiDynamicPropertyTemplate({
-      catId: 15068,
-      currentTemplate: baseTemplate,
-      currentPlan: { plan: [] },
-      fetchTemplateWithProperty: async () => ({
-        ok: true,
-        propertysTid: 99999,
-        properties: baseTemplate.properties,
-      }),
-    });
-    assert.equal(mismatchId.ok, false);
-    assert.deepEqual(mismatchId.issues, ['dynamic_property_template_invalid']);
-    assert.equal(mismatchId.diagnostics.reason, 'template_id_mismatch');
-
-    for (const error of [
-      new PddCliError({ code: 'E_RATE_LIMIT', exitCode: ExitCodes.RATE_LIMIT, message: 'rate limited' }),
-      new PddCliError({ code: 'E_AUTH_EXPIRED', exitCode: ExitCodes.AUTH, message: 'expired' }),
-      new PddCliError({ code: 'E_TIMEOUT', exitCode: ExitCodes.NETWORK, message: 'timeout' }),
-      new DOMException('cancelled', 'AbortError'),
-    ]) {
-      await assert.rejects(readApiDynamicPropertyTemplate({
-        catId: 15068,
-        currentTemplate: baseTemplate,
-        fetchTemplateWithProperty: async () => { throw error; },
-      }), (err) => err === error);
-    }
-
-    const failedReq = await readApiDynamicPropertyTemplate({
-      catId: 15068,
-      currentTemplate: baseTemplate,
-      currentPlan: { plan: [] },
-      fetchTemplateWithProperty: async () => { throw new Error('network error'); },
-    });
-    assert.equal(failedReq.ok, false);
-    assert.equal(failedReq.diagnostics.reason, 'request_failed');
+      fetchTemplateWithProperty: async () => { throw error; },
+    }), (err) => err === error);
   });
 });
