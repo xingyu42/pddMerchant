@@ -1,6 +1,6 @@
 import { PDD_HOME } from '../auth-state.js';
 import { ExitCodes, PddCliError, responseShapeError } from '../../infra/errors.js';
-import { isSuccessfulResponse, mapWriteBusinessError, WRITE_SUCCESS_RULE } from '../response-interpreter.js';
+import { isSuccessfulResponse, mapWriteBusinessError, normalizeWriteResult, WRITE_SUCCESS_RULE } from '../response-interpreter.js';
 
 function isCount(value) {
   return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
@@ -105,10 +105,7 @@ export const GOODS_UPDATE_STATUS = {
   name: 'goods.update.status',
   apiUrl: resolveGoodsStatusApiUrl,
   buildPayload: (params = {}) => ({ goodsId: params.goods_id }),
-  normalize: (raw) => ({
-    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    raw,
-  }),
+  normalize: normalizeWriteResult,
 };
 
 function normalizeBatchWriteResult(raw) {
@@ -152,8 +149,5 @@ export const GOODS_UPDATE_TITLE = {
   buildPayload: (params) => ({
     goods_id2_name: { [String(params.goods_id)]: params.title },
   }),
-  normalize: (raw) => ({
-    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    raw,
-  }),
+  normalize: normalizeWriteResult,
 };

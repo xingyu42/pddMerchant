@@ -1,14 +1,14 @@
 import { hasPasswordCredential, loadPasswordCredential, savePasswordCredential, deletePasswordCredential } from '../adapter/password-credential.js';
 import { loadAuthState } from '../adapter/auth-state.js';
 import { assertAuthTask, assertMerchantVerified } from '../infra/auth-task.js';
-import { getAccountById, getCredential, getReloginState, putReloginState,
+import { requireMerchantAccount, getCredential, getReloginState, putReloginState,
   ensureOpenPendingAction, resolveOpenPendingActions, listPendingActions } from '../infra/account-store.js';
 import { transaction, isInTransaction } from '../infra/db.js';
 import { assertLeaseOwner } from '../infra/leases.js';
 import { getLogger } from '../infra/logger.js';
 import { getMasterKey } from '../infra/master-key.js';
 import { isoToLocalDateTime } from '../infra/units.js';
-import { PddCliError, ExitCodes, authHumanRequired, reloginBlocked, reloginFailed, passwordLoginFormChanged } from '../infra/errors.js';
+import { PddCliError, ExitCodes, authHumanRequired, reloginBlocked, reloginFailed, passwordLoginFormChanged, runStorageOperation } from '../infra/errors.js';
 
 const DEFAULT_PASSWORD_RELOGIN_MIN_INTERVAL_MS = 1_800_000;
 const CHALLENGES = new Set(['sms', 'slider', 'click', 'risk_confirm', 'unknown']);
@@ -22,22 +22,13 @@ const OUTCOMES = Object.freeze({
   verify_failed: { status: 'available', reason: 'verify_failed' },
 });
 
+const RELOGIN_STORE_ERROR = Object.freeze({ code: 'E_AUTH_ACCOUNT_SAVE_FAILED', message: '账号重登状态存储暂不可用', exitCode: ExitCodes.AUTH });
+
 function write(callback) {
-  try {
-    return isInTransaction() ? callback() : transaction(callback);
-  } catch (error) {
-    if (error instanceof PddCliError) throw error;
-    throw new PddCliError({ code: 'E_AUTH_ACCOUNT_SAVE_FAILED', message: '账号重登状态存储暂不可用', exitCode: ExitCodes.AUTH });
-  }
+  return runStorageOperation(() => (isInTransaction() ? callback() : transaction(callback)), RELOGIN_STORE_ERROR);
 }
 
-function merchantAccount(accountId) {
-  const account = getAccountById(accountId);
-  if (!account || account.kind !== 'merchant') {
-    throw new PddCliError({ code: 'E_ACCOUNT_NOT_FOUND', message: '商家账号不存在', exitCode: ExitCodes.USAGE });
-  }
-  return account;
-}
+const merchantAccount = requireMerchantAccount;
 
 function updateState(accountId, changes) {
   const previous = getReloginState(accountId);

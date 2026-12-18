@@ -24,3 +24,15 @@ export function assertValidStorageState(storageState, { required = false } = {})
     throw browserRuntimeError('snapshot_shape_invalid');
   }
 }
+
+export async function runWithOptionalSession(openSession, optionsOrFn, maybeFn, onClose = (session) => session.close()) {
+  const hasOptions = typeof optionsOrFn !== 'function';
+  const options = hasOptions ? (optionsOrFn ?? {}) : {};
+  const fn = hasOptions ? maybeFn : optionsOrFn;
+  const session = await openSession(options);
+  try {
+    return await fn(session);
+  } finally {
+    await onClose(session);
+  }
+}

@@ -1,23 +1,11 @@
-import { getAccountById, getCredential, putCredential, deleteCredential } from '../infra/account-store.js';
+import { requireMerchantAccount, getCredential, putCredential, deleteCredential } from '../infra/account-store.js';
 import { aad, seal, open } from '../infra/secret-box.js';
 import { getMasterKey } from '../infra/master-key.js';
-import { PddCliError, ExitCodes, secretDecryptFailed } from '../infra/errors.js';
+import { PddCliError, ExitCodes, runStorageOperation, secretDecryptFailed } from '../infra/errors.js';
 
-function credentialOperation(callback) {
-  try { return callback(); }
-  catch (error) {
-    if (error instanceof PddCliError) throw error;
-    throw new PddCliError({ code: 'E_AUTH_ACCOUNT_SAVE_FAILED', message: '密码凭据存储暂不可用', exitCode: ExitCodes.AUTH });
-  }
-}
-
-function merchantAccount(accountId) {
-  const account = getAccountById(accountId);
-  if (!account || account.kind !== 'merchant') {
-    throw new PddCliError({ code: 'E_ACCOUNT_NOT_FOUND', message: '商家账号不存在', exitCode: ExitCodes.USAGE });
-  }
-  return account;
-}
+const CREDENTIAL_STORE_ERROR = Object.freeze({ code: 'E_AUTH_ACCOUNT_SAVE_FAILED', message: '密码凭据存储暂不可用', exitCode: ExitCodes.AUTH });
+const credentialOperation = (callback) => runStorageOperation(callback, CREDENTIAL_STORE_ERROR);
+const merchantAccount = requireMerchantAccount;
 
 function validText(value) {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 128;

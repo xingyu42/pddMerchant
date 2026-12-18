@@ -60,17 +60,21 @@ function renderHints(hints, useColor) {
   return out;
 }
 
+function appendDiagnosticsFooter(lines, diag, useColor) {
+  const issueLines = renderIssues(diag?.issues, useColor);
+  if (issueLines.length > 0) lines.push('', ...issueLines);
+  const hintLines = renderHints(diag?.hints, useColor);
+  if (hintLines.length > 0) lines.push('', ...hintLines);
+  return lines.join('\n');
+}
+
 export function renderSingleDashboard(envelope, { useColor }) {
   const diag = envelope.data;
   const title = String(envelope.command).replace(/^diagnose\./, '');
   const lines = [renderHeader(title, diag, useColor), ...renderHeadline(diag)];
   const details = renderDetails(diag?.detail, useColor);
   if (details) lines.push('', details);
-  const issueLines = renderIssues(diag?.issues, useColor);
-  if (issueLines.length > 0) lines.push('', ...issueLines);
-  const hintLines = renderHints(diag?.hints, useColor);
-  if (hintLines.length > 0) lines.push('', ...hintLines);
-  return lines.join('\n');
+  return appendDiagnosticsFooter(lines, diag, useColor);
 }
 
 export function renderShopDashboard(envelope, { useColor }) {
@@ -83,11 +87,7 @@ export function renderShopDashboard(envelope, { useColor }) {
     if (details) lines.push(details);
   }
   if (diag?.compare) lines.push('', renderComparison(diag.compare, useColor));
-  const issueLines = renderIssues(diag?.issues, useColor);
-  if (issueLines.length > 0) lines.push('', ...issueLines);
-  const hintLines = renderHints(diag?.hints, useColor);
-  if (hintLines.length > 0) lines.push('', ...hintLines);
-  return lines.join('\n');
+  return appendDiagnosticsFooter(lines, diag, useColor);
 }
 
 function renderComparison(comparison, useColor) {

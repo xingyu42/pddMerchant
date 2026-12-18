@@ -308,3 +308,12 @@ export function errorToEnvelope(command, err, meta = {}) {
     },
   };
 }
+
+export function runStorageOperation(callback, errorSpec) {
+  try {
+    return callback();
+  } catch (error) {
+    if (error instanceof PddCliError) throw error;
+    throw new PddCliError(errorSpec);
+  }
+}

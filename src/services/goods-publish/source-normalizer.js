@@ -1,5 +1,5 @@
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
-import { parseYuanToFen } from '../../infra/units.js';
+import { isRecord, parseYuanToFen } from '../../infra/units.js';
 import { resolvePreviewColorDimension } from '../../adapter/goods-publish/draft-contract.js';
 import { normalizeTemplateText } from '../../adapter/goods-publish/property-template.js';
 
@@ -41,9 +41,7 @@ const MAX_VALUES_PER_DIMENSION = 200;
 const MAX_SOURCE_SKUS = 500;
 const MAX_THUMB_URL_LENGTH = 2048;
 
-export function asObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null;
-}
+export const asObject = (value) => (isRecord(value) ? value : null);
 
 function parseInteger(value) {
   if (typeof value === 'string') {

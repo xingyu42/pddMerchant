@@ -13,7 +13,10 @@ import { PddCliError, ExitCodes } from '../../src/infra/errors.js';
 import { createCliSandbox, runtimeConfig } from '../helpers/isolated-cli.js';
 import { createFactFixtures } from '../fixtures/test-data.js';
 
-vi.mock('../../src/adapter/page-api-client.js', () => ({ executePageApiRequest: vi.fn() }));
+vi.mock('../../src/adapter/page-api-client.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  executePageApiRequest: vi.fn(),
+}));
 
 let sandbox;
 let ctx;

@@ -1,16 +1,14 @@
 import { all, run, transaction } from './db.js';
 import { getAccountById } from './account-store.js';
-import { accountNotFound, PddCliError, ExitCodes } from './errors.js';
+import { accountNotFound, ExitCodes, runStorageOperation } from './errors.js';
+
+const COST_STORE_ERROR = Object.freeze({ code: 'E_COST_STORE_IO', message: '商品成本存储暂不可用', exitCode: ExitCodes.GENERAL });
 
 // insurance_fen 列已停用：保留在表中（不升级 user_version），不读不写，插入时取默认值 0。
 const MONEY_COLUMNS = ['purchase_fen', 'packaging_fen', 'courier_fen', 'technical_service_fen'];
 
 function storageOperation(callback) {
-  try { return callback(); }
-  catch (error) {
-    if (error instanceof PddCliError) throw error;
-    throw new PddCliError({ code: 'E_COST_STORE_IO', message: '商品成本存储暂不可用', exitCode: ExitCodes.GENERAL });
-  }
+  return runStorageOperation(callback, COST_STORE_ERROR);
 }
 
 function assertMerchant(accountId) {

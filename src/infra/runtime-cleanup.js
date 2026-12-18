@@ -17,11 +17,8 @@ async function runSingleHook(hook, options) {
   }
 }
 
-/** Run all registered closeAll hooks concurrently within an optional timeout budget. */
-export async function runCloseAllHooks({ timeoutMs = 5000 } = {}) {
-  if (hooks.size === 0) return;
-  const snapshot = [...hooks];
-  const pending = Promise.allSettled(snapshot.map((hook) => runSingleHook(hook, { timeoutMs })));
+/** Await a promise up to timeoutMs (unreffed timer); resolves when either settles first. */
+export async function awaitWithTimeout(pending, timeoutMs) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     await pending;
     return;
@@ -38,4 +35,11 @@ export async function runCloseAllHooks({ timeoutMs = 5000 } = {}) {
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/** Run all registered closeAll hooks concurrently within an optional timeout budget. */
+export async function runCloseAllHooks({ timeoutMs = 5000 } = {}) {
+  if (hooks.size === 0) return;
+  const snapshot = [...hooks];
+  await awaitWithTimeout(Promise.allSettled(snapshot.map((hook) => runSingleHook(hook, { timeoutMs }))), timeoutMs);
 }

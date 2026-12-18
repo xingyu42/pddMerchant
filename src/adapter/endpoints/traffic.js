@@ -1,24 +1,15 @@
 import { PDD_HOME } from '../auth-state.js';
 import { responseShapeError } from '../../infra/errors.js';
 import { toFiniteNumber } from '../../infra/units.js';
-import { assertNoPua, isCalendarDate, pickFields, requireFields, resultObject } from './_shared.js';
+import { projectCheckedRow, requireCalendarDate, requireFields, resultObject } from './_shared.js';
 
 const FLOW_FIELDS = ['uv', 'pv', 'guv', 'gpv', 'payOrdrUsrCnt', 'payOrdrCnt', 'payOrdrAmt', 'payUvRto', 'payOrdrAup', 'uvCfmVal'];
 const FLOW_METRIC_FIELDS = FLOW_FIELDS.flatMap((key) => [key, `${key}1dPln`, `${key}1dOst`]);
 const GOODS_FIELDS = ['goodsUv', 'goodsPv', 'goodsFavCnt', 'ordrCrtUsrCnt', 'ordrVstrRto', 'goodsVcr',
   'payOrdrRto', 'payOrdrCnt', 'payOrdrGoodsQty', 'payOrdrUsrCnt', 'payOrdrAmt', 'cnsltUsrQty'];
 
-function requireDate(value, endpoint) {
-  if (!isCalendarDate(value)) throw responseShapeError(endpoint, 'YYYY-MM-DD date');
-  return value;
-}
-
-// Only numeric fields (and goodsId) are checked for obfuscated-font glyphs; free text such as goodsName may legitimately contain PUA chars.
-function project(row, fields, numericFields, endpoint) {
-  requireFields(row, [], endpoint, 'row object');
-  assertNoPua(row, numericFields, '明文流量接口已变化，请核验平台接口');
-  return pickFields(row, fields);
-}
+const PUA_HINT = '明文流量接口已变化，请核验平台接口';
+const project = (row, fields, numericFields, endpoint) => projectCheckedRow(row, fields, numericFields, endpoint, PUA_HINT);
 
 function endpoint(name, apiUrl, normalize, buildPayload) {
   return { name, readOnly: true, apiUrl, nav: { url: PDD_HOME }, strategy: 'page-api',
@@ -28,14 +19,14 @@ function endpoint(name, apiUrl, normalize, buildPayload) {
 
 export const TRAFFIC_READY_TIME = endpoint('traffic.readyTime', '/sydney/api/mallFlow/queryMallFlowOverViewReadyTime',
   (raw) => {
-    return requireDate(raw?.result, 'traffic.readyTime');
+    return requireCalendarDate(raw?.result, 'traffic.readyTime');
   }, () => ({}));
 
 export const TRAFFIC_OVERVIEW = endpoint('traffic.overviewList', '/sydney/api/mallFlow/queryMallFlowOverViewList',
   (raw) => {
     if (!Array.isArray(raw?.result)) throw responseShapeError('traffic.overviewList', 'result array');
     return raw.result.map((row) => {
-      requireDate(row?.statDate, 'traffic.overviewList');
+      requireCalendarDate(row?.statDate, 'traffic.overviewList');
       return project(row, ['statDate', ...FLOW_METRIC_FIELDS], FLOW_METRIC_FIELDS, 'traffic.overviewList');
     });
   }, ({ beginDate, endDate }) => ({ beginDate, endDate }));

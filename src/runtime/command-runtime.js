@@ -6,6 +6,7 @@ import { createCandidateSeal } from '../infra/candidate-seal.js';
 import { SCRAPE_COOLDOWN_PATH } from '../infra/paths.js';
 import { createScrapeCooldown } from '../infra/scrape-cooldown.js';
 import { registerCloseAllHook } from '../infra/runtime-cleanup.js';
+import { runWithOptionalSession } from '../adapter/browser-validation.js';
 import { createCommandEndpointClient, createEndpointRuntimeState } from '../adapter/endpoint-client.js';
 import { parseRuntimeEnv } from './env.js';
 import { loadRuntimeBundle } from './load-bundle.js';
@@ -31,18 +32,15 @@ function createScopedBrowserPort(parentBrowser) {
     return session;
   }
 
-  async function withSession(optionsOrFn, maybeFn) {
-    const hasOptions = typeof optionsOrFn !== 'function';
-    const options = hasOptions ? (optionsOrFn ?? {}) : {};
-    const fn = hasOptions ? maybeFn : optionsOrFn;
-    const session = await openSession(options);
-    try {
-      return await fn(session);
-    } finally {
+  const withSession = (optionsOrFn, maybeFn) => runWithOptionalSession(
+    openSession,
+    optionsOrFn,
+    maybeFn,
+    (session) => {
       scopedSessions.delete(session);
-      await session.close().catch(() => {});
-    }
-  }
+      return session.close().catch(() => {});
+    },
+  );
 
   async function closeAll() {
     const pending = [...scopedSessions];

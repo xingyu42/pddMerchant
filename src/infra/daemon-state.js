@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { acquireLease, isLeaseStale, renewLease } from './leases.js';
 import { hostname } from 'node:os';
-import { PddCliError, ExitCodes } from './errors.js';
+import { PddCliError, ExitCodes, runStorageOperation } from './errors.js';
+
+const DAEMON_STORE_ERROR = Object.freeze({ code: 'E_AUTH_STATE_IO', message: 'daemon 状态存储暂不可用', exitCode: ExitCodes.AUTH });
 
 export const DAEMON_LEASE = Object.freeze({ scope: 'daemon', key: 'main', ttlMs: 90_000, heartbeatMs: 30_000 });
 const META_KEYS = new Set(['daemon_last_patrol_at', 'daemon_console_url']);
@@ -18,11 +20,7 @@ export function daemonBrowserOwnerTag(owner) {
 }
 
 function storageOperation(callback) {
-  try { return callback(); }
-  catch (error) {
-    if (error instanceof PddCliError) throw error;
-    throw new PddCliError({ code: 'E_AUTH_STATE_IO', message: 'daemon 状态存储暂不可用', exitCode: ExitCodes.AUTH });
-  }
+  return runStorageOperation(callback, DAEMON_STORE_ERROR);
 }
 
 function write(callback) {

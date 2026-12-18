@@ -5,6 +5,13 @@ const SUCCESS_BUSINESS_CODES = new Set([0, 1000000]);
 // 写接口：success 标记或成功码任一成立即成功。
 export const WRITE_SUCCESS_RULE = Object.freeze({ mode: 'flag-or-code' });
 
+export function normalizeWriteResult(raw) {
+  return {
+    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
+    raw,
+  };
+}
+
 function businessFields(raw) {
   return { code: raw?.error_code ?? raw?.errorCode, message: raw?.error_msg ?? raw?.errorMsg };
 }

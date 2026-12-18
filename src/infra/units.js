@@ -109,3 +109,15 @@ export function percentile(sorted, percent) {
   if (lo === hi) return sorted[lo];
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo);
 }
+
+// 非 null、非数组的普通对象容器判断
+export function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// 纯对象判断（原型为 Object.prototype 或 null）
+export function isPlainObject(value) {
+  if (!value || typeof value !== 'object') return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}

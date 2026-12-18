@@ -20,8 +20,7 @@ export const AFTER_SALES_QUALITY_REPORT = defineReport({
   },
 });
 
-export const SALE_QUALITY_SNAPSHOT_FIELDS = Object.freeze([
-  'stat_date',
+const SALE_QUALITY_COMMON_FIELDS = Object.freeze([
   'refund_order_count_1d',
   'refund_amount_1d_yuan',
   'refund_rate_30d_pct',
@@ -34,6 +33,11 @@ export const SALE_QUALITY_SNAPSHOT_FIELDS = Object.freeze([
   'avg_refund_duration_30d_days',
   'return_refund_self_duration_30d_days',
   'refund_only_self_duration_30d_days',
+]);
+
+export const SALE_QUALITY_SNAPSHOT_FIELDS = Object.freeze([
+  'stat_date',
+  ...SALE_QUALITY_COMMON_FIELDS,
   'peer_excellent_refund_duration_30d_days',
   'peer_pass_refund_duration_30d_days',
   'peer_refund_duration_rank_30d_pct',
@@ -46,18 +50,7 @@ export const SALE_QUALITY_TREND_SUMMARY_FIELDS = Object.freeze([
 
 export const SALE_QUALITY_TREND_ITEM_FIELDS = Object.freeze([
   'date',
-  'refund_order_count_1d',
-  'refund_amount_1d_yuan',
-  'refund_rate_30d_pct',
-  'quality_refund_count_30d',
-  'quality_refund_rate_30d_pct',
-  'dispute_refund_count_30d',
-  'dispute_refund_rate_30d_pct',
-  'platform_intervention_count_30d',
-  'platform_intervention_rate_30d_pct',
-  'avg_refund_duration_30d_days',
-  'return_refund_self_duration_30d_days',
-  'refund_only_self_duration_30d_days',
+  ...SALE_QUALITY_COMMON_FIELDS,
 ]);
 
 export const SALE_QUALITY_TOP_GOODS_FIELDS = Object.freeze([

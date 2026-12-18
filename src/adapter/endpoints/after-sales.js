@@ -1,5 +1,6 @@
 import { PDD_HOME } from '../auth-state.js';
 import { responseShapeError } from '../../infra/errors.js';
+import { isPlainObject } from '../../infra/units.js';
 import { resultObject } from './_shared.js';
 
 export const AFTER_SALES_PAGE_SIZE = 100;
@@ -40,12 +41,6 @@ export const AFTER_SALES_LIST = {
     return { total: result.total, items: result.list };
   },
 };
-
-function isPlainObject(value) {
-  if (!value || typeof value !== 'object') return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
 
 export const AFTER_SALES_PARAMS = {
   name: 'after_sales.params',

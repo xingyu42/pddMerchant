@@ -2,7 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { get, run, transaction } from '../infra/db.js';
 import { getAccountById } from '../infra/account-store.js';
 import { getDaemonMeta, readDaemonLease } from '../infra/daemon-state.js';
-import { PddCliError, ExitCodes, daemonNotRunning } from '../infra/errors.js';
+import { PddCliError, ExitCodes, daemonNotRunning, runStorageOperation } from '../infra/errors.js';
+
+const CONSOLE_AUTH_STORE_ERROR = Object.freeze({ code: 'E_AUTH_STATE_IO', message: '控制台鉴权存储暂不可用', exitCode: ExitCodes.AUTH });
 import { toConsoleLinkView } from './views/console.js';
 
 function hash(consoleToken) {
@@ -10,11 +12,7 @@ function hash(consoleToken) {
 }
 
 function storageOperation(callback) {
-  try { return callback(); }
-  catch (error) {
-    if (error instanceof PddCliError) throw error;
-    throw new PddCliError({ code: 'E_AUTH_STATE_IO', message: '控制台鉴权存储暂不可用', exitCode: ExitCodes.AUTH });
-  }
+  return runStorageOperation(callback, CONSOLE_AUTH_STORE_ERROR);
 }
 
 function linkFailure(expired = false) {

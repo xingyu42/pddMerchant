@@ -183,18 +183,20 @@ function attemptLiveOnce(meta, params, ctx) {
   });
 }
 
+function missingPageOrSpecError() {
+  return new PddCliError({
+    code: 'E_USAGE',
+    message: 'EndpointClient.execute: page and spec are required',
+    exitCode: ExitCodes.USAGE,
+  });
+}
+
 export function createLiveEndpointTransport() {
   return {
     requiresPage: true,
     skipRateLimit: false,
     async send(spec, params = {}, ctx = {}) {
-      if (!ctx.page) {
-        throw new PddCliError({
-          code: 'E_USAGE',
-          message: 'EndpointClient.execute: page and spec are required',
-          exitCode: ExitCodes.USAGE,
-        });
-      }
+      if (!ctx.page) throw missingPageOrSpecError();
       const attemptCtx = {
         ...ctx,
         log: ctx.log ?? getLogger(),
@@ -284,13 +286,7 @@ export class EndpointClient {
     const page = ctx.page;
     const log = ctx.log ?? getLogger();
 
-    if (!meta || (this._requirePage && !page)) {
-      throw new PddCliError({
-        code: 'E_USAGE',
-        message: 'EndpointClient.execute: page and spec are required',
-        exitCode: ExitCodes.USAGE,
-      });
-    }
+    if (!meta || (this._requirePage && !page)) throw missingPageOrSpecError();
 
     const startedAt = this._now();
 

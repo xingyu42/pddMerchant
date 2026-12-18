@@ -2,6 +2,7 @@ import {
   browserRuntimeError,
   assertValidOwnerTag,
   assertValidStorageState,
+  runWithOptionalSession,
 } from '../browser-validation.js';
 
 function makeFixturePage(context) {
@@ -74,18 +75,6 @@ async function openFixtureSession({ headed = false, storageState, ownerTag } = {
   return session;
 }
 
-async function runFixtureWithSession(openSession, optionsOrFn, maybeFn) {
-  const hasOptions = typeof optionsOrFn !== 'function';
-  const options = hasOptions ? (optionsOrFn ?? {}) : {};
-  const fn = hasOptions ? maybeFn : optionsOrFn;
-  const session = await openSession(options);
-  try {
-    return await fn(session);
-  } finally {
-    await session.close();
-  }
-}
-
 async function deriveFixtureConsumerContext(state, session, { storageState } = {}) {
   resolveFixtureRecord(state.sessionRecords, session);
   assertValidStorageState(storageState);
@@ -125,7 +114,7 @@ export function createFixtureBrowserRuntime({ available = true } = {}) {
 
   return Object.freeze({
     checkAvailability: async () => ({ ok: Boolean(available), detail: { fixture: true } }),
-    withSession: (optionsOrFn, maybeFn) => runFixtureWithSession(openSession, optionsOrFn, maybeFn),
+    withSession: (optionsOrFn, maybeFn) => runWithOptionalSession(openSession, optionsOrFn, maybeFn),
     openSession,
     deriveConsumerContext: (session, opts) => deriveFixtureConsumerContext(state, session, opts),
     reclaimOrphans: async () => 0,

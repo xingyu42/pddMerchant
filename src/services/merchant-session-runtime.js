@@ -464,7 +464,7 @@ function buildQueryCtx(state, subOpts, { page, mallCtx, warnings, correlationId,
   };
 }
 
-export async function executeSessionQuery(state, spec, subOpts = {}, runOptions = {}) {
+function assertSessionOpen(state) {
   if (state.closed) {
     throw new PddCliError({
       code: 'E_CONFIG_INVALID',
@@ -472,6 +472,10 @@ export async function executeSessionQuery(state, spec, subOpts = {}, runOptions 
       exitCode: ExitCodes.GENERAL,
     });
   }
+}
+
+export async function executeSessionQuery(state, spec, subOpts = {}, runOptions = {}) {
+  assertSessionOpen(state);
   const isolatedPage = Boolean(runOptions.isolatedPage) && state.mode === 'live';
   const queryWarnings = runOptions.warnings ?? state.runtime.warnings;
   const correlationId = runOptions.correlationId ?? state.runtime.correlationId;
@@ -599,13 +603,7 @@ function launchConcurrentQuery(state, query, position, resultsByIndex, inFlight)
 }
 
 export async function executeSessionPlan(state, plan, options = {}) {
-  if (state.closed) {
-    throw new PddCliError({
-      code: 'E_CONFIG_INVALID',
-      message: 'MerchantSession 已关闭，无法继续执行查询',
-      exitCode: ExitCodes.GENERAL,
-    });
-  }
+  assertSessionOpen(state);
   const concurrency = Math.min(
     MAX_RUN_CONCURRENCY,
     Math.max(1, Number.isInteger(plan?.concurrency) ? plan.concurrency : DEFAULT_RUN_CONCURRENCY),

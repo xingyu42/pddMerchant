@@ -2,11 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { getLogger } from '../infra/logger.js';
 import { daemonBrowserDbPrefix } from '../infra/daemon-state.js';
-import { registerCloseAllHook } from '../infra/runtime-cleanup.js';
+import { awaitWithTimeout, registerCloseAllHook } from '../infra/runtime-cleanup.js';
 import {
   browserRuntimeError,
   assertValidOwnerTag,
   assertValidStorageState,
+  runWithOptionalSession,
 } from './browser-validation.js';
 
 const DEFAULT_VIEWPORT = Object.freeze({ width: 1902, height: 984 });
@@ -199,23 +200,7 @@ async function closeBrowserResources(browser, { closingSet, profileMap, onAfterC
 }
 
 async function settleWithTimeout(tasks, timeoutMs) {
-  const pending = Promise.allSettled(tasks);
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    await pending;
-    return;
-  }
-  let timer = null;
-  try {
-    await Promise.race([
-      pending,
-      new Promise((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  await awaitWithTimeout(Promise.allSettled(tasks), timeoutMs);
 }
 
 async function openBrowserWithProfile({ headed = false, storageState, ownerTag } = {}, deps = {}) {
@@ -428,16 +413,10 @@ async function openLiveBrowserSession(options, state, deps) {
 }
 
 async function runLiveWithSession(openSession, optionsOrFn, maybeFn, onCleanupError) {
-  const hasOptions = typeof optionsOrFn !== 'function';
-  const options = hasOptions ? (optionsOrFn ?? {}) : {};
-  const fn = hasOptions ? maybeFn : optionsOrFn;
-  const session = await openSession(options);
-  try {
-    return await fn(session);
-  } finally {
+  return runWithOptionalSession(openSession, optionsOrFn, maybeFn, async (session) => {
     try { await session.close(); }
     catch (err) { onCleanupError(err); }
-  }
+  });
 }
 
 async function closeAllLiveSessions(state, timeoutMs) {

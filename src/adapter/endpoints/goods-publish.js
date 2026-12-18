@@ -4,7 +4,7 @@ import {
   extractSavedTemplateProperties,
   normalizeGoodsPropertyTemplate,
 } from '../goods-publish/property-template.js';
-import { isSuccessfulResponse, mapWriteBusinessError, WRITE_SUCCESS_RULE } from '../response-interpreter.js';
+import { isSuccessfulResponse, mapWriteBusinessError, normalizeWriteResult, WRITE_SUCCESS_RULE } from '../response-interpreter.js';
 
 function requireParamValue(value, field, endpoint) {
   const text = value == null ? '' : String(value).trim();
@@ -258,10 +258,7 @@ export const GOODS_PUBLISH_EDIT_DRAFT = {
   nav: { url: PDD_HOME },
   apiUrl: '/glide/mms/goodsCommit/action/edit',
   buildPayload: (params = {}) => params.payload ?? {},
-  normalize: (raw) => ({
-    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    raw,
-  }),
+  normalize: normalizeWriteResult,
   successRule: WRITE_SUCCESS_RULE,
   errorMapper: mapPublishBusinessError,
 };
@@ -303,10 +300,7 @@ export const GOODS_PUBLISH_SAVE_DECORATION = {
     goods_commit_id: params.goods_commit_id ?? params.goodsCommitId,
     decoration_floor_list: params.decoration_floor_list ?? params.floor_list ?? [],
   }),
-  normalize: (raw) => ({
-    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    raw,
-  }),
+  normalize: normalizeWriteResult,
   successRule: WRITE_SUCCESS_RULE,
   errorMapper: mapPublishBusinessError,
 };
@@ -342,10 +336,7 @@ export const GOODS_PUBLISH_SUBMIT = {
     goods_commit_id: params.goods_commit_id ?? params.goodsCommitId,
     goods_id: params.goods_id ?? params.goodsId,
   }),
-  normalize: (raw) => ({
-    success: isSuccessfulResponse(raw, WRITE_SUCCESS_RULE),
-    raw,
-  }),
+  normalize: normalizeWriteResult,
   successRule: WRITE_SUCCESS_RULE,
   errorMapper: mapPublishSubmitError,
 };

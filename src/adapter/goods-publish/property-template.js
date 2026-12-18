@@ -1,11 +1,10 @@
+import { isRecord } from '../../infra/units.js';
 import { isSuccessfulResponse } from '../response-interpreter.js';
 
 const ENUMERATED_CONTROL_TYPES = new Set([1, 18]);
 const MAX_DIAGNOSTIC_ITEMS = 20;
 
-function asObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null;
-}
+const asObject = (value) => (isRecord(value) ? value : null);
 
 export function normalizeTemplateText(value) {
   return String(value ?? '')

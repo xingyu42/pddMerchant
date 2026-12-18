@@ -1,13 +1,11 @@
 import { all as databaseAll, get as databaseGet, run, transaction, isInTransaction } from './db.js';
 import { slugifyStorageName } from './path-slug.js';
-import { accountNotFound, accountAmbiguous, PddCliError, ExitCodes } from './errors.js';
+import { accountNotFound, accountAmbiguous, PddCliError, ExitCodes, runStorageOperation } from './errors.js';
+
+const ACCOUNT_STORE_ERROR = Object.freeze({ code: 'E_AUTH_ACCOUNT_SAVE_FAILED', message: '账号存储暂不可用', exitCode: ExitCodes.AUTH });
 
 function storageOperation(callback) {
-  try { return callback(); }
-  catch (error) {
-    if (error instanceof PddCliError) throw error;
-    throw new PddCliError({ code: 'E_AUTH_ACCOUNT_SAVE_FAILED', message: '账号存储暂不可用', exitCode: ExitCodes.AUTH });
-  }
+  return runStorageOperation(callback, ACCOUNT_STORE_ERROR);
 }
 
 function all(...args) {
@@ -150,4 +148,12 @@ export function resolveOpenPendingActions(accountId, kind = null) {
   return write(() => run(`UPDATE pending_actions SET status = 'resolved', resolved_at = ?
     WHERE account_id = ? AND status = 'open' ${kind == null ? '' : 'AND kind = ?'}`,
   new Date().toISOString(), accountId, ...(kind == null ? [] : [kind])).changes);
+}
+
+export function requireMerchantAccount(accountId) {
+  const account = getAccountById(accountId);
+  if (!account || account.kind !== 'merchant') {
+    throw new PddCliError({ code: 'E_ACCOUNT_NOT_FOUND', message: '商家账号不存在', exitCode: ExitCodes.USAGE });
+  }
+  return account;
 }

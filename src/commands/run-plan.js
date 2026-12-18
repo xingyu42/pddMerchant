@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import { Command } from 'commander';
 import { settleAll } from '../infra/abort.js';
 import { ExitCodes, PddCliError } from '../infra/errors.js';
+import { readBoundedUtf8 } from '../infra/json-file.js';
+import { isRecord } from '../infra/units.js';
 import { DEFAULT_RUN_CONCURRENCY, MAX_RUN_CONCURRENCY } from '../services/views/run.js';
 import { resolveCommandHandler } from './lazy-command.js';
 import { nonEmptyStringArg } from './option-parsers.js';
@@ -28,10 +30,6 @@ function usageError(message, detail = null, hint = '') {
     detail,
     exitCode: ExitCodes.USAGE,
   });
-}
-
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function resolveCommandPathSegments(cmd) {
@@ -109,15 +107,11 @@ async function readBoundedFileText(filePath, cwd) {
     const stat = await handle.stat();
     if (!stat.isFile()) throw usageError('执行计划路径必须为普通文件', { reason: 'not_regular_file' });
     if (stat.size > MAX_PLAN_BYTES) throw usageError('执行计划文件超过 1 MiB 限制', { reason: 'file_too_large' });
-    const buffer = Buffer.alloc(MAX_PLAN_BYTES + 1);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
-      if (bytesRead === 0) break;
-      offset += bytesRead;
-    }
-    if (offset > MAX_PLAN_BYTES) throw usageError('执行计划文件超过 1 MiB 限制', { reason: 'file_too_large' });
-    return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, offset));
+    return await readBoundedUtf8(handle, MAX_PLAN_BYTES, (reason) => (
+      reason === 'file_too_large'
+        ? usageError('执行计划文件超过 1 MiB 限制', { reason })
+        : usageError('无法读取执行计划文件', { reason })
+    ));
   } catch (err) {
     if (err instanceof PddCliError) throw err;
     throw usageError('无法读取执行计划文件', { reason: 'io_error', fs_code: err?.code ? String(err.code) : undefined });
@@ -159,7 +153,7 @@ function parsePlanJsonText(rawText) {
   if (Array.isArray(parsed)) {
     return { planConcurrency: undefined, rawEntries: parsed };
   }
-  if (isPlainObject(parsed) && Array.isArray(parsed.queries)) {
+  if (isRecord(parsed) && Array.isArray(parsed.queries)) {
     const planConcurrency = validateConcurrency(parsed.concurrency, 'plan');
     return { planConcurrency, rawEntries: parsed.queries };
   }
@@ -196,7 +190,7 @@ async function loadRawPlanSource(input, io = {}) {
 }
 
 function normalizeEntryFields(entry, index) {
-  if (!isPlainObject(entry)) {
+  if (!isRecord(entry)) {
     throw usageError(`queries[${index}] 必须为对象`, { query_index: index });
   }
 

@@ -28,7 +28,7 @@ export function normalizeJsonFilePath(filePath) {
   return { ok: true, reason: null, path: trimmed };
 }
 
-async function readBoundedUtf8(handle, maxBytes, fail) {
+export async function readBoundedUtf8(handle, maxBytes, fail) {
   const buffer = Buffer.alloc(maxBytes + 1);
   let offset = 0;
   while (offset < buffer.length) {
