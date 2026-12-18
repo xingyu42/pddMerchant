@@ -47,6 +47,28 @@ describe('factual reports through the offline CLI', () => {
     assert.ok(envelope.meta.warnings.length > 0);
   });
 
+  it('keeps per-order, goods favorite, mall favorite and inquiry costs distinct in promo totals', () => {
+    const fixtures = createFactFixtures();
+    const report = fixtures['endpoints/promo.entityReport.json'].result;
+    report.totalSumReport = {
+      reportInfo: {
+        impression: 1200, click: 60, gmv: 500, cost: { unit: 'FEN', value: '1234' },
+        costPerOrder: { unit: 'FEN', value: '420' },
+        goodsFavSpend: { unit: 'YUAN', value: '3.15' },
+        mallFavSpend: { unit: 'YUAN', value: '2.10' },
+        inquirySpend: { unit: 'FEN', value: '150' },
+      },
+    };
+    const { status, envelope } = runCli(['promo', 'roi'], { fixtures });
+    assert.equal(status, 0);
+    const { totals } = envelope.data;
+    assert.equal(totals.spend_yuan, 12.34);
+    assert.equal(totals.cost_per_order_yuan, 4.2);
+    assert.equal(totals.goods_fav_spend_yuan, 3.15);
+    assert.equal(totals.mall_fav_spend_yuan, 2.1);
+    assert.equal(totals.inquiry_spend_yuan, 1.5);
+  });
+
   it('routes SKU grouping and the explicit inactive inclusion option', () => {
     const fixtures = createFactFixtures();
     fixtures['endpoints/promo.entityReport.json'].result.entityReportList.push({

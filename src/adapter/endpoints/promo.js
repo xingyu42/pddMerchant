@@ -13,7 +13,7 @@ const PROMO_EXTERNAL_FIELDS = [
 ];
 
 function reportDate(explicit, fallback) {
-  if (explicit === undefined) return fallback.toISOString().slice(0, 10);
+  if (explicit === undefined) return toLocalDate(fallback.getTime());
   if (!isCalendarDate(explicit)) throw new PddCliError({ code: 'E_USAGE', message: '推广报表日期需要有效 YYYY-MM-DD', exitCode: ExitCodes.USAGE });
   return explicit;
 }
@@ -100,16 +100,17 @@ function flattenEntity(e, money = moneyToNumber) {
 
 function flattenTotals(totals, money = moneyToNumber) {
   if (totals == null) return {};
+  const nested = totals.reportInfo ?? {};
   return {
-    impression: Number(totals.impression ?? 0),
-    click: Number(totals.click ?? 0),
-    gmv: money(totals.gmv),
-    spend: money(totals.spend ?? totals.cost),
-    netGmv: money(totals.netGmv),
-    costPerOrder: money(totals.costPerOrder),
-    goodsFavSpend: money(totals.goodsFavSpend),
-    mallFavSpend: money(totals.mallFavSpend),
-    inquirySpend: money(totals.inquirySpend),
+    impression: Number(totals.impression ?? nested.impression ?? 0),
+    click: Number(totals.click ?? nested.click ?? 0),
+    gmv: money(totals.gmv ?? nested.gmv),
+    spend: money(totals.spend ?? totals.cost ?? nested.spend ?? nested.cost),
+    netGmv: money(totals.netGmv ?? nested.netGmv),
+    costPerOrder: money(totals.costPerOrder ?? nested.costPerOrder),
+    goodsFavSpend: money(totals.goodsFavSpend ?? nested.goodsFavSpend),
+    mallFavSpend: money(totals.mallFavSpend ?? nested.mallFavSpend),
+    inquirySpend: money(totals.inquirySpend ?? nested.inquirySpend),
   };
 }
 

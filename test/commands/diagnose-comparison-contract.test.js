@@ -32,8 +32,8 @@ it('requests distinct comparison windows and computes their nonzero differences'
     const payload = spec.buildPayload(params, { mallId: '900001' });
     requests.push({ name: spec.name, payload });
     if (spec.name === 'promo.entityReport') {
-      assert.ok(['2023-11-07', '2023-10-31'].includes(payload.startDate));
-      if (payload.startDate === '2023-10-31') {
+      assert.ok(['2023-11-08', '2023-11-01'].includes(payload.startDate));
+      if (payload.startDate === '2023-11-01') {
         raw.result.totalSumReport.cost.value = '50';
         raw.result.totalSumReport.gmv.value = '100';
         raw.result.entityReportList[0].reportInfo.cost.value = '50';
@@ -86,7 +86,7 @@ it('requests distinct comparison windows and computes their nonzero differences'
   assert.deepEqual(comparison.previous_window, { start_date: '2023-11-01', end_date: '2023-11-08', days: 7 });
   assert.deepEqual(requests.filter(({ name }) => name === 'promo.entityReport')
     .map(({ payload }) => [payload.startDate, payload.endDate]).sort(), [
-    ['2023-10-31', '2023-11-07'], ['2023-11-07', '2023-11-14'],
+    ['2023-11-01', '2023-11-08'], ['2023-11-08', '2023-11-15'],
   ]);
   assert.deepEqual(requests.filter(({ name, payload }) => name === 'orders.list'
     && payload.groupEndTime - payload.groupStartTime === 7 * 86400)

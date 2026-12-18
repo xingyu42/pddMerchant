@@ -1,4 +1,4 @@
-import { describe, it } from 'vitest';
+import { describe, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import { moneyToNumber, parseMoney, PROMO_ENTITY_REPORT } from '../../src/adapter/endpoints/promo.js';
 import { createFactResponses } from '../fixtures/test-data.js';
@@ -37,5 +37,46 @@ describe('MoneyVO unit handling', () => {
     assert.equal(report.totals.spend, 100);
     assert.deepEqual(report.unitWarnings, ['推广金额单位未知（JIAO），相关金额输出为 null']);
     assert.equal(Object.hasOwn(report.totals, 'cost'), false);
+  });
+
+  it('reads nested reportInfo totals instead of emitting zeros', () => {
+    const raw = createFactResponses()['endpoints/promo.entityReport.json'];
+    raw.result.totalSumReport = {
+      reportInfo: {
+        impression: 1200,
+        click: 60,
+        gmv: { unit: 'YUAN', value: '500' },
+        spend: { unit: 'FEN', value: '10000' },
+        netGmv: { unit: 'YUAN', value: '450' },
+        costPerOrder: { unit: 'YUAN', value: '25' },
+      },
+    };
+    const report = PROMO_ENTITY_REPORT.normalize(raw);
+    assert.equal(report.totals.impression, 1200);
+    assert.equal(report.totals.click, 60);
+    assert.equal(report.totals.gmv, 500);
+    assert.equal(report.totals.spend, 100);
+    assert.equal(report.totals.netGmv, 450);
+    assert.equal(report.totals.costPerOrder, 25);
+  });
+
+  it('converts nested cost from fen when the spend field is absent', () => {
+    const raw = createFactResponses()['endpoints/promo.entityReport.json'];
+    raw.result.totalSumReport = {
+      reportInfo: { impression: 400, click: 30, gmv: 130, cost: { unit: 'FEN', value: '1234' } },
+    };
+    assert.equal(PROMO_ENTITY_REPORT.normalize(raw).totals.spend, 12.34);
+  });
+
+  it('defaults entity report dates to the Asia/Shanghai calendar day', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-15T01:00:00+08:00'));
+      const payload = PROMO_ENTITY_REPORT.buildPayload({}, { mallId: '900001' });
+      assert.equal(payload.startDate, '2026-12-08');
+      assert.equal(payload.endDate, '2026-12-15');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
