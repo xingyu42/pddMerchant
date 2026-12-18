@@ -6,7 +6,7 @@ import { ExitCodes, PddCliError } from '../infra/errors.js';
 import { DEFAULT_RUN_CONCURRENCY, MAX_RUN_CONCURRENCY } from '../services/views/run.js';
 import { resolveCommandHandler } from './lazy-command.js';
 import { nonEmptyStringArg } from './option-parsers.js';
-import { mergeCommandOptions, registerCommands } from './registry/index.js';
+import { mergeCommandOptions, registerDomainCommands } from './domain-registry.js';
 
 const MAX_PLAN_QUERIES = 50;
 
@@ -46,12 +46,12 @@ function getCommandCatalog() {
   if (cachedCommandCatalog) return cachedCommandCatalog;
   const catalog = new Map();
   const probe = new Command('pdd');
-  registerCommands(probe, (cmd, commandName, runOrLoader) => {
+  registerDomainCommands(probe, (cmd, commandName, runOrLoader) => {
     catalog.set(commandName, Object.freeze({
       pathSegments: Object.freeze(resolveCommandPathSegments(cmd)),
       load: runOrLoader,
     }));
-  }, { includeRun: false });
+  });
   cachedCommandCatalog = catalog;
   return catalog;
 }
@@ -280,7 +280,7 @@ async function parseSubcommandArgv(argv, index) {
     .option('--mall <id>', '指定店铺 ID', nonEmptyStringArg('店铺 ID'));
 
   let captured = null;
-  registerCommands(parser, (cmd, commandName, runOrLoader) => {
+  registerDomainCommands(parser, (cmd, commandName, runOrLoader) => {
     cmd.allowExcessArguments(false);
     cmd.action(async (...actionArgs) => {
       const commanderCmd = actionArgs.at(-1);
@@ -290,7 +290,7 @@ async function parseSubcommandArgv(argv, index) {
       const handler = await resolveCommandHandler(runOrLoader);
       captured = { commandName, spec: handler?.spec ?? null, opts };
     });
-  }, { includeRun: false });
+  });
 
   try {
     await parser.parseAsync(argv, { from: 'user' });
