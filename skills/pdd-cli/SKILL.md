@@ -127,6 +127,7 @@ pdd goods publish <--url <链接或goods_id>|--source-file <file.json|->> [--cos
 
 - `goods list` 默认省略 `skus`（适合 `--size 50` 扫目录），支持 `--goods-id <id>`（可重复或逗号分隔）与 `--keyword <text>` 服务端筛选，加 `--with-skus` 单次请求展开 `skus[]`，加 `--low-stock` 筛低库存；商品字段与库存口径见 [reports.md](reports.md#goods-list)。
 - `goods segment` 与 `diagnose shop` 的 `inventory` 维度均直接读取商品列表的近 30 天销量 `sold_quantity_30d`（不扫描订单）。
+- `goods update batch` 按输入顺序返回 `results[]`。平台回执中价格或库存修改失败数大于 0 时，该项记为失败并继续下一项。部分失败退出 7，全部失败退出 6。
 - **线上写操作确认顺序**（每一步完成才进入下一步）：
   1. 与用户核对商品 ID、元单位价格（最多两位小数）与目标值。
   2. 不带 `--confirm` 预演，确认返回 `dry_run:true`，把预演 `headline` 发给用户。

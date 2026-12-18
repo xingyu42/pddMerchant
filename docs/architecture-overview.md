@@ -167,7 +167,7 @@ export const ORDER_LIST = {
 #### 3.4.3 鉴权与店铺上下文
 
 - 商家鉴权：`auth-port.js`（冻结 3 方法 `AuthPort`，支持 `checkMerchant({ scope: 'login' | 'shop_read' })` 无浏览器预检与 `verifyAndSeal`）、`merchant-auth.js`、`merchant-auth-probe.js`（多目标 RFC 6265 选择与并行店铺双接口探测）、`auth-cookie-diff.js`（认证作用域 Cookie 脏检）、`merchant-auth-storage.js`（可配置等待预算租约 + revision CAS 持久化）、`password-login.js` / `password-credential.js`、`interactive-login.js`；消费者：`consumer-qr-login.js`、`consumer-identity.js`。
-- 店铺上下文：`mall-reader.js`（`MallPort`、探测链 mock → state → url → cookie → storage → xhr → dom 与店铺切换拒切，普通认证命令省略 `--mall` 时由 `MerchantSession` 直接采用 `querySimpleCredential` 权威身份，跳过盲探）。
+- 店铺上下文：`mall-reader.js`（`MallPort`、探测链 state → page-api → url → cookie → storage → xhr 与店铺切换拒切，普通认证命令省略 `--mall` 时由 `MerchantSession` 直接采用 `querySimpleCredential` 权威身份，跳过盲探）。
 - fixture 提供方（`src/adapter/fixtures/`）：由 `src/runtime/bundles/fixture-bundle.js` 按实例注入；`fixtures/core.js` 拥有按实例持有的 `FixtureStore` 缓存，`fixtures/endpoint.js` 按 `endpoints/<spec.name>[.<variant>|.page<N>].json` 查找原始响应，`fixtures/{auth,browser,daemon,goods-publish,mall}.js` 提供对应仿真端口。
 
 #### 3.4.4 商品发布子模块 (`adapter/goods-publish/`)

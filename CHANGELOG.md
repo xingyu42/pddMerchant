@@ -66,6 +66,8 @@
 
 ### Fixed
 
+- 修复 `goods update batch` 忽略平台回执中的价格或库存修改失败数、误报全部成功的问题。`pdd run` 也会收到正确的部分失败或全部失败退出码。
+
 - **订单详情售后状态**：平台仅在 `after_sales_status_code` 提供数字码时，按该码映射订单级售后状态；订单列表、统计、诊断和商品净利润口径保持不变。
 - **`diagnose reviews` 标签聚合**：店铺没有不满意标签时平台返回 `negativeKeywordList: null`，原实现把整段标签判为拉取失败（`keyword_tags: null` 并附提示）。现读取为空列表，满意标签照常输出，`keyword_tags.negative` 为 `[]`。
 - **`diagnose reviews` headline**：各问题类型负面数全为 0 时不再输出「问题类型负面最多：…」；中差评列表缺失而聚合已取到时，headline 陈述「不满意标签 0 个」「各问题类型负面数均为 0」。
