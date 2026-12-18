@@ -191,7 +191,10 @@ describe('SourceProductFetcher', () => {
     }
   });
 
-  it('fails once on ERR_TUNNEL_CONNECTION_FAILED (E_PROXY_AUTH) without rotating proxies', async () => {
+  it.each([
+    ['ERR_TUNNEL_CONNECTION_FAILED', 'page.goto: net::ERR_TUNNEL_CONNECTION_FAILED', 'E_PROXY_AUTH', ExitCodes.AUTH],
+    ['unclassified browser error', 'unexpected browser boom', 'E_GENERAL', ExitCodes.GENERAL],
+  ])('fails once on %s (%s) without rotating proxies', async (_label, message, code, exitCode) => {
     seedConsumerAccount();
     const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
     const cache = makeMemoryCache();
@@ -206,7 +209,7 @@ describe('SourceProductFetcher', () => {
       requestIdHash: 'fp:req1',
     }));
     const observePage = vi.fn(async () => {
-      throw new Error('page.goto: net::ERR_TUNNEL_CONNECTION_FAILED');
+      throw new Error(message);
     });
 
     try {
@@ -223,7 +226,7 @@ describe('SourceProductFetcher', () => {
       const acquisition = await fetcher.prepare('123456');
       await assert.rejects(
         acquisition.fetch(),
-        (err) => err instanceof PddCliError && err.code === 'E_PROXY_AUTH' && err.exitCode === ExitCodes.AUTH,
+        (err) => err instanceof PddCliError && err.code === code && err.exitCode === exitCode,
       );
       assert.equal(acquireProxyLease.mock.calls.length, 1);
       assert.equal(browser.derivedContexts.length, 1);

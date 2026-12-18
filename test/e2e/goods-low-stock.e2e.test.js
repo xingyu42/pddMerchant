@@ -1,5 +1,7 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
+import { run as goodsListRun } from '../../src/commands/goods/list.js';
+import { runFixtureCommandInProcess } from '../helpers/common.js';
 import { runCli } from '../helpers/isolated-cli.js';
 import { createUpstreamGoods, createUpstreamSku } from '../fixtures/test-data.js';
 
@@ -7,15 +9,15 @@ function stockFixtures(goodsList) {
   return { 'endpoints/goods.list.json': { success: true, result: { total: goodsList.length, goods_list: goodsList } } };
 }
 
-function runStock(goodsList, threshold) {
-  const args = threshold === undefined ? ['goods', 'list', '--low-stock'] : ['goods', 'list', '--low-stock', String(threshold)];
-  const result = runCli(args, { fixtures: stockFixtures(goodsList) });
-  assert.equal(result.status, 0, result.stderr);
+async function runStock(goodsList, threshold) {
+  const opts = { page: 1, status: 'onsale', lowStock: threshold === undefined ? true : threshold };
+  const result = await runFixtureCommandInProcess(goodsListRun, opts, stockFixtures(goodsList));
+  assert.equal(result.status, 0, JSON.stringify(result.envelope.error));
   return result.envelope.data;
 }
 
-it('lists every sku of an alerted goods with id, spec, stock, on-sale flag and low-stock flag', () => {
-  const data = runStock([createUpstreamGoods()]);
+it('lists every sku of an alerted goods with id, spec, stock, on-sale flag and low-stock flag', async () => {
+  const data = await runStock([createUpstreamGoods()]);
   assert.equal(data.items.length, 1);
   assert.equal(data.items[0].out_goods_sn, 'SYN-OUT');
   assert.equal(data.items[0].origin_price_min_yuan, 14.9);
@@ -38,8 +40,8 @@ it('lists every sku of an alerted goods with id, spec, stock, on-sale flag and l
   ]);
 });
 
-it('judges goods without sku data by total stock only and reports null sku counts', () => {
-  const data = runStock([
+it('judges goods without sku data by total stock only and reports null sku counts', async () => {
+  const data = await runStock([
     createUpstreamGoods({ goods_id: 101, sku_list: undefined }),
     createUpstreamGoods({ goods_id: 102, quantity: 0, sku_list: 'unexpected' }),
     createUpstreamGoods({ goods_id: 103, sku_list: [] }),
@@ -56,7 +58,7 @@ it('judges goods without sku data by total stock only and reports null sku count
   ]);
 });
 
-it('reports a sku stock that is not a finite non-negative number as null and an unknown on-sale flag as null', () => {
+it('reports a sku stock that is not a finite non-negative number as null and an unknown on-sale flag as null', async () => {
   const { skuQuantity: _omitted, ...noQuantity } = createUpstreamSku({ skuId: 1013 });
   const { isOnsale: _unknown, ...noOnSale } = createUpstreamSku({ skuId: 1016, skuQuantity: '0' });
   const goods = createUpstreamGoods({ sku_list: [
@@ -67,34 +69,34 @@ it('reports a sku stock that is not a finite non-negative number as null and an 
     createUpstreamSku({ skuId: 1015, skuQuantity: '' }),
     noOnSale,
   ] });
-  const [item] = runStock([goods]).items;
+  const [item] = (await runStock([goods])).items;
   assert.deepEqual(item.skus.map((sku) => [sku.sku_id, sku.quantity, sku.on_sale]), [
     ['1011', null, true], ['1012', null, true], ['1013', null, true], ['1014', null, true], ['1015', null, true],
     ['1016', 0, null],
   ]);
 });
 
-it('ignores extra upstream sku fields', () => {
+it('ignores extra upstream sku fields', async () => {
   const plain = { skuId: 1011, spec: '红色-M', skuQuantity: 6, isOnsale: 1 };
   const noisy = { ...plain, skuPrice: 1590, extra: { nested: true }, receiver_mobile: 'SYN-MOBILE' };
-  const data = runStock([createUpstreamGoods({ sku_list: [noisy] })]);
-  assert.deepEqual(data, runStock([createUpstreamGoods({ sku_list: [plain] })]));
+  const data = await runStock([createUpstreamGoods({ sku_list: [noisy] })]);
+  assert.deepEqual(data, await runStock([createUpstreamGoods({ sku_list: [plain] })]));
   assert.equal(JSON.stringify(data).includes('SYN-MOBILE'), false);
 });
 
-it('keeps goods list output unchanged when upstream goods carry sku data', () => {
-  const list = (goods) => {
-    const result = runCli(['goods', 'list'], { fixtures: stockFixtures([goods]) });
-    assert.equal(result.status, 0, result.stderr);
+it('keeps goods list output unchanged when upstream goods carry sku data', async () => {
+  const list = async (goods) => {
+    const result = await runFixtureCommandInProcess(goodsListRun, { page: 1, size: 10, status: 'onsale' }, stockFixtures([goods]));
+    assert.equal(result.status, 0, JSON.stringify(result.envelope.error));
     return result.envelope.data;
   };
-  const data = list(createUpstreamGoods());
-  assert.deepEqual(data, list(createUpstreamGoods({ sku_list: undefined })));
+  const data = await list(createUpstreamGoods());
+  assert.deepEqual(data, await list(createUpstreamGoods({ sku_list: undefined })));
   assert.equal('skus' in data.items[0], false);
 });
 
-it('alerts goods whose total stock is above threshold when an on-sale sku is at or below it', () => {
-  const data = runStock([
+it('alerts goods whose total stock is above threshold when an on-sale sku is at or below it', async () => {
+  const data = await runStock([
     createUpstreamGoods({ goods_id: 101, quantity: 50, sku_list: [
       createUpstreamSku({ skuId: 1011, skuQuantity: 3 }),
       createUpstreamSku({ skuId: 1012, skuQuantity: 30 }),
@@ -111,10 +113,10 @@ it('alerts goods whose total stock is above threshold when an on-sale sku is at 
   ]);
 });
 
-it('does not alert on low skus that are off sale, have unknown on-sale flag, or miss stock', () => {
+it('does not alert on low skus that are off sale, have unknown on-sale flag, or miss stock', async () => {
   const { isOnsale: _unknown, ...unknownOnSale } = createUpstreamSku({ skuId: 1012, skuQuantity: 1 });
   const { skuQuantity: _missing, ...missingStock } = createUpstreamSku({ skuId: 1013 });
-  const data = runStock([
+  const data = await runStock([
     createUpstreamGoods({ goods_id: 101, quantity: 50, sku_list: [createUpstreamSku({ skuId: 1011, skuQuantity: 2, isOnsale: 0 })] }),
     createUpstreamGoods({ goods_id: 102, quantity: 50, sku_list: [unknownOnSale] }),
     createUpstreamGoods({ goods_id: 103, quantity: 50, sku_list: [missingStock] }),
@@ -125,8 +127,8 @@ it('does not alert on low skus that are off sale, have unknown on-sale flag, or 
   assert.equal(data.headline[2], '库存不高于 10 的在售规格 0 个（其中缺货 0 个），总库存高于 10 或缺失、因规格库存进入告警的商品 0 件');
 });
 
-it('alerts on an on-sale sku with zero stock as sold out and applies --low-stock threshold to skus', () => {
-  const data = runStock([
+it('alerts on an on-sale sku with zero stock as sold out and applies --low-stock threshold to skus', async () => {
+  const data = await runStock([
     createUpstreamGoods({ goods_id: 101, quantity: 40, sku_list: [
       createUpstreamSku({ skuId: 1011, skuQuantity: 0 }),
       createUpstreamSku({ skuId: 1012, skuQuantity: 3 }),

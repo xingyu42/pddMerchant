@@ -40,6 +40,7 @@ import {
   createMemorySourceCache,
   makeNormalizedCachedSource,
   makeRawPublishProperty as makeRawProperty,
+  makeRawPublishSource,
   makeSourceObservation as makeExtractedSource,
 } from '../helpers/goods-publish.js';
 import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
@@ -487,216 +488,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
     );
   });
 
-  describe('Source Fetch Proxy retry and fail-closed contracts', () => {
-    it('retries proxy infra failures with [500, 1000]ms backoff using fresh contexts and emits source_proxy_retry_recovered', async () => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date('2026-11-24T10:00:00Z'));
-      seedConsumerAccount();
-
-      const attemptTimes = [];
-      const acquireProxyLease = vi.fn()
-        .mockImplementationOnce(async () => {
-          attemptTimes.push(Date.now());
-          throw new PddCliError({
-            code: 'E_PROXY_UNAVAILABLE',
-            message: '青果代理暂时没有可用资源',
-            exitCode: ExitCodes.NETWORK,
-          });
-        })
-        .mockImplementationOnce(async () => {
-          attemptTimes.push(Date.now());
-          return {
-            provider: 'qingguo',
-            server: 'http://198.51.100.2:42001',
-            expiresAt: Date.now() + 120_000,
-            area: '330100',
-            isp: '电信',
-            requestIdHash: 'fp:req00002',
-          };
-        })
-        .mockImplementationOnce(async () => {
-          attemptTimes.push(Date.now());
-          return {
-            provider: 'qingguo',
-            server: 'http://198.51.100.3:42001',
-            expiresAt: Date.now() + 120_000,
-            area: '330100',
-            isp: '移动',
-            requestIdHash: 'fp:req00003',
-          };
-        });
-
-      const observePage = vi.fn()
-        .mockImplementationOnce(async () => {
-          throw new Error('page.goto: net::ERR_PROXY_CONNECTION_FAILED');
-        })
-        .mockImplementationOnce(async (page) => ({
-          earlyObservation: null,
-          observation: makeExtractedSource(),
-          pageUrl: page.url(),
-        }));
-
-      const { ctx, browserPort } = await makePublishCtx({
-        env: qingguoProxyEnv,
-        acquireProxyLease,
-        observePage,
-      });
-      const pending = publishGoodsFromLink(ctx, '123456');
-
-      await vi.advanceTimersByTimeAsync(499);
-      assert.equal(attemptTimes.length, 1);
-      await vi.advanceTimersByTimeAsync(1);
-      assert.equal(attemptTimes.length, 2);
-
-      await vi.advanceTimersByTimeAsync(999);
-      assert.equal(attemptTimes.length, 2);
-      await vi.advanceTimersByTimeAsync(1);
-      assert.equal(attemptTimes.length, 3);
-
-      const result = await pending;
-      assert.equal(result.data.status, '草稿');
-      assert.deepEqual(result.warnings, ['source_proxy_retry_recovered']);
-      assert.deepEqual(attemptTimes.map((t) => t - attemptTimes[0]), [0, 500, 1500]);
-      assert.equal(browserPort.derivedContexts.length, 2);
-      assert.equal(browserPort.derivedContexts[0].proxy.server, 'http://198.51.100.2:42001');
-      assert.equal(browserPort.derivedContexts[1].proxy.server, 'http://198.51.100.3:42001');
-    });
-
-    it('exhausts 3 attempts on repeated proxy failures and fails closed without direct fallback', async () => {
-      vi.useFakeTimers();
-      seedConsumerAccount();
-
-      const observePage = vi.fn(async () => {
-        throw new Error('TimeoutError: page.goto: Timeout 15000ms exceeded');
-      });
-      const { ctx, browserPort, spies } = await makePublishCtx({
-        env: qingguoProxyEnv,
-        observePage,
-      });
-
-      const pending = publishGoodsFromLink(ctx, '123456');
-      const captured = pending.catch((err) => err);
-
-      await vi.advanceTimersByTimeAsync(500);
-      await vi.advanceTimersByTimeAsync(1000);
-
-      const err = await captured;
-      assert.ok(err instanceof PddCliError);
-      assert.equal(err.code, 'E_PROXY_NETWORK');
-      assert.equal(err.exitCode, ExitCodes.NETWORK);
-      assert.equal(spies.acquireProxyLease.mock.calls.length, 3);
-      assert.equal(browserPort.derivedContexts.length, 3);
-      assert.ok(browserPort.derivedContexts.every((c) => Boolean(c.proxy?.server)));
-      assert.equal(JSON.stringify(err.detail).includes('198.51.100'), false);
-      assert.equal(JSON.stringify(err.detail).includes('secret-qingguo-key'), false);
-    });
-
-    it.each([
-      {
-        label: 'ERR_TUNNEL_CONNECTION_FAILED (HTTP 407) maps to E_PROXY_AUTH',
-        override: () => ({
-          observePage: vi.fn(async () => {
-            throw new Error('page.goto: net::ERR_TUNNEL_CONNECTION_FAILED');
-          }),
-        }),
-        expectedCode: 'E_PROXY_AUTH',
-        expectedExit: ExitCodes.AUTH,
-        expectedContexts: 1,
-      },
-      {
-        label: 'E_PROXY_QUOTA stops immediately on attempt 1',
-        override: () => ({
-          acquireProxyLease: vi.fn(async () => {
-            throw new PddCliError({
-              code: 'E_PROXY_QUOTA',
-              message: '青果代理余额不足或提取额度已耗尽',
-              exitCode: ExitCodes.BUSINESS,
-            });
-          }),
-        }),
-        expectedCode: 'E_PROXY_QUOTA',
-        expectedExit: ExitCodes.BUSINESS,
-        expectedContexts: 0,
-      },
-      {
-        label: 'E_PROXY_RATE_LIMIT stops immediately on attempt 1',
-        override: () => ({
-          acquireProxyLease: vi.fn(async () => {
-            throw new PddCliError({
-              code: 'E_PROXY_RATE_LIMIT',
-              message: '青果代理提取接口请求过于频繁',
-              exitCode: ExitCodes.RATE_LIMIT,
-            });
-          }),
-        }),
-        expectedCode: 'E_PROXY_RATE_LIMIT',
-        expectedExit: ExitCodes.RATE_LIMIT,
-        expectedContexts: 0,
-      },
-      {
-        label: 'unclassified browser error maps to E_GENERAL and stops on attempt 1',
-        override: () => ({
-          observePage: vi.fn(async () => {
-            throw new Error('unexpected internal frame crash');
-          }),
-        }),
-        expectedCode: 'E_GENERAL',
-        expectedExit: ExitCodes.GENERAL,
-        expectedContexts: 1,
-      },
-    ])('stops immediately without retry when $label', async ({
-      override,
-      expectedCode,
-      expectedExit,
-      expectedContexts,
-    }) => {
-      seedConsumerAccount();
-      const { ctx, browserPort, spies } = await makePublishCtx({
-        env: qingguoProxyEnv,
-        ...override(),
-      });
-
-      await assert.rejects(
-        publishGoodsFromLink(ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === expectedCode
-          && err.exitCode === expectedExit,
-      );
-
-      assert.equal(spies.acquireProxyLease.mock.calls.length, 1);
-      assert.equal(browserPort.derivedContexts.length, expectedContexts);
-    });
-
-    it('aborts proxy retry backoff immediately when ctx.signal aborts', async () => {
-      vi.useFakeTimers();
-      seedConsumerAccount();
-
-      const acquireProxyLease = vi.fn(async () => {
-        throw new PddCliError({
-          code: 'E_PROXY_UNAVAILABLE',
-          message: 'unavailable',
-          exitCode: ExitCodes.NETWORK,
-        });
-      });
-      const controller = new AbortController();
-      const { ctx } = await makePublishCtx({
-        signal: controller.signal,
-        env: qingguoProxyEnv,
-        acquireProxyLease,
-      });
-
-      const pending = publishGoodsFromLink(ctx, '123456');
-      const captured = pending.catch((err) => err);
-
-      await vi.advanceTimersByTimeAsync(100);
-      controller.abort();
-
-      const err = await captured;
-      assert.ok(err instanceof PddCliError);
-      assert.equal(err.code, 'E_TIMEOUT');
-      assert.equal(acquireProxyLease.mock.calls.length, 1);
-    });
-
+  describe('Source Fetch orchestration guards', () => {
     it('rejects invalid proxy config before cost template call on cache miss, and skips cooldown/proxy on cache hit', async () => {
       const invalidProxyEnv = { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: '' };
       const miss = await makePublishCtx({ env: invalidProxyEnv });
@@ -737,209 +529,28 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       );
       assert.equal(invalid.transport.calls.length, 0);
     });
-  });
 
-  describe('empty-shell classification and immediate stop', () => {
-    it('classifies _fiberFound=false & _appWall=true as E_RATE_LIMIT, records cooldown, preserves consumer auth, and stops proxy rotation', async () => {
-      const consumer = seedConsumerAccount();
-      const cooldown = createMemoryScrapeCooldown({ threshold: 2, cooldownMs: 60_000 });
-      const sourceCache = createMemorySourceCache();
-
-      const observeEmptyShell = vi.fn(async () => ({
-        earlyObservation: null,
-        pageUrl: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET_UIN',
-        observation: {
-          goodsID: '123456',
-          goodsName: '拼多多',
-          catID: null,
-          catID1: null,
-          catID2: null,
-          catID3: null,
-          price: null,
-          carousel: [],
-          skuText: '',
-          properties: '',
-          detailImgs: [],
-          _fiberFound: false,
-          _maskHint: true,
-          _url: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456',
-          _title: '拼多多',
-          _bodyLen: 2336,
-          _roots: 'none',
-          _appWall: true,
-          _decodedSkuSource: null,
-        },
-      }));
-
-      const first = await makePublishCtx({
-        scrapeCooldown: cooldown,
-        sourceGoodsCache: sourceCache,
-        env: qingguoProxyEnv,
-        observePage: observeEmptyShell,
-      });
-      const beforeRepoState = captureRepoIsolationState('123456');
-      await assert.rejects(
-        publishGoodsFromLink(first.ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_RATE_LIMIT'
-          && err.exitCode === ExitCodes.RATE_LIMIT
-          && err.detail?.reason === 'empty_shell'
-          && err.detail?.cooldown_triggered === false,
-      );
-
-      assert.equal(first.spies.acquireProxyLease.mock.calls.length, 1);
-      assert.equal(first.browserPort.derivedContexts.length, 1);
-      assert.equal(cooldown.calls.recordSoftBlock, 1);
-      assert.equal(cooldown.status().consecutiveSoftBlock, 1);
-      assert.equal(loadAuthState(consumer.id).exists, true);
-      assert.equal(sourceCache.peek('123456'), null);
-
-      const second = await makePublishCtx({
-        scrapeCooldown: cooldown,
-        sourceGoodsCache: sourceCache,
-        env: qingguoProxyEnv,
-        observePage: observeEmptyShell,
-      });
-      await assert.rejects(
-        publishGoodsFromLink(second.ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_RATE_LIMIT'
-          && err.detail?.reason === 'empty_shell'
-          && err.detail?.cooldown_triggered === true,
-      );
-      assert.equal(second.spies.acquireProxyLease.mock.calls.length, 1);
-      assert.equal(cooldown.status().consecutiveSoftBlock, 2);
-      assert.ok(cooldown.status().cooldownRemainingMs > 0);
-      assert.equal(loadAuthState(consumer.id).exists, true);
-
-      const third = await makePublishCtx({
-        scrapeCooldown: cooldown,
-        sourceGoodsCache: sourceCache,
-        env: qingguoProxyEnv,
-        observePage: observeEmptyShell,
-      });
-      await assert.rejects(
-        publishGoodsFromLink(third.ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_RATE_LIMIT'
-          && err.detail?.reason === 'ip_soft_block'
-          && err.detail?.cooldown_triggered === true,
-      );
-      assert.equal(third.transport.calls.length, 0);
-      assert.equal(third.spies.acquireProxyLease.mock.calls.length, 0);
-      assertRepoIsolationUnchanged(beforeRepoState);
-    });
-  });
-
-  describe('consumer account degradation auth cleanup', () => {
     it.each([
-      {
-        label: 'app_redirect_placeholder (_maskHint=true)',
-        reason: 'app_redirect_placeholder',
-        extracted: {
-          goodsID: '123456',
-          goodsName: 'Synthetic Tee',
-          catID: 1003,
-          catID1: 1001,
-          catID2: 1002,
-          catID3: 1003,
-          price: null,
-          carousel: ['https://img.pddpic.com/c.jpg'],
-          skuText: '颜色\n白色',
-          properties: '',
-          detailImgs: [],
-          _fiberFound: true,
-          _maskHint: true,
-          _appWall: false,
-          _decodedSkuSource: null,
+      ['E_RATE_LIMIT', ExitCodes.RATE_LIMIT],
+      ['E_RISK_CONTROL_SOFT', ExitCodes.RATE_LIMIT],
+      ['E_PROXY_NETWORK', ExitCodes.NETWORK],
+    ])('stops publishGoodsFromLink before categoryResolve/cost_template/createDraft on sourceFetcher %s', async (code, exitCode) => {
+      const harness = await makePublishCtx({ openBrowserSession: false });
+      harness.ctx.runtime.ports.goodsPublish = Object.freeze({
+        ...harness.port,
+        sourceFetcher: {
+          prepare: vi.fn(async () => {
+            throw new PddCliError({ code, message: 'source failed', exitCode, detail: { stage: 'prepare_source' } });
+          }),
         },
-      },
-      {
-        label: 'price_masked (price=0)',
-        reason: 'price_masked',
-        extracted: {
-          goodsID: '123456',
-          goodsName: 'Synthetic Tee',
-          catID: 1003,
-          catID1: 1001,
-          catID2: 1002,
-          catID3: 1003,
-          price: '0',
-          carousel: ['https://img.pddpic.com/c.jpg'],
-          skuText: '颜色\n白色',
-          properties: '',
-          detailImgs: [],
-          _fiberFound: true,
-          _maskHint: false,
-          _appWall: false,
-          _decodedSkuSource: null,
-        },
-      },
-      {
-        label: 'sku_missing (empty skuText and no decoded SKUs)',
-        reason: 'sku_missing',
-        extracted: {
-          goodsID: '123456',
-          goodsName: 'Synthetic Tee',
-          catID: 1003,
-          catID1: 1001,
-          catID2: 1002,
-          catID3: 1003,
-          price: '19.90',
-          carousel: ['https://img.pddpic.com/c.jpg'],
-          skuText: '',
-          properties: '',
-          detailImgs: [],
-          _fiberFound: true,
-          _maskHint: false,
-          _appWall: false,
-          _decodedSkuSource: null,
-        },
-      },
-    ])('deletes consumer auth, skips cooldown, strips query params, and stops proxy rotation on $label', async ({
-      reason,
-      extracted,
-    }) => {
-      const consumer = seedConsumerAccount();
-      assert.equal(loadAuthState(consumer.id).exists, true);
-
-      const cooldown = createMemoryScrapeCooldown({ threshold: 2, cooldownMs: 60_000 });
-      const sourceCache = createMemorySourceCache();
-      const { ctx, browserPort, spies } = await makePublishCtx({
-        scrapeCooldown: cooldown,
-        sourceGoodsCache: sourceCache,
-        env: qingguoProxyEnv,
-        observePage: vi.fn(async () => ({
-          earlyObservation: null,
-          observation: extracted,
-          pageUrl: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET_UIN_TOKEN',
-        })),
       });
-
-      let caught;
-      try {
-        await publishGoodsFromLink(ctx, '123456');
-      } catch (err) {
-        caught = err;
-      }
-
-      assert.ok(caught instanceof PddCliError);
-      assert.equal(caught.code, 'E_RISK_CONTROL_SOFT');
-      assert.equal(caught.exitCode, ExitCodes.RATE_LIMIT);
-      assert.equal(caught.detail.reason, reason);
-      assert.equal(caught.detail.path, '/goods.html');
-      assert.equal(caught.detail.consumer_account_degraded, true);
-      assert.equal(caught.detail.consumer_auth_removed, true);
-      assert.equal(caught.detail.consumer_auth_existed, true);
-      assert.match(caught.hint, /pdd login --consumer/);
-      assert.equal(JSON.stringify(caught.detail).includes('SECRET_UIN_TOKEN'), false);
-      assert.equal(loadAuthState(consumer.id).exists, false);
-      assert.equal(cooldown.calls.recordSoftBlock, 0);
-      assert.equal(cooldown.status().consecutiveSoftBlock, 0);
-      assert.equal(cooldown.status().cooldownUntil, 0);
-      assert.equal(spies.acquireProxyLease.mock.calls.length, 1);
-      assert.equal(browserPort.derivedContexts.length, 1);
-      assert.equal(sourceCache.peek('123456'), null);
+      await assert.rejects(
+        publishGoodsFromLink(harness.ctx, '123456'),
+        (err) => err instanceof PddCliError && err.code === code && err.exitCode === exitCode,
+      );
+      assert.equal(harness.transport.calls.length, 0);
+      assert.equal(harness.spies.categoryResolve.mock.calls.length, 0);
+      assert.equal(harness.spies.editor.createDraft.mock.calls.length, 0);
     });
   });
 
@@ -1437,53 +1048,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
   });
 
   describe('structured source file publish (publishGoods --source-file)', () => {
-    function makeDirectFileSource(overrides = {}) {
-      return {
-        goodsID: '123456',
-        goodsName: 'Synthetic Cotton Tee',
-        catID: 1003,
-        catID1: 1001,
-        catID2: 1002,
-        catID3: 1003,
-        price: '14.70',
-        linePrice: '59',
-        carousel: ['https://img.pddpic.com/carousel-1.jpg'],
-        skuText: '颜色\n白色\n黑色',
-        properties: '',
-        detailImgs: ['https://img.pddpic.com/detail-1.jpg'],
-        skuDimensions: [
-          {
-            name: '颜色',
-            values: [
-              { id: '1', text: '白色' },
-              { id: '2', text: '黑色' },
-            ],
-          },
-        ],
-        skus: [
-          {
-            skuID: 'sku-w',
-            groupPrice: '14.70',
-            normalPrice: '25.80',
-            quantity: 10,
-            thumbUrl: 'https://img.pddpic.com/white.jpg',
-            specValues: { 颜色: '白色' },
-          },
-          {
-            skuID: 'sku-b',
-            groupPrice: '16.00',
-            normalPrice: '28.00',
-            quantity: 0,
-            thumbUrl: 'https://img.pddpic.com/black.jpg',
-            specValues: { 颜色: '黑色' },
-          },
-        ],
-        goodsProperties: [
-          { name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' },
-        ],
-        ...overrides,
-      };
-    }
+    const makeDirectFileSource = makeRawPublishSource;
 
     it('publishes valid structured source JSON in draft and --confirm modes with zero consumer side effects', async () => {
       const dir = makeTempSourceDir();

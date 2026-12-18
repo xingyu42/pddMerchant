@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { describe, it } from 'vitest';
+import { register as registerOrders } from '../../src/commands/registry/orders.js';
 import {
   createAccounts, createAfterSalesFixtures, createUpstreamAfterSalesCase, createUpstreamAfterSalesParams,
 } from '../fixtures/test-data.js';
+import { parseCommandOptions } from '../helpers/common.js';
 import { createCliSandbox, runCli, runCliAsync, spawnNode } from '../helpers/isolated-cli.js';
 import { DEFAULT_ACCOUNT, seedDb } from '../helpers/seed-db.js';
 
@@ -41,12 +43,42 @@ describe('orders after-sales fixture CLI', () => {
     }]);
   });
 
-  it.each(['0', '366', '1.5', '-1', 'abc'])('rejects --days %s before authentication', (value) => {
-    const { status, envelope } = runCli([...command, '--days', value], { authInvalid: true });
+  it('rejects invalid CLI options before authentication through the CLI subprocess smoke check', () => {
+    const { status, envelope } = runCli([...command, '--days', '0'], { authInvalid: true });
     assert.equal(status, 2);
     assert.equal(envelope.command, 'orders.after-sales');
     assert.equal(envelope.error.code, 'E_USAGE');
     assert.equal(envelope.meta.xhr_count, 0);
+  });
+
+  it.each([
+    [['--days', '0'], 'commander.invalidArgument'],
+    [['--days', '366'], 'commander.invalidArgument'],
+    [['--days', '1.5'], 'commander.invalidArgument'],
+    [['--days', '-1'], 'commander.invalidArgument'],
+    [['--days', 'abc'], 'commander.invalidArgument'],
+    [['--days', '7', '--since', '1'], 'commander.conflictingOption'],
+    [['--days', '7', '--until', '2'], 'commander.conflictingOption'],
+    [['--until', '2'], 'commander.invalidArgument', /必须配合 --since/],
+    [['--since', '2', '--until', '1'], 'commander.invalidArgument', /--since.*晚于 --until/],
+    [['--since', '9999-01-01'], 'commander.invalidArgument', /--since.*晚于 --until/],
+    [['--since', '2026-02-30'], 'commander.invalidArgument'],
+    [['--sn', 'SYN-1', '--goods-id', '101'], 'commander.conflictingOption'],
+    [['--sn', ' '], 'commander.invalidArgument'],
+    [['--goods-id', '1.5'], 'commander.invalidArgument'],
+    [['--status', 'unknown'], 'commander.invalidArgument'],
+    [['--type', 'unknown'], 'commander.invalidArgument'],
+    [['--max-track-fetches', '10'], 'commander.invalidArgument', /--with-delivery/],
+  ])('rejects invalid options %j in-process via Commander registry', async (args, code, message) => {
+    await assert.rejects(
+      parseCommandOptions(registerOrders, [...command, ...args]),
+      (err) => {
+        assert.equal(err.code, code);
+        assert.equal(err.commandName, 'orders.after-sales');
+        if (message) assert.match(err.message, message);
+        return true;
+      },
+    );
   });
 
   it.each([
@@ -71,38 +103,6 @@ describe('orders after-sales fixture CLI', () => {
     assert.equal(window.days, null);
     const end = windowSecond(window.end_at);
     assert.ok(end >= before && end <= after);
-  });
-
-  it.each([
-    [['--days', '7', '--since', '1'], 'commander.conflictingOption'],
-    [['--days', '7', '--until', '2'], 'commander.conflictingOption'],
-    [['--until', '2'], 'commander.invalidArgument', /必须配合 --since/],
-    [['--since', '2', '--until', '1'], 'commander.invalidArgument', /--since.*晚于 --until/],
-    [['--since', '9999-01-01'], 'commander.invalidArgument', /--since.*晚于 --until/],
-    [['--since', '2026-02-30'], 'commander.invalidArgument'],
-  ])('rejects invalid time options %j before authentication', (args, code, message) => {
-    const { status, envelope } = runCli([...command, ...args], { authInvalid: true });
-    assert.equal(status, 2);
-    assert.equal(envelope.command, 'orders.after-sales');
-    assert.equal(envelope.error.code, 'E_USAGE');
-    assert.equal(envelope.error.detail.commander_code, code);
-    if (message) assert.match(envelope.error.message, message);
-    assert.equal(envelope.meta.xhr_count, 0);
-  });
-
-  it.each([
-    [['--sn', 'SYN-1', '--goods-id', '101'], 'commander.conflictingOption'],
-    [['--sn', ' '], 'commander.invalidArgument'],
-    [['--goods-id', '1.5'], 'commander.invalidArgument'],
-    [['--status', 'unknown'], 'commander.invalidArgument'],
-    [['--type', 'unknown'], 'commander.invalidArgument'],
-  ])('rejects invalid filter options %j before authentication', (args, code) => {
-    const { status, envelope } = runCli([...command, ...args], { authInvalid: true });
-    assert.equal(status, 2);
-    assert.equal(envelope.command, 'orders.after-sales');
-    assert.equal(envelope.error.code, 'E_USAGE');
-    assert.equal(envelope.error.detail.commander_code, code);
-    assert.equal(envelope.meta.xhr_count, 0);
   });
 
   it.each([
@@ -393,13 +393,5 @@ describe('orders after-sales fixture CLI', () => {
     assert.equal(okEnvelope.data.items[0].delivery_to_apply_days, 1);
     assert.equal(okEnvelope.data.items[1].delivery_to_apply_days, 2);
     assert.equal(okEnvelope.data.headline.length, 3);
-
-    const { status, envelope } = runCli(['orders', 'after-sales', '--max-track-fetches', '10'], {
-      fixtures: {},
-    });
-    assert.equal(status, 2);
-    assert.equal(envelope.ok, false);
-    assert.equal(envelope.command, 'orders.after-sales');
-    assert.equal(envelope.error.code, 'E_USAGE');
   });
 });

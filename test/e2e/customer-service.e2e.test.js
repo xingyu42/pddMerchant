@@ -1,5 +1,8 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
+import { run as csRun } from '../../src/commands/diagnose/customer-service.js';
+import { register as registerDiagnose } from '../../src/commands/registry/diagnose.js';
+import { parseCommandOptions, runFixtureCommandInProcess } from '../helpers/common.js';
 import { runCli } from '../helpers/isolated-cli.js';
 import { createCustomerServiceFixtures } from '../fixtures/test-data.js';
 
@@ -22,8 +25,8 @@ it('emits desert summary and daily consultations with nulls and no account names
   }
 });
 
-it('emits the sales block with its own caliber and window, upstream nulls and a headline line', () => {
-  const result = runCli(['diagnose', 'customer-service', '--days', '7'], { fixtures: createCustomerServiceFixtures() });
+it('emits the sales block with its own caliber and window, upstream nulls and a headline line', async () => {
+  const result = await runFixtureCommandInProcess(csRun, { days: 7 }, createCustomerServiceFixtures());
   assert.equal(result.status, 0);
   const { sales, headline, window, hints } = result.envelope.data;
   assert.equal(sales.caliber, '多多客服-销售数据');
@@ -63,10 +66,10 @@ it('emits the sales block with its own caliber and window, upstream nulls and a 
   assert.equal(Object.hasOwn(sales.summary, 'category_avg_inquiry_conversion_rate_pct'), false);
 });
 
-it('keeps consultations when the sales summary fails and keeps the summary when only the daily sales fail', () => {
+it('keeps consultations when the sales summary fails and keeps the summary when only the daily sales fail', async () => {
   const failure = { __throws: true, __error: { code: 'E_BUSINESS', message: 'fixture unavailable', exitCode: 6 } };
-  const whole = runCli(['diagnose', 'customer-service'],
-    { fixtures: { ...createCustomerServiceFixtures(), 'endpoints/cs.salesOverview.json': failure } });
+  const whole = await runFixtureCommandInProcess(csRun, { days: 30 },
+    { ...createCustomerServiceFixtures(), 'endpoints/cs.salesOverview.json': failure });
   assert.equal(whole.status, 0);
   assert.equal(whole.envelope.ok, true);
   assert.equal(whole.envelope.data.sales, null);
@@ -74,8 +77,8 @@ it('keeps consultations when the sales summary fails and keeps the summary when 
   assert.equal(whole.envelope.data.headline.length, 2);
   assert.equal(whole.envelope.data.summary.consult_user_count, 3);
   assert.equal(whole.envelope.data.trend.items.length, 2);
-  const daily = runCli(['diagnose', 'customer-service'],
-    { fixtures: { ...createCustomerServiceFixtures(), 'endpoints/cs.monthSalesTrend.json': failure } });
+  const daily = await runFixtureCommandInProcess(csRun, { days: 30 },
+    { ...createCustomerServiceFixtures(), 'endpoints/cs.monthSalesTrend.json': failure });
   assert.equal(daily.status, 0);
   assert.equal(daily.envelope.data.sales.trend, null);
   assert.equal(daily.envelope.data.sales.summary.inquiry_user_count, 12);
@@ -83,11 +86,11 @@ it('keeps consultations when the sales summary fails and keeps the summary when 
   assert.equal(daily.envelope.data.headline.length, 3);
 });
 
-it('degrades cs today failures to null with hint while keeping summary, trend and sales', () => {
+it('degrades cs today failures to null with hint while keeping summary, trend and sales', async () => {
   const failure = { __throws: true, __error: { code: 'E_NETWORK', message: 'today unavailable', exitCode: 5 } };
   for (const endpoint of ['endpoints/cs.todayRealtime.json', 'endpoints/cs.todayHourConsult.json']) {
-    const result = runCli(['diagnose', 'customer-service'],
-      { fixtures: { ...createCustomerServiceFixtures(), [endpoint]: failure } });
+    const result = await runFixtureCommandInProcess(csRun, { days: 30 },
+      { ...createCustomerServiceFixtures(), [endpoint]: failure });
     assert.equal(result.status, 0);
     assert.equal(result.envelope.data.today, null);
     assert.equal(result.envelope.data.summary.consult_user_count, 3);
@@ -97,28 +100,29 @@ it('degrades cs today failures to null with hint while keeping summary, trend an
   }
 });
 
-it('returns exit two for days beyond sixty-three', () => {
-  const result = runCli(['diagnose', 'customer-service', '--days', '64'], { fixtures: createCustomerServiceFixtures() });
-  assert.equal(result.status, 2);
-  assert.equal(result.envelope.error.code, 'E_USAGE');
+it('rejects days beyond sixty-three in Commander registry', async () => {
+  await assert.rejects(
+    parseCommandOptions(registerDiagnose, ['diagnose', 'customer-service', '--days', '64']),
+    (err) => err.code === 'commander.invalidArgument' && err.commandName === 'diagnose.customer-service',
+  );
 });
 
-it('retains the mandatory summary when the optional trend fails', () => {
+it('retains the mandatory summary when the optional trend fails', async () => {
   const fixtures = { ...createCustomerServiceFixtures(), 'endpoints/cs.monthTrend.json': {
     __throws: true, __error: { code: 'E_NETWORK', message: 'fixture unavailable', exitCode: 5 },
   } };
-  const { envelope } = runCli(['diagnose', 'customer-service'], { fixtures });
+  const { envelope } = await runFixtureCommandInProcess(csRun, { days: 30 }, fixtures);
   assert.equal(envelope.ok, true);
   assert.equal(envelope.data.trend, null);
   assert.equal(envelope.data.summary.consult_user_count, 3);
   assert.equal(envelope.data.hints.length, 1);
 });
 
-it('fails when the primary summary fails', () => {
+it('fails when the primary summary fails', async () => {
   const fixtures = { ...createCustomerServiceFixtures(), 'endpoints/cs.overview.json': {
     __throws: true, __error: { code: 'E_BUSINESS', message: 'fixture unavailable', exitCode: 6 },
   } };
-  const result = runCli(['diagnose', 'customer-service'], { fixtures });
+  const result = await runFixtureCommandInProcess(csRun, { days: 30 }, fixtures);
   assert.equal(result.status, 6);
   assert.equal(result.envelope.data, null);
 });

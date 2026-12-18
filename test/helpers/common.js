@@ -3,6 +3,10 @@ import { existsSync, lstatSync, mkdtempSync, readdirSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { Command } from 'commander';
+import { findAccountByIdentity, insertAccount } from '../../src/infra/account-store.js';
+import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
+import { createCliSandbox, runtimeConfig } from './isolated-cli.js';
 
 export function makeMemoryStreams() {
   const stdoutChunks = [];
@@ -78,4 +82,34 @@ export async function invokeJsonCommand(run, opts, { createRuntime, defaultOpts 
   const parsed = JSON.parse(lines[0]);
   if (assertEnvelope) assert.deepEqual(parsed, envelope);
   return parsed;
+}
+
+export async function parseCommandOptions(registerFn, argv) {
+  const program = new Command();
+  program.exitOverride().configureOutput({ writeOut() {}, writeErr() {} });
+  registerFn(program, (cmd) => cmd.action(() => {}));
+  await program.parseAsync(argv, { from: 'user' });
+}
+
+export async function runFixtureCommandInProcess(cmdRun, opts = {}, fixtures = {}) {
+  if (!findAccountByIdentity('merchant', '900001')) {
+    insertAccount({ identity: '900001', displayName: 'Synthetic Shop' }, { setDefault: true });
+  }
+  const sandbox = createCliSandbox(fixtures);
+  try {
+    const envelope = await invokeJsonCommand(cmdRun, opts, {
+      defaultOpts: { timeoutMs: 10000 },
+      assertEnvelope: true,
+      createRuntime: (streams) => composeCommandRuntime({
+        mode: 'fixture',
+        runtimeConfigPolicy: 'maintenance',
+        env: { PDD_TEST_FIXTURE_DIR: sandbox.fixtureDir },
+        streams,
+        overrides: { runtimeConfig },
+      }),
+    });
+    return { status: envelope.meta.exit_code, envelope };
+  } finally {
+    sandbox.dispose();
+  }
 }
