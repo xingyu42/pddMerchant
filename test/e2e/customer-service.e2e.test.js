@@ -1,6 +1,7 @@
 import { it } from 'vitest';
 import assert from 'node:assert/strict';
-import { run as csRun } from '../../src/commands/diagnose/customer-service.js';
+import { DIAGNOSE_REPORT_HANDLERS } from '../../src/commands/diagnose/report-commands.js';
+const csRun = DIAGNOSE_REPORT_HANDLERS['customer-service'];
 import { register as registerDiagnose } from '../../src/commands/registry/diagnose.js';
 import { parseCommandOptions, runFixtureCommandInProcess } from '../helpers/common.js';
 import { runCli } from '../helpers/isolated-cli.js';
