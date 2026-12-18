@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
-import { describe, it, vi } from 'vitest';
+import { describe, it } from 'vitest';
 import { insertAccount } from '../../src/infra/account-store.js';
 import { saveAuthStateSnapshot, loadAuthState } from '../../src/adapter/auth-state.js';
 import { acquireLease, releaseLease } from '../../src/infra/leases.js';
@@ -178,72 +178,56 @@ describe('pdd run command: pre-auth validation, live session execution, and --al
     }
   });
 
-  it('uses 15s write lease cap for write plans and 60s readonly lease cap for read-only plans', async () => {
-    vi.useFakeTimers();
+  it.each([
+    { kind: 'read-only', waitMs: 60_000 },
+    { kind: 'write', waitMs: 15_000 },
+    { kind: 'read-only', waitMs: 45_000, releaseEarly: true },
+  ])('handles a blocked $kind plan after $waitMs ms of lease contention', async ({ kind, waitMs, releaseEarly }) => {
+    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
+    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
+    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
+    const start = Date.now();
+    let elapsed = 0;
+    const runtime = await composeCommandRuntime({
+      mode: 'live',
+      runtimeConfigPolicy: 'maintenance',
+      env: {},
+      streams: makeMemoryStreams().streams,
+      // Advance only when the lease actually waits, including on a cold command import.
+      clock: {
+        now: () => start + elapsed,
+        sleep: async (ms) => {
+          elapsed += ms;
+          if (releaseEarly && elapsed >= waitMs) releaseLease('account', account.id, lease.token);
+        },
+      },
+      overrides: {
+        browser: createInMemoryBrowserRuntime(),
+        mall: createInMemoryMallPort({ currentMall: { id: '900001', name: 'Shop A' } }),
+        endpointTransport: makeOrderGoodsTransport(),
+        runtimeConfig: { rateLimitQps: 100, rateLimitBurst: 100, cooldownThreshold: 3, cooldownMs: 60_000, mallIdStrictParse: true },
+      },
+    });
+    const lease = await acquireLease('account', account.id, { ttlMs: 120_000 });
     try {
-      const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
-      saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-      mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
-
-      const readLease = await acquireLease('account', account.id, { ttlMs: 120_000 });
-      const readRuntime = await composeCommandRuntime({
-        mode: 'live',
-        runtimeConfigPolicy: 'maintenance',
-        env: {},
-        streams: makeMemoryStreams().streams,
-        overrides: {
-          browser: createInMemoryBrowserRuntime(),
-          mall: createInMemoryMallPort({ currentMall: { id: '900001', name: 'Shop A' } }),
-          endpointTransport: makeOrderGoodsTransport(),
-          runtimeConfig: { rateLimitQps: 100, rateLimitBurst: 100, cooldownThreshold: 3, cooldownMs: 60_000, mallIdStrictParse: true },
-        },
-      });
-      try {
-        const readPending = runCommand({ commands: ['orders.list'], timeoutMs: 30_000, json: true }, { runtime: readRuntime });
-        await vi.advanceTimersByTimeAsync(18_000);
-        releaseLease('account', account.id, readLease.token);
-        await vi.advanceTimersByTimeAsync(500);
-        const readEnvelope = await readPending;
-        assert.equal(readEnvelope.ok, true, JSON.stringify(readEnvelope.error));
-      } finally {
-        await readRuntime.closeAll();
-      }
-
-      const writeLease = await acquireLease('account', account.id, { ttlMs: 120_000 });
-      const writeRuntime = await composeCommandRuntime({
-        mode: 'live',
-        runtimeConfigPolicy: 'maintenance',
-        env: {},
-        streams: makeMemoryStreams().streams,
-        overrides: {
-          browser: createInMemoryBrowserRuntime(),
-          mall: createInMemoryMallPort({ currentMall: { id: '900001', name: 'Shop A' } }),
-          endpointTransport: makeOrderGoodsTransport(),
-          runtimeConfig: { rateLimitQps: 100, rateLimitBurst: 100, cooldownThreshold: 3, cooldownMs: 60_000, mallIdStrictParse: true },
-        },
-      });
-      try {
-        const writePending = runCommand(
-          {
-            plan: '-',
-            timeoutMs: 30_000,
-            json: true,
-            _stdin: Readable.from([JSON.stringify([
-              { command: 'goods.update.price', args: ['--goods-id', '101', '--price-yuan', '19.9'] },
-            ])]),
-          },
-          { runtime: writeRuntime },
-        );
-        await vi.advanceTimersByTimeAsync(15_500);
-        const writeEnvelope = await writePending;
-        assert.equal(writeEnvelope.ok, false);
-        assert.equal(writeEnvelope.error.code, 'E_LOCK_TIMEOUT');
-      } finally {
-        releaseLease('account', account.id, writeLease.token);
-        await writeRuntime.closeAll();
+      const plan = kind === 'read-only' ? { commands: ['orders.list'] } : {
+        plan: '-',
+        _stdin: Readable.from([JSON.stringify([
+          { command: 'goods.update.price', args: ['--goods-id', '101', '--price-yuan', '19.9'] },
+        ])]),
+      };
+      const envelope = await runCommand({ ...plan, timeoutMs: 90_000, json: true }, { runtime });
+      if (releaseEarly) {
+        assert.equal(envelope.ok, true, JSON.stringify(envelope.error));
+        assert.ok(elapsed >= waitMs && elapsed < 60_000);
+      } else {
+        assert.equal(envelope.ok, false);
+        assert.equal(envelope.error.code, 'E_LOCK_TIMEOUT');
+        assert.equal(elapsed, waitMs);
       }
     } finally {
-      vi.useRealTimers();
+      releaseLease('account', account.id, lease.token);
+      await runtime.closeAll();
     }
   });
 

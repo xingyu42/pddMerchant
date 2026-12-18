@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { afterEach, describe, it, vi } from 'vitest';
 import { createLiveMallPort, currentLiveMall, detectLiveMallContext, listMalls, switchTo } from '../../src/adapter/mall-reader.js';
 import { createFixtureMallPort } from '../../src/adapter/fixtures/mall.js';
@@ -221,6 +222,22 @@ describe.each(ADAPTER_FACTORIES)('MallPort shared contract ($name)', ({ create }
 });
 
 describe('Live & Fixture MallPort boundary behaviors', () => {
+  it('falls back to a JSON response for the active mall and detaches the listener', async () => {
+    const page = new EventEmitter();
+    page.url = () => 'https://mms.pinduoduo.com/home';
+    page.context = () => ({ cookies: async () => [] });
+    const pending = createLiveMallPort().detectCurrentMall(page);
+    await new Promise((resolve) => setImmediate(resolve));
+    page.emit('response', {
+      headers: () => ({ 'content-type': 'application/json; charset=utf-8' }),
+      json: async () => ({ result: { mallId: 900003 } }),
+    });
+    const detected = await pending;
+    assert.equal(detected.activeId, '900003');
+    assert.equal(detected.source, 'xhr');
+    assert.equal(page.listenerCount('response'), 0);
+  });
+
   it('Live MallPort probes url fallback and rejects cross-mall switch immediately', async () => {
     const port = createLiveMallPort();
     const urlPage = {
