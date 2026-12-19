@@ -46,13 +46,13 @@ const LAYER_EXCEPTIONS = [
     reason: 'Spawns detached `pdd daemon run` subprocess via entry script path',
   },
   {
-    from: 'src/daemon/static.js',
+    from: 'src/daemon/routes.js',
     to: 'src/console/public',
     kind: 'meta-url',
     reason: 'Serves static console frontend assets from disk',
   },
   {
-    from: 'src/daemon/static.js',
+    from: 'src/daemon/routes.js',
     to: 'src/console/vendor',
     kind: 'meta-url',
     reason: 'Serves vendored Preact/htm ES modules from disk',

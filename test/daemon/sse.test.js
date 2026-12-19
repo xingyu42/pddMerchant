@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { it, vi } from 'vitest';
 import sharp from 'sharp';
-import { createLatestFrames } from '../../src/adapter/latest-frames.js';
+import { createLatestFrames } from '../../src/adapter/takeover.js';
 import { FIXTURE_QR_IMAGE, openFixtureTakeover } from '../../src/adapter/console-login-fixture.js';
-import { streamFrames } from '../../src/daemon/sse.js';
+import { streamFrames } from '../../src/daemon/routes.js';
 
 function response() {
   const output = new EventEmitter();

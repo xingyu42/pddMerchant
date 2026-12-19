@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, it, vi } from 'vitest';
-import { collectOrdersInput } from '../../src/services/diagnose/collectors.js';
-import { getShopDiagnosis } from '../../src/services/diagnose/reports.js';
+import { collectOrdersInput, getShopDiagnosis } from '../../src/services/diagnose/reports.js';
 import { getGoodsSegmentView } from '../../src/services/goods-segmentation.js';
 import { getGoodsProfitView } from '../../src/services/goods-profit.js';
 import { getGoodsTrafficView } from '../../src/services/goods-traffic.js';

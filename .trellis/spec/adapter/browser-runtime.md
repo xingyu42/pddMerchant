@@ -139,7 +139,7 @@ await chromium.launch({
 
 ### 1. Scope / Trigger
 
-Applies to `adapter/takeover.js` and `adapter/latest-frames.js` for console human input and bounded screen delivery. The takeover relays only the captcha dialog; SMS challenges use `submitSmsCode` in `adapter/password-login.js` instead of a picture.
+Applies to `adapter/takeover.js` for console human input and bounded screen delivery. The takeover relays only the captcha dialog; SMS challenges use `submitSmsCode` in `adapter/password-login.js` instead of a picture.
 
 ### 2. Signatures
 

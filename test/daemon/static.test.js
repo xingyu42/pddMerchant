@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, it, vi } from 'vitest';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { serveStatic } from '../../src/daemon/static.js';
+import { serveStatic } from '../../src/daemon/routes.js';
 
 vi.mock('node:fs/promises', async (original) => ({ ...await original(), readFile: vi.fn(), realpath: vi.fn(), stat: vi.fn() }));
 

@@ -541,7 +541,7 @@ log.info({ method, route: '/c/:token', status, duration_ms });
 
 ### 1. Scope / Trigger
 
-Applies to `services/console-login.js`, `services/console-accounts.js`, `daemon/routes.js`, `daemon/server.js`, `daemon/sse.js` and interactive auth persistence. Frontend contracts are consumed directly by `console/public/app/app.js`.
+Applies to `services/console-login.js`, `services/console-accounts.js`, `daemon/routes.js`, `daemon/server.js` and interactive auth persistence. Frontend contracts are consumed directly by `console/public/app/app.js`.
 
 ### 2. Signatures
 

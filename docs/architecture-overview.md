@@ -188,7 +188,7 @@ export const ORDER_LIST = {
 
 #### 3.4.5 常驻进程相关
 
-`daemon-process.js`（后台进程启动）、`takeover.js`（控制台 CDP 接管登录页面）、`latest-frames.js`（画面帧缓存）、`console-login-driver.js` / `console-login-fixture.js`（`ConsoleLoginDriverPort` Live/Fixture 适配器）。
+`daemon-process.js`（后台进程启动）、`takeover.js`（控制台 CDP 接管登录页面与画面帧缓存）、`console-login-driver.js` / `console-login-fixture.js`（`ConsoleLoginDriverPort` Live/Fixture 适配器）。
 
 ### 3.5 基础设施层 (`src/infra/`)
 
@@ -211,7 +211,7 @@ export const ORDER_LIST = {
 ## 四、常驻 Daemon 与 Web 控制台
 
 - `pdd daemon start|stop|restart|status` 管理后台进程，`pdd daemon run` 前台运行；`pdd daemon link` 签发控制台登录链接。详见 ADR 0003。
-- `src/daemon/`：`server.js`、`routes.js`、`http.js`、`sse.js`（画面推送）、`static.js`（提供 `src/console/public` 静态前端）、`run.js`（组装运行时与巡检）。
+- `src/daemon/`：`server.js`、`routes.js`（含画面 SSE 推送与 `src/console/public` 静态前端服务）、`http.js`、`run.js`（组装运行时与巡检）。
 - 控制台支持账号状态查看、密码保存、通过 CDP 接管完成扫码/验证码登录；可选巡检（`patrolEnabled`）定期核验商家会话。
 - daemon 以 SQLite 租约保证单实例；普通命令、`login`、`doctor` 不启动也不依赖它。
 

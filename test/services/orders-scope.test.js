@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'vitest';
-import { collectGoodsInput, collectOrdersInput } from '../../src/services/diagnose/collectors.js';
+import { collectGoodsInput, collectOrdersInput } from '../../src/services/diagnose/reports.js';
 import { collectOrdersWindow, getOrderListView, getOrderStatsView } from '../../src/services/orders.js';
 import { createMemoryEndpointTransport, createTestCtx } from '../helpers/test-ctx.js';
 

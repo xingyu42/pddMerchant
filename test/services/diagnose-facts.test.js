@@ -4,7 +4,7 @@ import {
   summarizeOrders, summarizeInventory, summarizePromo, summarizeAfterSales, diagnoseShop,
 } from '../../src/services/diagnose/index.js';
 import { PROMO_ENTITY_REPORT } from '../../src/adapter/endpoints/promo.js';
-import { compareShopDiagnosis, resolveCompareWindows } from '../../src/services/diagnose/trend-compare.js';
+import { compareShopDiagnosis, resolveCompareWindows } from '../../src/services/diagnose/reports.js';
 import { toDimensionView } from '../../src/services/views/diagnose.js';
 import { SAMPLE_LIST_STATS, SAMPLE_GOODS } from '../fixtures/test-data.js';
 
