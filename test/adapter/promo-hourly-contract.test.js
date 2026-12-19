@@ -73,6 +73,12 @@ describe('PROMO_HOURLY_REPORT contract', () => {
       });
       assert.match(payload.startDate, /^\d{4}-\d{2}-\d{2}$/);
       assert.match(payload.endDate, /^\d{4}-\d{2}-\d{2}$/);
+      const explicitUndefined = PROMO_HOURLY_REPORT.buildPayload(
+        { date: undefined, startDate: undefined, endDate: undefined, since: undefined, until: undefined },
+        { mallId: '445301049' },
+      );
+      assert.equal(explicitUndefined.startDate, '2026-12-14');
+      assert.equal(explicitUndefined.endDate, '2026-12-14');
     } finally {
       vi.useRealTimers();
     }

@@ -18,19 +18,19 @@ function reportDate(explicit, fallback) {
   return explicit;
 }
 
-function hourlyDate(value) {
-  return reportDate(value instanceof Date ? toLocalDate(value.getTime()) : value);
+function hourlyDate(value, fallback) {
+  return reportDate(value instanceof Date ? toLocalDate(value.getTime()) : value, fallback);
 }
 
 function resolveHourlyDates(params, now) {
-  const date = params.date !== undefined ? hourlyDate(params.date) : undefined;
+  const date = params.date !== undefined ? hourlyDate(params.date, now) : undefined;
   const start = params.startDate !== undefined
-    ? hourlyDate(params.startDate)
-    : params.since !== undefined ? hourlyDate(params.since) : undefined;
+    ? hourlyDate(params.startDate, now)
+    : params.since !== undefined ? hourlyDate(params.since, now) : undefined;
   const end = params.endDate !== undefined
-    ? hourlyDate(params.endDate)
-    : params.until !== undefined ? hourlyDate(params.until) : undefined;
-  const startDate = start ?? date ?? end ?? hourlyDate(now);
+    ? hourlyDate(params.endDate, now)
+    : params.until !== undefined ? hourlyDate(params.until, now) : undefined;
+  const startDate = start ?? date ?? end ?? hourlyDate(undefined, now);
   const endDate = end ?? date ?? startDate;
   if (startDate > endDate) {
     throw new PddCliError({ code: 'E_USAGE', message: '推广报表开始日期不能晚于结束日期', exitCode: ExitCodes.USAGE });
