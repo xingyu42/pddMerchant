@@ -8,7 +8,7 @@ import { ExitCodes } from '../../src/infra/errors.js';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { run as runCommand } from '../../src/commands/run.js';
 import { makeMemoryStreams } from '../helpers/common.js';
-import { mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
+import { BOUND_META, VALID_COOKIE, mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
 import { assertEnvelopeShape } from '../helpers/envelope-assertions.js';
 import {
   createInMemoryAuthPort,
@@ -17,23 +17,6 @@ import {
 } from '../helpers/in-memory-ports.js';
 import { createMemoryEndpointTransport } from '../helpers/test-ctx.js';
 import { createUpstreamGoods, createUpstreamOrder } from '../fixtures/test-data.js';
-
-const VALID_COOKIE = Object.freeze({
-  name: 'PASS_ID',
-  value: 'synthetic-pass',
-  domain: '.pinduoduo.com',
-  path: '/',
-});
-
-const BOUND_META = Object.freeze({
-  version: 1,
-  mall_id: '900001',
-  usable: true,
-  check_verdict: 'verified',
-  scope: 'shop_read',
-  checked_at: '2026-12-08T00:00:00.000Z',
-  last_check: { verdict: 'verified', reason: 'shop_read', checked_at: '2026-12-08T00:00:00.000Z' },
-});
 
 function makeOrderGoodsTransport(overrides = {}) {
   return createMemoryEndpointTransport({

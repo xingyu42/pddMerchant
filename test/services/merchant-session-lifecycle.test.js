@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import https from 'node:https';
 import { describe, it, vi } from 'vitest';
 import { insertAccount, putReloginState } from '../../src/infra/account-store.js';
 import { PDD_HOME, saveAuthStateSnapshot, loadAuthState } from '../../src/adapter/auth-state.js';
@@ -9,49 +8,37 @@ import { PddCliError, ExitCodes } from '../../src/infra/errors.js';
 import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { executeSingle } from '../../src/commands/runner/single-lifecycle.js';
 import { MerchantSession } from '../../src/services/merchant-session.js';
-import { mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
+import { BOUND_META, VALID_COOKIE, mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
 import { createInMemoryMallPort, createTrackedLiveBrowser } from '../helpers/in-memory-ports.js';
 
-const VALID_COOKIE = Object.freeze({
-  name: 'PASS_ID',
-  value: 'synthetic-pass',
-  domain: '.pinduoduo.com',
-  path: '/',
-});
-
-const BOUND_META = Object.freeze({
-  version: 1,
-  mall_id: '900001',
-  usable: true,
-  check_verdict: 'verified',
-  scope: 'shop_read',
-  checked_at: '2026-12-08T00:00:00.000Z',
-  last_check: { verdict: 'verified', reason: 'shop_read', checked_at: '2026-12-08T00:00:00.000Z' },
-});
+const DEFAULT_RUNTIME_CONFIG = {
+  rateLimitQps: 3,
+  rateLimitBurst: 3,
+  cooldownThreshold: 3,
+  cooldownMs: 1000,
+  passwordReloginMinIntervalMs: 1_800_000,
+  mallIdStrictParse: true,
+};
 
 async function createLiveSessionRuntime({
   account,
+  mode = 'live',
+  env = {},
   browser = createTrackedLiveBrowser(),
   mall = createInMemoryMallPort({ currentMall: { id: '900001', name: 'Shop' } }),
   auth,
   passwordLogin,
   clock,
-  runtimeConfig = {
-    rateLimitQps: 3,
-    rateLimitBurst: 3,
-    cooldownThreshold: 3,
-    cooldownMs: 1000,
-    passwordReloginMinIntervalMs: 1_800_000,
-    mallIdStrictParse: true,
-  },
+  runtimeConfig = DEFAULT_RUNTIME_CONFIG,
   opts = {},
+  correlationId = 'test-corr',
   signal = new AbortController().signal,
   deadlineAt = null,
 } = {}) {
   const composed = await composeCommandRuntime({
-    mode: 'live',
+    mode,
     runtimeConfigPolicy: 'maintenance',
-    env: {},
+    env,
     clock,
     overrides: {
       browser,
@@ -71,53 +58,103 @@ async function createLiveSessionRuntime({
     },
     opts,
     warnings: [],
-    correlationId: 'test-corr',
+    correlationId,
     log: { info: () => {}, warn: () => {}, debug: () => {}, error: () => {} },
     signal,
     deadlineAt,
   };
 }
 
+// Seeds account 900001, optional credentials/probe mock, and runtime; always closes runtime on exit.
+async function withLiveSession({
+  displayName = 'Shop',
+  cookies = [VALID_COOKIE],
+  origins = [],
+  merchantAuth = BOUND_META,
+  passwordCredential = false,
+  reloginState,
+  probe = { mallId: 900001, mallName: displayName, login: true },
+  mode = 'live',
+  env = {},
+  runtimeConfig,
+  correlationId,
+  browser = createTrackedLiveBrowser(),
+  mall,
+  auth,
+  passwordLogin,
+  clock,
+  signal,
+} = {}, fn) {
+  const account = insertAccount({ identity: '900001', displayName }, { setDefault: true });
+  saveAuthStateSnapshot({
+    cookies,
+    origins,
+    ...(merchantAuth !== undefined ? { merchant_auth: merchantAuth } : {}),
+  }, account.id);
+  if (passwordCredential) {
+    savePasswordCredential(account.id, { loginName: 'synthetic-user', password: 'synthetic-password' });
+  }
+  if (reloginState) putReloginState(account.id, reloginState);
+  const httpsSpy = probe ? mockMerchantProbeTransport(probe) : null;
+  const runtime = await createLiveSessionRuntime({
+    account,
+    mode,
+    env,
+    runtimeConfig,
+    correlationId,
+    browser,
+    mall,
+    auth,
+    passwordLogin,
+    clock,
+    signal,
+  });
+  try {
+    return await fn({ account, browser, httpsSpy, runtime });
+  } finally {
+    await runtime.closeAll();
+  }
+}
+
+async function withOpenedSession(runtime, fn) {
+  const session = await MerchantSession.open(runtime);
+  try {
+    return await fn(session);
+  } finally {
+    await session.close({ persist: true });
+  }
+}
+
+function makeTwoShopMall({ shopAName = 'Shop A', detectImpl } = {}) {
+  const baseMall = createInMemoryMallPort({
+    currentMall: { id: '900001', name: shopAName },
+    malls: [{ id: '900001', name: shopAName }, { id: '900002', name: 'Shop B' }],
+  });
+  const detectSpy = vi.fn(detectImpl ?? baseMall.detectCurrentMall);
+  const switchSpy = vi.fn((...args) => baseMall.switchMall(...args));
+  return { mall: { ...baseMall, detectCurrentMall: detectSpy, switchMall: switchSpy }, detectSpy, switchSpy };
+}
+
 describe('MerchantSession deterministic fast-fail and fast-path relogin', () => {
   it('fails fast with zero browser launches and zero HTTPS requests on bound_mall_id mismatch', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({
-      cookies: [VALID_COOKIE],
-      origins: [],
-      merchant_auth: { ...BOUND_META, mall_id: '900002' },
-    }, account.id);
-    const httpsSpy = mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: true });
-    const browser = createTrackedLiveBrowser();
-    const runtime = await createLiveSessionRuntime({ account, browser });
-
-    try {
+    await withLiveSession({ merchantAuth: { ...BOUND_META, mall_id: '900002' } }, async ({ browser, httpsSpy, runtime }) => {
       await assert.rejects(
         MerchantSession.open(runtime),
         (err) => err.code === 'E_ACCOUNT_IDENTITY_MISMATCH' && err.exitCode === 3,
       );
       assert.equal(browser.openCalls.length, 0);
       assert.equal(httpsSpy.mock.calls.length, 0);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it('fails fast with zero browser launches and zero HTTPS requests on known_rejected without password', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({
-      cookies: [VALID_COOKIE],
-      origins: [],
-      merchant_auth: {
+    await withLiveSession({
+      merchantAuth: {
         version: 1,
         mall_id: '900001',
         last_check: { verdict: 'rejected', reason: 'login_false', checked_at: '2026-12-08T00:00:00.000Z' },
       },
-    }, account.id);
-    const httpsSpy = mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: true });
-    const browser = createTrackedLiveBrowser();
-    const runtime = await createLiveSessionRuntime({ account, browser });
-
-    try {
+    }, async ({ account, browser, httpsSpy, runtime }) => {
       await assert.rejects(
         MerchantSession.open(runtime),
         (err) => {
@@ -129,22 +166,14 @@ describe('MerchantSession deterministic fast-fail and fast-path relogin', () => 
       assert.equal(browser.openCalls.length, 0);
       assert.equal(httpsSpy.mock.calls.length, 0);
       assert.equal(loadAuthState(account.id).revision, 1);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it('fails fast with zero browser launches and zero HTTPS requests when Live scoped PASS_ID is missing without password', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({
+    await withLiveSession({
       cookies: [{ name: 'device_id', value: 'dev-1', domain: '.pinduoduo.com', path: '/' }],
-      origins: [],
-    }, account.id);
-    const httpsSpy = mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: true });
-    const browser = createTrackedLiveBrowser();
-    const runtime = await createLiveSessionRuntime({ account, browser });
-
-    try {
+      merchantAuth: undefined,
+    }, async ({ account, browser, httpsSpy, runtime }) => {
       await assert.rejects(
         MerchantSession.open(runtime),
         (err) => {
@@ -156,22 +185,14 @@ describe('MerchantSession deterministic fast-fail and fast-path relogin', () => 
       assert.equal(browser.openCalls.length, 0);
       assert.equal(httpsSpy.mock.calls.length, 0);
       assert.equal(loadAuthState(account.id).metadata.last_check.reason, 'auth_missing');
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it('fails fast with zero browser launches and zero HTTPS requests when PASS_ID is scoped to /janus only (missing on /earth URLs)', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({
+    await withLiveSession({
       cookies: [{ name: 'PASS_ID', value: 'janus-only', domain: 'mms.pinduoduo.com', path: '/janus' }],
-      origins: [],
-    }, account.id);
-    const httpsSpy = mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: true });
-    const browser = createTrackedLiveBrowser();
-    const runtime = await createLiveSessionRuntime({ account, browser });
-
-    try {
+      merchantAuth: undefined,
+    }, async ({ account, browser, httpsSpy, runtime }) => {
       await assert.rejects(
         MerchantSession.open(runtime),
         (err) => {
@@ -183,9 +204,7 @@ describe('MerchantSession deterministic fast-fail and fast-path relogin', () => 
       assert.equal(browser.openCalls.length, 0);
       assert.equal(httpsSpy.mock.calls.length, 0);
       assert.equal(loadAuthState(account.id).metadata.last_check.reason, 'auth_missing');
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it.each([
@@ -194,59 +213,40 @@ describe('MerchantSession deterministic fast-fail and fast-path relogin', () => 
     { state: { status: 'available', reason: 'network_error', lastAttemptAt: '2026-12-08T10:00:00.000Z' }, expectedCode: 'E_AUTH_RELOGIN_FAILED' },
   ])('fails fast with zero browser launches when relogin policy denies ($expectedCode)', async ({ state, expectedCode }) => {
     const nowMs = Date.parse('2026-12-08T10:05:00.000Z');
-    const clock = { now: () => nowMs, sleep: async () => {} };
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({
-      cookies: [VALID_COOKIE],
-      origins: [],
-      merchant_auth: {
+    await withLiveSession({
+      merchantAuth: {
         version: 1,
         mall_id: '900001',
         last_check: { verdict: 'rejected', reason: 'login_false', checked_at: '2026-12-08T00:00:00.000Z' },
       },
-    }, account.id);
-    savePasswordCredential(account.id, { loginName: 'synthetic-user', password: 'synthetic-password' });
-    putReloginState(account.id, state);
-    const httpsSpy = mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: true });
-    const browser = createTrackedLiveBrowser();
-    const runtime = await createLiveSessionRuntime({ account, browser, clock });
-
-    try {
-      await assert.rejects(
-        MerchantSession.open(runtime),
-        (err) => err.code === expectedCode,
-      );
+      passwordCredential: true,
+      reloginState: state,
+      clock: { now: () => nowMs, sleep: async () => {} },
+    }, async ({ browser, httpsSpy, runtime }) => {
+      await assert.rejects(MerchantSession.open(runtime), (err) => err.code === expectedCode);
       assert.equal(browser.openCalls.length, 0);
       assert.equal(httpsSpy.mock.calls.length, 0);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it('launches browser once with device state for fast-path relogin on known_rejected and builds authoritative mallCtx', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
     const deviceCookie = { name: 'device_id', value: 'trusted-dev', domain: '.pinduoduo.com', path: '/' };
-    saveAuthStateSnapshot({
-      cookies: [VALID_COOKIE, deviceCookie],
-      origins: [],
-      merchant_auth: {
-        version: 1,
-        mall_id: '900001',
-        last_check: { verdict: 'rejected', reason: 'login_false', checked_at: '2026-12-08T00:00:00.000Z' },
-      },
-    }, account.id);
-    savePasswordCredential(account.id, { loginName: 'synthetic-user', password: 'synthetic-password' });
-    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Fast Path Shop', login: true });
-    const browser = createTrackedLiveBrowser();
     const passwordLogin = vi.fn(async (page) => {
       await page.context().addCookies([{ name: 'PASS_ID', value: 'relogin-pass', domain: '.pinduoduo.com', path: '/' }]);
       return { outcome: 'success' };
     });
-    const runtime = await createLiveSessionRuntime({ account, browser, passwordLogin });
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      try {
+    await withLiveSession({
+      cookies: [VALID_COOKIE, deviceCookie],
+      merchantAuth: {
+        version: 1,
+        mall_id: '900001',
+        last_check: { verdict: 'rejected', reason: 'login_false', checked_at: '2026-12-08T00:00:00.000Z' },
+      },
+      passwordCredential: true,
+      probe: { mallId: 900001, mallName: 'Fast Path Shop', login: true },
+      passwordLogin,
+    }, async ({ browser, httpsSpy, runtime }) => {
+      await withOpenedSession(runtime, async (session) => {
         assert.equal(browser.openCalls.length, 1);
         assert.deepEqual(browser.openCalls[0].storageState, { cookies: [deviceCookie], origins: [] });
         assert.equal(passwordLogin.mock.calls.length, 1);
@@ -262,30 +262,18 @@ describe('MerchantSession deterministic fast-fail and fast-path relogin', () => 
           {},
         );
         assert.deepEqual(output, { mall_id: '900001', name: 'Fast Path Shop' });
-      } finally {
-        await session.close({ persist: true });
-      }
+      });
       assert.equal(browser.closedSessions.length, 1);
-      assert.equal(https.request.mock.calls.length, 3);
-    } finally {
-      await runtime.closeAll();
-    }
+      assert.equal(httpsSpy.mock.calls.length, 3);
+    });
   });
 });
 
 describe('MerchantSession parallel preflight and structured launch cleanup', () => {
   it('overlaps preflight shop_read with browser.openSession with zero pre-command snapshot contexts', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-
     let releaseBrowser;
     const browserGate = new Promise((resolve) => { releaseBrowser = resolve; });
     const events = [];
-    const httpsSpy = mockMerchantProbeTransport(() => {
-      events.push('https');
-      return { mallId: 900001, mallName: 'Parallel Shop', login: true };
-    });
-
     const browser = createTrackedLiveBrowser({
       onOpen: async () => {
         events.push('browser_start');
@@ -293,9 +281,13 @@ describe('MerchantSession parallel preflight and structured launch cleanup', () 
         events.push('browser_done');
       },
     });
-    const runtime = await createLiveSessionRuntime({ account, browser });
-
-    try {
+    await withLiveSession({
+      browser,
+      probe: () => {
+        events.push('https');
+        return { mallId: 900001, mallName: 'Parallel Shop', login: true };
+      },
+    }, async ({ httpsSpy, runtime }) => {
       const opening = MerchantSession.open(runtime);
       for (let i = 0; i < 30 && httpsSpy.mock.calls.length < 3; i++) {
         await new Promise((resolve) => setTimeout(resolve, 5));
@@ -314,78 +306,59 @@ describe('MerchantSession parallel preflight and structured launch cleanup', () 
       }
       assert.equal(browser.snapshotCalls.length, 0);
       assert.equal(httpsSpy.mock.calls.length, 3);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it('awaits and closes an in-flight browser launch when preflight fails, with zero unhandledRejection', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-
     const unhandled = [];
     const onUnhandled = (reason) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
-
     let releaseBrowser;
     const browserGate = new Promise((resolve) => { releaseBrowser = resolve; });
-    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: false });
-    const browser = createTrackedLiveBrowser({
-      onOpen: async () => { await browserGate; },
-    });
-    const runtime = await createLiveSessionRuntime({ account, browser });
+    const browser = createTrackedLiveBrowser({ onOpen: async () => { await browserGate; } });
 
     try {
-      const opening = MerchantSession.open(runtime);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.equal(browser.openCalls.length, 1);
-      assert.equal(browser.closedSessions.length, 0);
-      releaseBrowser();
+      await withLiveSession({ browser, probe: { mallId: 900001, mallName: 'Shop', login: false } }, async ({ runtime }) => {
+        const opening = MerchantSession.open(runtime);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.equal(browser.openCalls.length, 1);
+        assert.equal(browser.closedSessions.length, 0);
+        releaseBrowser();
 
-      await assert.rejects(opening, { code: 'E_AUTH_EXPIRED' });
-      assert.equal(browser.closedSessions.length, 1);
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      assert.deepEqual(unhandled, []);
+        await assert.rejects(opening, { code: 'E_AUTH_EXPIRED' });
+        assert.equal(browser.closedSessions.length, 1);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.deepEqual(unhandled, []);
+      });
     } finally {
       process.off('unhandledRejection', onUnhandled);
-      await runtime.closeAll();
     }
   });
 
   it('absorbs a delayed browser launch rejection after preflight failure without unhandledRejection', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-
     const unhandled = [];
     const onUnhandled = (reason) => unhandled.push(reason);
     process.on('unhandledRejection', onUnhandled);
-
     let rejectBrowser;
     const browserGate = new Promise((_resolve, reject) => { rejectBrowser = reject; });
-    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: false });
-    const browser = createTrackedLiveBrowser({
-      onOpen: async () => { await browserGate; },
-    });
-    const runtime = await createLiveSessionRuntime({ account, browser });
+    const browser = createTrackedLiveBrowser({ onOpen: async () => { await browserGate; } });
 
     try {
-      const opening = MerchantSession.open(runtime);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      rejectBrowser(new Error('late chromium crash'));
+      await withLiveSession({ browser, probe: { mallId: 900001, mallName: 'Shop', login: false } }, async ({ runtime }) => {
+        const opening = MerchantSession.open(runtime);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        rejectBrowser(new Error('late chromium crash'));
 
-      await assert.rejects(opening, { code: 'E_AUTH_EXPIRED' });
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      assert.deepEqual(unhandled, []);
+        await assert.rejects(opening, { code: 'E_AUTH_EXPIRED' });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.deepEqual(unhandled, []);
+      });
     } finally {
       process.off('unhandledRejection', onUnhandled);
-      await runtime.closeAll();
     }
   });
 
   it('aborts in-flight preflight signal and propagates browser launch error when openSession rejects first', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-
     let capturedSignal = null;
     let preflightAborted = false;
     const auth = {
@@ -406,69 +379,42 @@ describe('MerchantSession parallel preflight and structured launch cleanup', () 
         throw new PddCliError({ code: 'E_CHROMIUM_MISSING', message: 'chromium launch failed', exitCode: ExitCodes.GENERAL });
       },
     });
-    const runtime = await createLiveSessionRuntime({ account, browser, auth });
-
-    try {
+    await withLiveSession({ probe: null, browser, auth }, async ({ runtime }) => {
       await assert.rejects(MerchantSession.open(runtime), { code: 'E_CHROMIUM_MISSING' });
       assert.ok(capturedSignal);
       assert.equal(capturedSignal.aborted, true);
       assert.equal(preflightAborted, true);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it('reuses the already-launching browser session for relogin when preflight returns login_false and password exists', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-    savePasswordCredential(account.id, { loginName: 'synthetic-user', password: 'synthetic-password' });
-
     let loggedIn = false;
-    mockMerchantProbeTransport(() => ({ mallId: 900001, mallName: 'Reused Browser Shop', login: loggedIn }));
-    const browser = createTrackedLiveBrowser();
     const passwordLogin = vi.fn(async (page) => {
       loggedIn = true;
       await page.context().addCookies([{ name: 'PASS_ID', value: 'reused-pass', domain: '.pinduoduo.com', path: '/' }]);
       return { outcome: 'success' };
     });
-    const runtime = await createLiveSessionRuntime({ account, browser, passwordLogin });
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      try {
+    await withLiveSession({
+      passwordCredential: true,
+      probe: () => ({ mallId: 900001, mallName: 'Reused Browser Shop', login: loggedIn }),
+      passwordLogin,
+    }, async ({ browser, runtime }) => {
+      await withOpenedSession(runtime, async (session) => {
         assert.equal(browser.openCalls.length, 1);
         assert.equal(passwordLogin.mock.calls.length, 1);
         assert.equal(session.verifiedMallId, '900001');
         assert.equal(session.defaultMallCtx.activeName, 'Reused Browser Shop');
-      } finally {
-        await session.close({ persist: true });
-      }
+      });
       assert.equal(browser.closedSessions.length, 1);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 });
 
 describe('MerchantSession authoritative mallCtx, lazy PDD_HOME, isolated tabs, and Fixture mode', () => {
   it('omits PDD_HOME navigation and detectCurrentMall for ordinary queries and short-circuits same-mall --mall', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Authoritative Shop', login: true });
-
-    const browser = createTrackedLiveBrowser();
-    const baseMall = createInMemoryMallPort({
-      currentMall: { id: '900001', name: 'Authoritative Shop' },
-      malls: [{ id: '900001', name: 'Authoritative Shop' }, { id: '900002', name: 'Second Shop' }],
-    });
-    const detectSpy = vi.fn(baseMall.detectCurrentMall);
-    const switchSpy = vi.fn(baseMall.switchMall);
-    const mall = { ...baseMall, detectCurrentMall: detectSpy, switchMall: switchSpy };
-    const runtime = await createLiveSessionRuntime({ account, browser, mall });
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      try {
+    const { mall, detectSpy, switchSpy } = makeTwoShopMall({ shopAName: 'Authoritative Shop' });
+    await withLiveSession({ probe: { mallId: 900001, mallName: 'Authoritative Shop', login: true }, mall }, async ({ browser, runtime }) => {
+      await withOpenedSession(runtime, async (session) => {
         const withoutFlag = await session.run(
           { name: 'orders.list', needsAuth: true, needsMall: 'switch', run: async (ctx) => ctx.mallCtx },
           {},
@@ -494,32 +440,14 @@ describe('MerchantSession authoritative mallCtx, lazy PDD_HOME, isolated tabs, a
           { code: 'E_USAGE', exitCode: 2 },
         );
         assert.equal(browser.pageGotos.length, 0);
-      } finally {
-        await session.close({ persist: true });
-      }
-    } finally {
-      await runtime.closeAll();
-    }
+      });
+    });
   });
 
   it('navigates PDD_HOME for shops.list and cross-shop --mall, restores verified mall, and blocks persist with warning', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
-
-    const browser = createTrackedLiveBrowser();
-    const baseMall = createInMemoryMallPort({
-      currentMall: { id: '900001', name: 'Shop A' },
-      malls: [{ id: '900001', name: 'Shop A' }, { id: '900002', name: 'Shop B' }],
-    });
-    const detectSpy = vi.fn(baseMall.detectCurrentMall);
-    const switchSpy = vi.fn(baseMall.switchMall);
-    const mall = { ...baseMall, detectCurrentMall: detectSpy, switchMall: switchSpy };
-    const runtime = await createLiveSessionRuntime({ account, browser, mall });
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      try {
+    const { mall, detectSpy, switchSpy } = makeTwoShopMall();
+    await withLiveSession({ displayName: 'Shop A', mall }, async ({ account, browser, runtime }) => {
+      await withOpenedSession(runtime, async (session) => {
         const shopsCtx = await session.run(
           { name: 'shops.list', needsAuth: true, needsMall: 'current', run: async (ctx) => ctx.mallCtx },
           {},
@@ -542,39 +470,22 @@ describe('MerchantSession authoritative mallCtx, lazy PDD_HOME, isolated tabs, a
         );
         assert.equal(restoredCtx.activeId, '900001');
         assert.equal(switchSpy.mock.calls.length, 2);
-      } finally {
-        await session.close({ persist: true });
-      }
+      });
       assert.ok(runtime.warnings.includes('auth_state_identity_mismatch'));
       assert.equal(loadAuthState(account.id).revision, 1);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it('retains cross-shop activeMallId and writeback guard when detectCurrentMall returns null or activeId null after switchMall', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
-
-    const browser = createTrackedLiveBrowser();
-    const baseMall = createInMemoryMallPort({
-      currentMall: { id: '900001', name: 'Shop A' },
-      malls: [{ id: '900001', name: 'Shop A' }, { id: '900002', name: 'Shop B' }],
-    });
-    const switchSpy = vi.fn((...args) => baseMall.switchMall(...args));
     let detectCount = 0;
-    const detectSpy = vi.fn(async () => {
-      detectCount += 1;
-      if (detectCount === 1) return null;
-      return { activeId: null, activeName: '', malls: [], source: null };
+    const { mall, switchSpy } = makeTwoShopMall({
+      detectImpl: async () => {
+        detectCount += 1;
+        return detectCount === 1 ? null : { activeId: null, activeName: '', malls: [], source: null };
+      },
     });
-    const mall = { ...baseMall, switchMall: switchSpy, detectCurrentMall: detectSpy };
-    const runtime = await createLiveSessionRuntime({ account, browser, mall });
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      try {
+    await withLiveSession({ displayName: 'Shop A', mall }, async ({ account, browser, runtime }) => {
+      await withOpenedSession(runtime, async (session) => {
         const switchedCtx = await session.run(
           {
             name: 'orders.list',
@@ -598,43 +509,27 @@ describe('MerchantSession authoritative mallCtx, lazy PDD_HOME, isolated tabs, a
         assert.equal(restoredCtx.activeId, '900001');
         assert.equal(session.activeMallId, '900001');
         assert.deepEqual(switchSpy.mock.calls.map((call) => call[1]), ['900002', '900001']);
-      } finally {
-        await session.close({ persist: true });
-      }
+      });
       assert.equal(runtime.warnings.includes('auth_state_identity_mismatch'), true);
       assert.equal(browser.snapshotCalls.length, 0);
       assert.equal(loadAuthState(account.id).revision, 1);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it('preserves activeId and activeName across shops.list when detectCurrentMall misses so same-shop --mall still returns valid mallCtx', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop A' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop A', login: true });
-
-    const browser = createTrackedLiveBrowser();
-    const baseMall = createInMemoryMallPort({
-      currentMall: { id: '900001', name: 'Shop A' },
-      malls: [{ id: '900001', name: 'Shop A' }, { id: '900002', name: 'Shop B' }],
+    const { mall, switchSpy } = makeTwoShopMall({
+      detectImpl: async () => ({
+        activeId: null,
+        activeName: '',
+        malls: [
+          { id: '900001', name: 'Shop A', is_current: false },
+          { id: '900002', name: 'Shop B', is_current: false },
+        ],
+        source: null,
+      }),
     });
-    const switchSpy = vi.fn((...args) => baseMall.switchMall(...args));
-    const detectSpy = vi.fn(async () => ({
-      activeId: null,
-      activeName: '',
-      malls: [
-        { id: '900001', name: 'Shop A', is_current: false },
-        { id: '900002', name: 'Shop B', is_current: false },
-      ],
-      source: null,
-    }));
-    const mall = { ...baseMall, switchMall: switchSpy, detectCurrentMall: detectSpy };
-    const runtime = await createLiveSessionRuntime({ account, browser, mall });
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      try {
+    await withLiveSession({ displayName: 'Shop A', mall }, async ({ browser, runtime }) => {
+      await withOpenedSession(runtime, async (session) => {
         const shopsCtx = await session.run(
           { name: 'shops.list', needsAuth: true, needsMall: 'current', run: async (ctx) => ctx.mallCtx },
           {},
@@ -651,28 +546,16 @@ describe('MerchantSession authoritative mallCtx, lazy PDD_HOME, isolated tabs, a
         assert.equal(sameMallCtx.activeName, 'Shop A');
         assert.equal(switchSpy.mock.calls.length, 0);
         assert.deepEqual(browser.pageGotos, [PDD_HOME]);
-      } finally {
-        await session.close({ persist: true });
-      }
-    } finally {
-      await runtime.closeAll();
-    }
+      });
+    });
   });
 
   it('allocates and closes an isolated tab with per-query warnings and correlationId when isolatedPage is true', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-    mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: true });
-
-    const browser = createTrackedLiveBrowser();
-    const runtime = await createLiveSessionRuntime({ account, browser });
-
-    try {
-      const session = await MerchantSession.open(runtime);
+    await withLiveSession({}, async ({ runtime }) => {
       const queryWarnings = [];
       let primaryPage = null;
       let isolatedPage = null;
-      try {
+      await withOpenedSession(runtime, async (session) => {
         await session.run(
           { name: 'orders.list', needsAuth: true, needsMall: 'switch', run: async (ctx) => { primaryPage = ctx.page; return {}; } },
           {},
@@ -694,47 +577,26 @@ describe('MerchantSession authoritative mallCtx, lazy PDD_HOME, isolated tabs, a
         assert.equal(info.corr, 'test-corr:q1');
         assert.deepEqual(queryWarnings, ['unused_flag_mall']);
         assert.deepEqual(runtime.warnings, []);
-      } finally {
-        await session.close({ persist: true });
-      }
-    } finally {
-      await runtime.closeAll();
-    }
+      });
+    });
   });
 
   it('supports Fixture mode without launching Chromium, including fixture mall switch and restore', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Fixture Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [], origins: [] }, account.id);
-
-    const browser = createTrackedLiveBrowser();
     const mall = createInMemoryMallPort({
       currentMall: { id: '900001', name: 'Fixture Shop A' },
       malls: [{ id: '900001', name: 'Fixture Shop A' }, { id: '900002', name: 'Fixture Shop B' }],
     });
-    const composed = await composeCommandRuntime({
+    await withLiveSession({
+      displayName: 'Fixture Shop',
+      cookies: [],
+      merchantAuth: undefined,
+      probe: null,
       mode: 'fixture',
-      runtimeConfigPolicy: 'maintenance',
-      env: {},
-      overrides: {
-        browser,
-        mall,
-        runtimeConfig: { mallIdStrictParse: true },
-      },
-    });
-    const runtime = {
-      ...composed,
-      accountCtx: { accountId: account.id, slug: account.slug, account, source: 'default' },
-      opts: {},
-      warnings: [],
+      runtimeConfig: { mallIdStrictParse: true },
       correlationId: 'fix-corr',
-      log: { info: () => {}, warn: () => {}, debug: () => {}, error: () => {} },
-      signal: new AbortController().signal,
-      deadlineAt: null,
-    };
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      try {
+      mall,
+    }, async ({ browser, runtime }) => {
+      await withOpenedSession(runtime, async (session) => {
         assert.equal(session.mode, 'fixture');
         assert.equal(browser.openCalls.length, 0);
         const first = await session.run(
@@ -754,87 +616,53 @@ describe('MerchantSession authoritative mallCtx, lazy PDD_HOME, isolated tabs, a
           {},
         );
         assert.deepEqual(restored, { mallId: '900001' });
-      } finally {
-        await session.close({ persist: true });
-      }
+      });
       assert.equal(browser.openCalls.length, 0);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 });
 
 describe('MerchantSession dirty-check persistence and readonly lease timeout budget', () => {
-  it('skips post-session snapshot, HTTPS verification, and DB writes when bound state has no auth-scoped cookie change', async () => {
+  it.each([
+    {
+      label: 'skips post-session snapshot, HTTPS verification, and DB writes when bound state has no auth-scoped cookie change',
+      includeExpiry: true,
+      // Add unrelated analytics cookie (different host) — outside auth-scoped URLs.
+      addedCookie: { name: '_ga', value: 'analytics-1', domain: '.analytics.example', path: '/' },
+      expectedSnapshots: 0,
+      expectedHttpsCalls: 3,
+      expectedRevision: 1,
+    },
+    {
+      label: 'runs verifyAndSeal and CAS commit when an auth-scoped cookie changes during session',
+      includeExpiry: false,
+      addedCookie: { name: 'pdd_auth_extra', value: 'rotated', domain: '.pinduoduo.com', path: '/' },
+      expectedSnapshots: 1,
+      expectedHttpsCalls: 6,
+      expectedRevision: 2,
+    },
+  ])('$label', async ({ includeExpiry, addedCookie, expectedSnapshots, expectedHttpsCalls, expectedRevision }) => {
     const nowMs = Date.now();
-    const clock = { now: () => nowMs, sleep: async () => {} };
-    const baseCookie = { ...VALID_COOKIE, expires: Math.floor(nowMs / 1000) + 86_400 };
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [baseCookie], origins: [], merchant_auth: BOUND_META }, account.id);
-    const httpsSpy = mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: true });
-    const browser = createTrackedLiveBrowser();
-    const runtime = await createLiveSessionRuntime({ account, browser, clock });
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      try {
+    const cookies = [includeExpiry ? { ...VALID_COOKIE, expires: Math.floor(nowMs / 1000) + 86_400 } : VALID_COOKIE];
+    await withLiveSession({ cookies, clock: { now: () => nowMs, sleep: async () => {} } }, async ({ account, browser, httpsSpy, runtime }) => {
+      await withOpenedSession(runtime, async (session) => {
         await session.run(
           {
             name: 'orders.list',
             needsAuth: true,
             needsMall: 'switch',
             run: async (ctx) => {
-              // Add unrelated analytics cookie (different host) — outside auth-scoped URLs.
-              await ctx.context.addCookies([{ name: '_ga', value: 'analytics-1', domain: '.analytics.example', path: '/' }]);
+              await ctx.context.addCookies([addedCookie]);
               return { ok: true };
             },
           },
           {},
         );
-      } finally {
-        await session.close({ persist: true });
-      }
-      assert.equal(browser.snapshotCalls.length, 0);
-      assert.equal(httpsSpy.mock.calls.length, 3);
-      assert.equal(loadAuthState(account.id).revision, 1);
-    } finally {
-      await runtime.closeAll();
-    }
-  });
-
-  it('runs verifyAndSeal and CAS commit when an auth-scoped cookie changes during session', async () => {
-    const nowMs = Date.now();
-    const clock = { now: () => nowMs, sleep: async () => {} };
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-    const httpsSpy = mockMerchantProbeTransport({ mallId: 900001, mallName: 'Shop', login: true });
-    const browser = createTrackedLiveBrowser();
-    const runtime = await createLiveSessionRuntime({ account, browser, clock });
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      try {
-        await session.run(
-          {
-            name: 'orders.list',
-            needsAuth: true,
-            needsMall: 'switch',
-            run: async (ctx) => {
-              await ctx.context.addCookies([{ name: 'pdd_auth_extra', value: 'rotated', domain: '.pinduoduo.com', path: '/' }]);
-              return { ok: true };
-            },
-          },
-          {},
-        );
-      } finally {
-        await session.close({ persist: true });
-      }
-      assert.equal(browser.snapshotCalls.length, 1);
-      assert.equal(httpsSpy.mock.calls.length, 6);
-      assert.equal(loadAuthState(account.id).revision, 2);
-    } finally {
-      await runtime.closeAll();
-    }
+      });
+      assert.equal(browser.snapshotCalls.length, expectedSnapshots);
+      assert.equal(httpsSpy.mock.calls.length, expectedHttpsCalls);
+      assert.equal(loadAuthState(account.id).revision, expectedRevision);
+    });
   });
 
   it('first-binds an unbound legacy state once and skips writeback on the next clean session', async () => {
@@ -845,9 +673,7 @@ describe('MerchantSession dirty-check persistence and readonly lease timeout bud
     const browser1 = createTrackedLiveBrowser();
     const runtime1 = await createLiveSessionRuntime({ account, browser: browser1 });
     try {
-      const s1 = await MerchantSession.open(runtime1);
-      await s1.run({ name: 'orders.list', needsAuth: true, needsMall: 'switch', run: async () => ({}) }, {});
-      await s1.close({ persist: true });
+      await withOpenedSession(runtime1, (s1) => s1.run({ name: 'orders.list', needsAuth: true, needsMall: 'switch', run: async () => ({}) }, {}));
       assert.equal(browser1.snapshotCalls.length, 1);
       assert.equal(loadAuthState(account.id).revision, 2);
       assert.equal(loadAuthState(account.id).state.merchant_auth.mall_id, '900001');
@@ -859,9 +685,7 @@ describe('MerchantSession dirty-check persistence and readonly lease timeout bud
     const browser2 = createTrackedLiveBrowser();
     const runtime2 = await createLiveSessionRuntime({ account, browser: browser2 });
     try {
-      const s2 = await MerchantSession.open(runtime2);
-      await s2.run({ name: 'orders.list', needsAuth: true, needsMall: 'switch', run: async () => ({}) }, {});
-      await s2.close({ persist: true });
+      await withOpenedSession(runtime2, (s2) => s2.run({ name: 'orders.list', needsAuth: true, needsMall: 'switch', run: async () => ({}) }, {}));
       assert.equal(browser2.snapshotCalls.length, 0);
       assert.equal(httpsSpy.mock.calls.length, callsAfterFirst + 3);
       assert.equal(loadAuthState(account.id).revision, 2);
@@ -934,26 +758,22 @@ describe('MerchantSession dirty-check persistence and readonly lease timeout bud
   });
 
   it('uses post-relogin committed tx.state as dirty-check baseline and commits via ownedSession createSnapshotContext when mutated', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({
-      cookies: [{ name: 'device_id', value: 'trusted-dev', domain: '.pinduoduo.com', path: '/' }],
-      origins: [],
-    }, account.id);
-    savePasswordCredential(account.id, { loginName: 'synthetic-user', password: 'synthetic-password' });
-    const httpsSpy = mockMerchantProbeTransport({ mallId: 900001, mallName: 'Relogin Shop', login: true });
-    const browser = createTrackedLiveBrowser();
     const passwordLogin = vi.fn(async (page) => {
       await page.context().addCookies([{ name: 'PASS_ID', value: 'relogin-pass-1', domain: '.pinduoduo.com', path: '/' }]);
       return { outcome: 'success' };
     });
-    const runtime = await createLiveSessionRuntime({ account, browser, passwordLogin });
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      const revisionAfterRelogin = loadAuthState(account.id).revision;
-      assert.equal(browser.openCalls.length, 1);
-      assert.equal(httpsSpy.mock.calls.length, 3);
-      try {
+    await withLiveSession({
+      cookies: [{ name: 'device_id', value: 'trusted-dev', domain: '.pinduoduo.com', path: '/' }],
+      merchantAuth: undefined,
+      passwordCredential: true,
+      probe: { mallId: 900001, mallName: 'Relogin Shop', login: true },
+      passwordLogin,
+    }, async ({ account, browser, httpsSpy, runtime }) => {
+      let revisionAfterRelogin;
+      await withOpenedSession(runtime, async (session) => {
+        revisionAfterRelogin = loadAuthState(account.id).revision;
+        assert.equal(browser.openCalls.length, 1);
+        assert.equal(httpsSpy.mock.calls.length, 3);
         await session.run(
           {
             name: 'orders.list',
@@ -966,20 +786,13 @@ describe('MerchantSession dirty-check persistence and readonly lease timeout bud
           },
           {},
         );
-      } finally {
-        await session.close({ persist: true });
-      }
+      });
       assert.equal(loadAuthState(account.id).revision, revisionAfterRelogin + 1);
       assert.equal(httpsSpy.mock.calls.length, 6);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it('awaits and closes an in-flight browser launch when preflight is aborted mid-flight', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [VALID_COOKIE], origins: [], merchant_auth: BOUND_META }, account.id);
-
     const controller = new AbortController();
     let releaseBrowser;
     const browserGate = new Promise((resolve) => { releaseBrowser = resolve; });
@@ -993,9 +806,7 @@ describe('MerchantSession dirty-check persistence and readonly lease timeout bud
       checkConsumerOnline: vi.fn(),
     };
     const browser = createTrackedLiveBrowser({ onOpen: async () => { await browserGate; } });
-    const runtime = await createLiveSessionRuntime({ account, browser, auth, signal: controller.signal });
-
-    try {
+    await withLiveSession({ probe: null, browser, auth, signal: controller.signal }, async ({ runtime }) => {
       const opening = MerchantSession.open(runtime);
       await new Promise((resolve) => setTimeout(resolve, 15));
       controller.abort();
@@ -1003,42 +814,23 @@ describe('MerchantSession dirty-check persistence and readonly lease timeout bud
       releaseBrowser();
       await assert.rejects(opening, (err) => ['E_AUTH_CANCELLED', 'E_AUTH_CHECK_INDETERMINATE', 'E_TIMEOUT'].includes(err.code));
       assert.equal(browser.closedSessions.length, 1);
-    } finally {
-      await runtime.closeAll();
-    }
+    });
   });
 
   it('supports Fixture-mode auto-relogin when auth is invalid and password credential is stored', async () => {
-    const account = insertAccount({ identity: '900001', displayName: 'Fixture Shop' }, { setDefault: true });
-    saveAuthStateSnapshot({ cookies: [], origins: [] }, account.id);
-    savePasswordCredential(account.id, { loginName: 'fixture-user', password: 'fixture-password' });
-
-    const browser = createTrackedLiveBrowser();
-    const mall = createInMemoryMallPort({ currentMall: { id: '900001', name: 'Fixture Shop' } });
-    const composed = await composeCommandRuntime({
+    await withLiveSession({
+      displayName: 'Fixture Shop',
+      cookies: [],
+      merchantAuth: undefined,
+      passwordCredential: true,
+      probe: null,
       mode: 'fixture',
-      runtimeConfigPolicy: 'maintenance',
       env: { PDD_TEST_AUTH_INVALID: '1' },
-      overrides: {
-        browser,
-        mall,
-        runtimeConfig: { mallIdStrictParse: true, passwordReloginMinIntervalMs: 1_800_000 },
-      },
-    });
-    const runtime = {
-      ...composed,
-      accountCtx: { accountId: account.id, slug: account.slug, account, source: 'default' },
-      opts: {},
-      warnings: [],
+      runtimeConfig: { mallIdStrictParse: true, passwordReloginMinIntervalMs: 1_800_000 },
       correlationId: 'fix-relogin',
-      log: { info: () => {}, warn: () => {}, debug: () => {}, error: () => {} },
-      signal: new AbortController().signal,
-      deadlineAt: null,
-    };
-
-    try {
-      const session = await MerchantSession.open(runtime);
-      try {
+      mall: createInMemoryMallPort({ currentMall: { id: '900001', name: 'Fixture Shop' } }),
+    }, async ({ account, runtime }) => {
+      await withOpenedSession(runtime, async (session) => {
         assert.equal(session.mode, 'fixture');
         assert.equal(loadAuthState(account.id).revision, 2);
         const output = await session.run(
@@ -1046,11 +838,7 @@ describe('MerchantSession dirty-check persistence and readonly lease timeout bud
           {},
         );
         assert.deepEqual(output, { mallId: '900001' });
-      } finally {
-        await session.close({ persist: true });
-      }
-    } finally {
-      await runtime.closeAll();
-    }
+      });
+    });
   });
 });

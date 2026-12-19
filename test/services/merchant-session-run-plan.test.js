@@ -8,28 +8,11 @@ import { composeCommandRuntime } from '../../src/runtime/command-runtime.js';
 import { MerchantSession } from '../../src/services/merchant-session.js';
 import { RUN_SCHEDULE_CATEGORIES } from '../../src/commands/run-plan.js';
 import { createDeferred } from '../helpers/common.js';
-import { mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
+import { BOUND_META, VALID_COOKIE, mockMerchantProbeTransport } from '../helpers/merchant-probe-transport.js';
 import { createInMemoryMallPort, createTrackedLiveBrowser as createBaseTrackedLiveBrowser } from '../helpers/in-memory-ports.js';
 import { createMemoryEndpointTransport } from '../helpers/test-ctx.js';
 
 const createTrackedLiveBrowser = () => createBaseTrackedLiveBrowser({ trackPages: true });
-
-const VALID_COOKIE = Object.freeze({
-  name: 'PASS_ID',
-  value: 'synthetic-pass',
-  domain: '.pinduoduo.com',
-  path: '/',
-});
-
-const BOUND_META = Object.freeze({
-  version: 1,
-  mall_id: '900001',
-  usable: true,
-  check_verdict: 'verified',
-  scope: 'shop_read',
-  checked_at: '2026-12-08T00:00:00.000Z',
-  last_check: { verdict: 'verified', reason: 'shop_read', checked_at: '2026-12-08T00:00:00.000Z' },
-});
 
 function makeQuery({
   index,
