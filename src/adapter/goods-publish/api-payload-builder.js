@@ -102,6 +102,168 @@ function matchSpecModuleProperty(sourceName, role, specModuleProps) {
   return { matched: null, ambiguous: false, reason: null };
 }
 
+async function resolveParentSpec(entry, { specModuleProps, getSpecNameList }) {
+  const { name: sourceName, role } = entry;
+  const moduleMatch = matchSpecModuleProperty(sourceName, role, specModuleProps);
+  if (moduleMatch.ambiguous) {
+    throw specResolutionError(
+      'sku_spec_dimension_unmapped',
+      '规格维度在类目模板中存在多个匹配项',
+      { dimension_name: sourceName, detected_role: role, reason: moduleMatch.reason },
+    );
+  }
+  if (moduleMatch.matched) {
+    return {
+      specModuleProperty: moduleMatch.matched,
+      parentSpecId: parsePositiveInt(moduleMatch.matched.parentSpecId),
+      merchantName: normalizeTemplatePropertyName(moduleMatch.matched.name) || sourceName,
+    };
+  }
+
+  const specNameList = await getSpecNameList(sourceName, role);
+  const normalizedSourceName = normalizeTemplatePropertyName(sourceName);
+  const listMatches = specNameList.filter((item) =>
+    normalizeTemplatePropertyName(item?.label ?? item?.name ?? item?.value) === normalizedSourceName
+    && parsePositiveInt(item?.id) != null,
+  );
+  if (listMatches.length !== 1) {
+    throw specResolutionError(
+      'sku_spec_dimension_unmapped',
+      '源商品规格维度无法在商家规格名录中唯一匹配',
+      {
+        dimension_name: sourceName,
+        detected_role: role,
+        reason: listMatches.length > 1 ? 'ambiguous_spec_name_list' : 'not_found',
+        match_count: listMatches.length,
+      },
+    );
+  }
+  return {
+    specModuleProperty: null,
+    parentSpecId: parsePositiveInt(listMatches[0].id),
+    merchantName: normalizeTemplatePropertyName(listMatches[0].label ?? listMatches[0].name ?? listMatches[0].value) || sourceName,
+  };
+}
+
+function recordUniqueSpecId(seenSpecIds, specId, sourceName, valueText) {
+  if (seenSpecIds.has(specId)) {
+    throw specResolutionError(
+      'sku_spec_value_unmapped',
+      '多个源商品规格值映射到同一个商家规格 ID',
+      { dimension_name: sourceName, value_text: valueText, reason: 'duplicate_spec_id' },
+    );
+  }
+  seenSpecIds.add(specId);
+}
+
+function resolveTemplateSpecValue(templateMatches, { sourceName, rawText, seenSpecIds }) {
+  if (templateMatches.length > 1) {
+    throw specResolutionError(
+      'sku_spec_value_unmapped',
+      '规格值在类目模板中存在多个匹配项',
+      { dimension_name: sourceName, value_text: rawText, reason: 'ambiguous_spec_module_value' },
+    );
+  }
+  const templateHit = templateMatches[0];
+  const templateSpecId = templateHit ? parsePositiveInt(templateHit.specId) : null;
+  if (!templateHit || templateSpecId == null) return null;
+
+  recordUniqueSpecId(seenSpecIds, templateSpecId, sourceName, rawText);
+  return {
+    specId: templateSpecId,
+    vid: templateHit.vid ?? null,
+    value: String(templateHit.value),
+    groupId: templateHit.group?.id ?? null,
+    groupName: templateHit.group?.name ?? null,
+    isCustom: 0,
+  };
+}
+
+async function resolveQueriedSpecValue(rawText, { numericCatId, parentSpecId, role, sourceName, querySpecByName, seenSpecIds }) {
+  const queryName = normalizeSpecValueForQuery(rawText, role);
+  if (typeof querySpecByName !== 'function') {
+    throw specResolutionError(
+      'sku_spec_value_unmapped',
+      '规格值未命中类目标准值且缺少规格值查询器',
+      { dimension_name: sourceName, value_text: queryName, reason: 'query_spec_unavailable' },
+    );
+  }
+  const queried = await querySpecByName({
+    cat_id: numericCatId,
+    parent_id: parentSpecId,
+    name: queryName,
+  });
+  const resolvedSpecId = parsePositiveInt(queried?.specId ?? queried);
+  if (resolvedSpecId == null) {
+    throw specResolutionError(
+      'sku_spec_value_unmapped',
+      '商家接口未返回有效的规格值 ID',
+      { dimension_name: sourceName, value_text: queryName, reason: 'invalid_spec_id' },
+    );
+  }
+  recordUniqueSpecId(seenSpecIds, resolvedSpecId, sourceName, queryName);
+  return {
+    specId: resolvedSpecId,
+    vid: null,
+    value: queryName,
+    groupId: null,
+    groupName: null,
+    isCustom: 1,
+  };
+}
+
+async function resolveDimensionValueMap(dimension, {
+  role,
+  sourceName,
+  numericCatId,
+  parentSpecId,
+  specModuleProperty,
+  querySpecByName,
+}) {
+  const valueMap = new Map();
+  const rawValues = Array.isArray(dimension?.values) ? dimension.values : [];
+  const templateValues = Array.isArray(specModuleProperty?.values) ? specModuleProperty.values : [];
+  const templateValuesByKey = Map.groupBy(templateValues, (item) => normalizeSkuSpecValue(item?.value));
+  const seenSpecIds = new Set();
+
+  for (const rawValue of rawValues) {
+    const rawText = extractDimensionValueText(rawValue);
+    const lookupKey = rawText ? normalizeSkuSpecValue(rawText) : '';
+    if (!lookupKey) continue;
+    if (valueMap.has(lookupKey)) {
+      throw specResolutionError(
+        'sku_spec_value_unmapped',
+        '源商品规格值归一化后重复',
+        { dimension_name: sourceName, value_text: rawText, reason: 'duplicate_normalized_value' },
+      );
+    }
+
+    const templateEntry = resolveTemplateSpecValue(templateValuesByKey.get(lookupKey) ?? [], {
+      sourceName,
+      rawText,
+      seenSpecIds,
+    });
+    const entry = templateEntry ?? await resolveQueriedSpecValue(rawText, {
+      numericCatId,
+      parentSpecId,
+      role,
+      sourceName,
+      querySpecByName,
+      seenSpecIds,
+    });
+    valueMap.set(lookupKey, entry);
+  }
+
+  if (valueMap.size === 0) {
+    throw specResolutionError(
+      'sku_spec_value_unmapped',
+      '源商品规格维度缺少有效规格值',
+      { dimension_name: sourceName },
+    );
+  }
+  return valueMap;
+}
+
 export async function resolveApiSpecIds({
   catId,
   skuDimensions,
@@ -112,9 +274,7 @@ export async function resolveApiSpecIds({
 } = {}) {
   const numericCatId = parsePositiveInt(catId);
   const rawDimensions = Array.isArray(skuDimensions) ? skuDimensions : [];
-  if (rawDimensions.length === 0) {
-    return { dimensions: [] };
-  }
+  if (rawDimensions.length === 0) return { dimensions: [] };
 
   const classified = classifySpecDimensions(rawDimensions, { skus });
   if (classified.unsupported.length) {
@@ -123,65 +283,32 @@ export async function resolveApiSpecIds({
       dimension_name, detected_role, reason: issue,
     });
   }
+
   const specModuleProps = Array.isArray(specModule?.properties) ? specModule.properties : [];
   let cachedSpecNameList = null;
-  const usedParentSpecIds = new Set();
-  const resolvedDimensions = [];
-
-  for (const entry of classified.entries) {
-    const sourceName = entry.name;
-    const { role, dimension } = entry;
-
-    let parentSpecId = null;
-    let merchantName = sourceName;
-    let specModuleProperty = null;
-
-    const moduleMatch = matchSpecModuleProperty(sourceName, role, specModuleProps);
-    if (moduleMatch.ambiguous) {
+  const getSpecNameList = async (sourceName, role) => {
+    if (typeof querySpecNameList !== 'function') {
       throw specResolutionError(
         'sku_spec_dimension_unmapped',
-        '规格维度在类目模板中存在多个匹配项',
-        { dimension_name: sourceName, detected_role: role, reason: moduleMatch.reason },
+        '规格维度未在类目模板中命中且缺少规格名录查询器',
+        { dimension_name: sourceName, detected_role: role, reason: 'spec_name_list_unavailable' },
       );
     }
-
-    if (moduleMatch.matched) {
-      specModuleProperty = moduleMatch.matched;
-      parentSpecId = parsePositiveInt(moduleMatch.matched.parentSpecId);
-      merchantName = normalizeTemplatePropertyName(moduleMatch.matched.name) || sourceName;
-    } else {
-      if (typeof querySpecNameList !== 'function') {
-        throw specResolutionError(
-          'sku_spec_dimension_unmapped',
-          '规格维度未在类目模板中命中且缺少规格名录查询器',
-          { dimension_name: sourceName, detected_role: role, reason: 'spec_name_list_unavailable' },
-        );
-      }
-      if (cachedSpecNameList === null) {
-        const res = await querySpecNameList({ cat_id: numericCatId });
-        cachedSpecNameList = Array.isArray(res?.specs) ? res.specs : [];
-      }
-      const normalizedSourceName = normalizeTemplatePropertyName(sourceName);
-      const listMatches = cachedSpecNameList.filter((item) =>
-        normalizeTemplatePropertyName(item?.label ?? item?.name ?? item?.value) === normalizedSourceName
-        && parsePositiveInt(item?.id) != null,
-      );
-      if (listMatches.length !== 1) {
-        throw specResolutionError(
-          'sku_spec_dimension_unmapped',
-          '源商品规格维度无法在商家规格名录中唯一匹配',
-          {
-            dimension_name: sourceName,
-            detected_role: role,
-            reason: listMatches.length > 1 ? 'ambiguous_spec_name_list' : 'not_found',
-            match_count: listMatches.length,
-          },
-        );
-      }
-      parentSpecId = parsePositiveInt(listMatches[0].id);
-      merchantName = normalizeTemplatePropertyName(listMatches[0].label ?? listMatches[0].name ?? listMatches[0].value) || sourceName;
+    if (cachedSpecNameList === null) {
+      const res = await querySpecNameList({ cat_id: numericCatId });
+      cachedSpecNameList = Array.isArray(res?.specs) ? res.specs : [];
     }
+    return cachedSpecNameList;
+  };
 
+  const usedParentSpecIds = new Set();
+  const resolvedDimensions = [];
+  for (const entry of classified.entries) {
+    const { name: sourceName, role, dimension } = entry;
+    const { parentSpecId, merchantName, specModuleProperty } = await resolveParentSpec(entry, {
+      specModuleProps,
+      getSpecNameList,
+    });
     if (parentSpecId == null || usedParentSpecIds.has(parentSpecId)) {
       throw specResolutionError(
         'sku_spec_dimension_unmapped',
@@ -191,110 +318,15 @@ export async function resolveApiSpecIds({
     }
     usedParentSpecIds.add(parentSpecId);
 
-    const valueMap = new Map();
-    const rawValues = Array.isArray(dimension?.values) ? dimension.values : [];
-    const templateValues = Array.isArray(specModuleProperty?.values) ? specModuleProperty.values : [];
-
-    const templateValuesByKey = Map.groupBy(templateValues, (item) => normalizeSkuSpecValue(item?.value));
-    const seenSpecIds = new Set();
-    for (const rawValue of rawValues) {
-      const rawText = extractDimensionValueText(rawValue);
-      if (!rawText) continue;
-      const lookupKey = normalizeSkuSpecValue(rawText);
-      if (!lookupKey) continue;
-      if (valueMap.has(lookupKey)) {
-        throw specResolutionError(
-          'sku_spec_value_unmapped',
-          '源商品规格值归一化后重复',
-          { dimension_name: sourceName, value_text: rawText, reason: 'duplicate_normalized_value' },
-        );
-      }
-
-      const templateMatches = templateValuesByKey.get(lookupKey) ?? [];
-      if (templateMatches.length > 1) {
-        throw specResolutionError(
-          'sku_spec_value_unmapped',
-          '规格值在类目模板中存在多个匹配项',
-          { dimension_name: sourceName, value_text: rawText, reason: 'ambiguous_spec_module_value' },
-        );
-      }
-      const templateHit = templateMatches[0];
-      const templateSpecId = templateHit ? parsePositiveInt(templateHit.specId) : null;
-      if (templateHit && templateSpecId != null) {
-        if (seenSpecIds.has(templateSpecId)) {
-          throw specResolutionError(
-            'sku_spec_value_unmapped',
-            '多个源商品规格值映射到同一个商家规格 ID',
-            { dimension_name: sourceName, value_text: rawText, reason: 'duplicate_spec_id' },
-          );
-        }
-        seenSpecIds.add(templateSpecId);
-        valueMap.set(lookupKey, {
-          specId: templateSpecId,
-          vid: templateHit.vid ?? null,
-          value: String(templateHit.value),
-          groupId: templateHit.group?.id ?? null,
-          groupName: templateHit.group?.name ?? null,
-          isCustom: 0,
-        });
-        continue;
-      }
-
-      const queryName = normalizeSpecValueForQuery(rawText, role);
-      if (typeof querySpecByName !== 'function') {
-        throw specResolutionError(
-          'sku_spec_value_unmapped',
-          '规格值未命中类目标准值且缺少规格值查询器',
-          { dimension_name: sourceName, value_text: queryName, reason: 'query_spec_unavailable' },
-        );
-      }
-      const queried = await querySpecByName({
-        cat_id: numericCatId,
-        parent_id: parentSpecId,
-        name: queryName,
-      });
-      const resolvedSpecId = parsePositiveInt(queried?.specId ?? queried);
-      if (resolvedSpecId == null) {
-        throw specResolutionError(
-          'sku_spec_value_unmapped',
-          '商家接口未返回有效的规格值 ID',
-          { dimension_name: sourceName, value_text: queryName, reason: 'invalid_spec_id' },
-        );
-      }
-      if (seenSpecIds.has(resolvedSpecId)) {
-        throw specResolutionError(
-          'sku_spec_value_unmapped',
-          '多个源商品规格值映射到同一个商家规格 ID',
-          { dimension_name: sourceName, value_text: queryName, reason: 'duplicate_spec_id' },
-        );
-      }
-      seenSpecIds.add(resolvedSpecId);
-      valueMap.set(lookupKey, {
-        specId: resolvedSpecId,
-        vid: null,
-        value: queryName,
-        groupId: null,
-        groupName: null,
-        isCustom: 1,
-      });
-    }
-
-    if (valueMap.size === 0) {
-      throw specResolutionError(
-        'sku_spec_value_unmapped',
-        '源商品规格维度缺少有效规格值',
-        { dimension_name: sourceName },
-      );
-    }
-
-    resolvedDimensions.push({
-      sourceName,
-      merchantName,
+    const valueMap = await resolveDimensionValueMap(dimension, {
       role,
+      sourceName,
+      numericCatId,
       parentSpecId,
       specModuleProperty,
-      valueMap,
+      querySpecByName,
     });
+    resolvedDimensions.push({ sourceName, merchantName, role, parentSpecId, specModuleProperty, valueMap });
   }
 
   return { dimensions: resolvedDimensions };
@@ -311,6 +343,34 @@ function buildPreviewUrlMap(uploadedSkuPreviewPlan) {
   return map;
 }
 
+function buildSpecModulePropertyEntry(dim, prop, refPid, lookupKey, entry, previewUrlMap) {
+  let imgUrl = '';
+  if (dim.role === SPEC_DIMENSION_ROLES.COLOR && previewUrlMap.size > 0) {
+    imgUrl = previewUrlMap.get(lookupKey) ?? '';
+    if (!imgUrl) {
+      throw payloadBuildError(
+        'sku_thumb_url_missing',
+        '颜色规格缺少已上传的 SKU 预览图',
+        { dimension_name: dim.sourceName, color_value: entry.value },
+      );
+    }
+  }
+  return {
+    template_module_id: prop.templateModuleId,
+    template_pid: prop.templatePid,
+    pid: prop.pid,
+    ...(refPid !== undefined ? { ref_pid: refPid } : {}),
+    vid: entry.vid,
+    value: entry.value,
+    value_unit: '',
+    parent_spec_id: dim.parentSpecId,
+    spec_id: entry.specId,
+    note: '',
+    img_url: imgUrl,
+    ...(entry.groupId != null ? { group_id: entry.groupId } : {}),
+  };
+}
+
 function buildSpecModuleProperties(resolvedDimensions, previewUrlMap) {
   const entries = [];
   for (const dim of resolvedDimensions) {
@@ -318,31 +378,7 @@ function buildSpecModuleProperties(resolvedDimensions, previewUrlMap) {
     if (!prop) continue;
     const refPid = encodeRefPid(prop.refPid);
     for (const [lookupKey, entry] of dim.valueMap.entries()) {
-      let imgUrl = '';
-      if (dim.role === SPEC_DIMENSION_ROLES.COLOR && previewUrlMap.size > 0) {
-        imgUrl = previewUrlMap.get(lookupKey) ?? '';
-        if (!imgUrl) {
-          throw payloadBuildError(
-            'sku_thumb_url_missing',
-            '颜色规格缺少已上传的 SKU 预览图',
-            { dimension_name: dim.sourceName, color_value: entry.value },
-          );
-        }
-      }
-      entries.push({
-        template_module_id: prop.templateModuleId,
-        template_pid: prop.templatePid,
-        pid: prop.pid,
-        ...(refPid !== undefined ? { ref_pid: refPid } : {}),
-        vid: entry.vid,
-        value: entry.value,
-        value_unit: '',
-        parent_spec_id: dim.parentSpecId,
-        spec_id: entry.specId,
-        note: '',
-        img_url: imgUrl,
-        ...(entry.groupId != null ? { group_id: entry.groupId } : {}),
-      });
+      entries.push(buildSpecModulePropertyEntry(dim, prop, refPid, lookupKey, entry, previewUrlMap));
     }
   }
   return entries;

@@ -175,6 +175,91 @@ async function uploadSingleFile({
   };
 }
 
+function prepareDownloadEntries(downloaded, requestedCount, allowPartial) {
+  const filePaths = Array.isArray(downloaded?.filePaths) ? downloaded.filePaths : [];
+  const downloadWarnings = Array.isArray(downloaded?.warnings) ? [...downloaded.warnings] : [];
+  const failedDownloadCount = Math.max(0, requestedCount - filePaths.length);
+
+  if (filePaths.length === 0) {
+    throw mediaUploadError(
+      'image_download_all_failed',
+      '源图片全部下载失败',
+      '未成功下载任何待上传图片，已停止上传',
+      { requested: requestedCount, downloaded: 0 },
+    );
+  }
+  if (!allowPartial && failedDownloadCount > 0) {
+    throw mediaUploadError(
+      'image_download_incomplete',
+      '源图片下载不完整',
+      '严格模式下所有图片均需下载成功，已停止上传',
+      { requested: requestedCount, downloaded: filePaths.length },
+    );
+  }
+
+  const entries = filePaths
+    .map((filePath, idx) => ({
+      filePath,
+      sourceIndex: parseSourceIndex(filePath, idx, requestedCount),
+    }))
+    .sort((left, right) => left.sourceIndex - right.sourceIndex);
+  return { entries, downloadWarnings, failedDownloadCount };
+}
+
+async function uploadPreparedEntries(entries, {
+  requestedCount,
+  allowPartial,
+  bucketTag,
+  imageTransform,
+  page,
+  client,
+  signal,
+  deadlineAt,
+  clock,
+  getSignature,
+  fetchImpl,
+  log,
+}) {
+  const uploaded = [];
+  let failedUploadCount = 0;
+  for (const entry of entries) {
+    throwIfAborted(signal);
+    try {
+      // /galerie/business/get_signature returns a single-use upload_sign per image.
+      const signature = await resolveUploadSignature({
+        bucketTag, getSignature, page, client, signal, deadlineAt, clock, log,
+      });
+      const result = await uploadSingleFile({
+        filePath: entry.filePath, sourceIndex: entry.sourceIndex, signature, imageTransform, fetchImpl, signal,
+      });
+      uploaded.push(result);
+    } catch (err) {
+      if (shouldStopUpload(err, signal)) {
+        throwIfAborted(signal);
+        throw err;
+      }
+      failedUploadCount += 1;
+      if (!allowPartial) {
+        throw mediaUploadError(
+          'image_upload_incomplete',
+          '图片上传失败',
+          '严格模式下所有图片均需上传成功，已停止保存草稿',
+          { requested: requestedCount, downloaded: entries.length, uploaded: uploaded.length, failed_count: failedUploadCount },
+        );
+      }
+    }
+  }
+  if (uploaded.length === 0) {
+    throw mediaUploadError(
+      'image_upload_all_failed',
+      '图片全部上传失败',
+      '未确认任何图片上传成功，已停止后续操作',
+      { requested: requestedCount, downloaded: entries.length, uploaded: 0 },
+    );
+  }
+  return { uploaded, failedUploadCount };
+}
+
 export async function uploadImageBatch({
   urls,
   maxCount = null,
@@ -220,93 +305,25 @@ export async function uploadImageBatch({
   }
 
   try {
-    const filePaths = Array.isArray(downloaded?.filePaths) ? downloaded.filePaths : [];
-    const downloadWarnings = Array.isArray(downloaded?.warnings) ? [...downloaded.warnings] : [];
-    const failedDownloadCount = Math.max(0, targetUrls.length - filePaths.length);
-
-    if (filePaths.length === 0) {
-      throw mediaUploadError(
-        'image_download_all_failed',
-        '源图片全部下载失败',
-        '未成功下载任何待上传图片，已停止上传',
-        { requested: targetUrls.length, downloaded: 0 },
-      );
-    }
-    if (!allowPartial && failedDownloadCount > 0) {
-      throw mediaUploadError(
-        'image_download_incomplete',
-        '源图片下载不完整',
-        '严格模式下所有图片均需下载成功，已停止上传',
-        { requested: targetUrls.length, downloaded: filePaths.length },
-      );
-    }
-
-    const entries = filePaths
-      .map((filePath, idx) => ({
-        filePath,
-        sourceIndex: parseSourceIndex(filePath, idx, targetUrls.length),
-      }))
-      .sort((left, right) => left.sourceIndex - right.sourceIndex);
-
-    const uploaded = [];
-    let failedUploadCount = 0;
-    for (const entry of entries) {
-      throwIfAborted(signal);
-      try {
-        // /galerie/business/get_signature returns a single-use upload_sign per image.
-        const signature = await resolveUploadSignature({
-          bucketTag,
-          getSignature,
-          page,
-          client,
-          signal,
-          deadlineAt,
-          clock,
-          log,
-        });
-        const result = await uploadSingleFile({
-          filePath: entry.filePath,
-          sourceIndex: entry.sourceIndex,
-          signature,
-          imageTransform,
-          fetchImpl,
-          signal,
-        });
-        uploaded.push(result);
-      } catch (err) {
-        if (shouldStopUpload(err, signal)) {
-          throwIfAborted(signal);
-          throw err;
-        }
-        failedUploadCount += 1;
-        if (!allowPartial) {
-          throw mediaUploadError(
-            'image_upload_incomplete',
-            '图片上传失败',
-            '严格模式下所有图片均需上传成功，已停止保存草稿',
-            {
-              requested: targetUrls.length,
-              downloaded: entries.length,
-              uploaded: uploaded.length,
-              failed_count: failedUploadCount,
-            },
-          );
-        }
-      }
-    }
-
-    if (uploaded.length === 0) {
-      throw mediaUploadError(
-        'image_upload_all_failed',
-        '图片全部上传失败',
-        '未确认任何图片上传成功，已停止后续操作',
-        {
-          requested: targetUrls.length,
-          downloaded: entries.length,
-          uploaded: 0,
-        },
-      );
-    }
+    const { entries, downloadWarnings, failedDownloadCount } = prepareDownloadEntries(
+      downloaded,
+      targetUrls.length,
+      allowPartial,
+    );
+    const { uploaded, failedUploadCount } = await uploadPreparedEntries(entries, {
+      requestedCount: targetUrls.length,
+      allowPartial,
+      bucketTag,
+      imageTransform,
+      page,
+      client,
+      signal,
+      deadlineAt,
+      clock,
+      getSignature,
+      fetchImpl,
+      log,
+    });
 
     log?.info?.(
       {

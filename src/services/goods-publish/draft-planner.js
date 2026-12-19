@@ -333,6 +333,54 @@ function toPlannedProperty(templateProperty, sourceProperty, values) {
   };
 }
 
+function collectDirectTargetPids(sourceProperties, templateProperties) {
+  const directTargetPids = new Set();
+  for (const sourceProperty of sourceProperties) {
+    if (PROPERTY_NAME_ALIASES.has(normalizeTemplatePropertyName(sourceProperty.name))) continue;
+    const directCandidates = propertyCandidates(sourceProperty, templateProperties);
+    for (const item of directCandidates ?? []) {
+      directTargetPids.add(String(item.templatePid));
+    }
+  }
+  return directTargetPids;
+}
+
+function recordCriticalPropertyGap(state, templateProperty, handler) {
+  const issue = criticalPropertyIssue(templateProperty);
+  if (!issue) return false;
+  state.issues.add(issue);
+  if (!handler.supported) state.issues.add('unsupported_control_type');
+  recordUnmappedCritical(templateProperty, state.unmappedRequiredNames, state.unmappedImportantNames);
+  return true;
+}
+
+function mapSourcePropertyToPlan(state, sourceProperty, templateProperties, directTargetPids) {
+  const isAliasSource = PROPERTY_NAME_ALIASES.has(normalizeTemplatePropertyName(sourceProperty.name));
+  const rawCandidates = propertyCandidates(sourceProperty, templateProperties);
+  const candidates = isAliasSource && rawCandidates
+    ? rawCandidates.filter((item) => !directTargetPids.has(String(item.templatePid)))
+    : rawCandidates;
+  if (!candidates || candidates.length === 0) {
+    state.skippedCount += 1;
+    return;
+  }
+  for (const templateProperty of candidates) {
+    state.matchedTemplatePids.add(String(templateProperty.templatePid));
+    const handler = getPropertyHandler(templateProperty.controlType);
+    if (!handler.supported && Number.isSafeInteger(templateProperty.controlType)) {
+      state.unsupportedControlTypes.add(templateProperty.controlType);
+    }
+    const values = handler.matchValues(sourceProperty, templateProperty);
+    if (!values) {
+      if (!recordCriticalPropertyGap(state, templateProperty, handler)) {
+        state.skippedCount += 1;
+      }
+      continue;
+    }
+    state.plan.push(toPlannedProperty(templateProperty, sourceProperty, values));
+  }
+}
+
 export function buildInitialPropertyPlan(rawSourceProperties, rawTemplate) {
   const template = rawTemplate?.ok === true && Array.isArray(rawTemplate?.properties)
     ? rawTemplate
@@ -350,84 +398,38 @@ export function buildInitialPropertyPlan(rawSourceProperties, rawTemplate) {
   }
 
   const sourceProperties = normalizeSourceGoodsProperties(rawSourceProperties);
-  const issues = new Set();
-  const matchedTemplatePids = new Set();
-  const unsupportedControlTypes = new Set();
-  const unmappedRequiredNames = new Set();
-  const unmappedImportantNames = new Set();
-  const plan = [];
-  let skippedCount = 0;
+  const state = {
+    issues: new Set(),
+    matchedTemplatePids: new Set(),
+    unsupportedControlTypes: new Set(),
+    unmappedRequiredNames: new Set(),
+    unmappedImportantNames: new Set(),
+    plan: [],
+    skippedCount: 0,
+  };
+  const directTargetPids = collectDirectTargetPids(sourceProperties, template.properties);
 
-  const directTargetPids = new Set();
+  if (sourceProperties.length === 0) state.issues.add('source_properties_missing');
   for (const sourceProperty of sourceProperties) {
-    const sourceName = normalizeTemplatePropertyName(sourceProperty.name);
-    if (PROPERTY_NAME_ALIASES.has(sourceName)) continue;
-    const directCandidates = propertyCandidates(sourceProperty, template.properties);
-    for (const item of directCandidates ?? []) {
-      directTargetPids.add(String(item.templatePid));
-    }
+    mapSourcePropertyToPlan(state, sourceProperty, template.properties, directTargetPids);
   }
-
-  if (sourceProperties.length === 0) issues.add('source_properties_missing');
-  for (const sourceProperty of sourceProperties) {
-    const sourceName = normalizeTemplatePropertyName(sourceProperty.name);
-    const isAliasSource = PROPERTY_NAME_ALIASES.has(sourceName);
-    const rawCandidates = propertyCandidates(sourceProperty, template.properties);
-    const candidates = isAliasSource && rawCandidates
-      ? rawCandidates.filter((item) => !directTargetPids.has(String(item.templatePid)))
-      : rawCandidates;
-    if (!candidates || candidates.length === 0) {
-      skippedCount += 1;
-      continue;
-    }
-    for (const templateProperty of candidates) {
-      matchedTemplatePids.add(String(templateProperty.templatePid));
-      const handler = getPropertyHandler(templateProperty.controlType);
-      if (!handler.supported && Number.isSafeInteger(templateProperty.controlType)) {
-        unsupportedControlTypes.add(templateProperty.controlType);
-      }
-      const values = handler.matchValues(sourceProperty, templateProperty);
-      if (!values) {
-        const issue = criticalPropertyIssue(templateProperty);
-        if (issue) {
-          issues.add(issue);
-          if (!handler.supported) issues.add('unsupported_control_type');
-          recordUnmappedCritical(templateProperty, unmappedRequiredNames, unmappedImportantNames);
-        } else {
-          skippedCount += 1;
-        }
-        continue;
-      }
-      plan.push(toPlannedProperty(templateProperty, sourceProperty, values));
-    }
-  }
-
   for (const templateProperty of template.properties) {
     const handler = getPropertyHandler(templateProperty.controlType);
     if (!handler.supported && Number.isSafeInteger(templateProperty.controlType)) {
-      unsupportedControlTypes.add(templateProperty.controlType);
+      state.unsupportedControlTypes.add(templateProperty.controlType);
     }
-    if (matchedTemplatePids.has(String(templateProperty.templatePid))) continue;
-    const issue = criticalPropertyIssue(templateProperty);
-    if (issue) {
-      issues.add(issue);
-      if (!handler.supported) issues.add('unsupported_control_type');
-      recordUnmappedCritical(templateProperty, unmappedRequiredNames, unmappedImportantNames);
-    }
+    if (state.matchedTemplatePids.has(String(templateProperty.templatePid))) continue;
+    recordCriticalPropertyGap(state, templateProperty, handler);
   }
-  const warnings = skippedCount > 0 ? ['property_mapping_partial'] : [];
+
   return {
-    ok: issues.size === 0,
-    issues: [...issues],
-    warnings,
-    plan: issues.size === 0 ? plan : [],
-    skippedCount,
+    ok: state.issues.size === 0,
+    issues: [...state.issues],
+    warnings: state.skippedCount > 0 ? ['property_mapping_partial'] : [],
+    plan: state.issues.size === 0 ? state.plan : [],
+    skippedCount: state.skippedCount,
     propertysTid: template.propertysTid,
-    diagnostics: buildPropertyDiagnostics({
-      unsupportedControlTypes,
-      unmappedRequiredNames,
-      unmappedImportantNames,
-    }),
+    diagnostics: buildPropertyDiagnostics(state),
   };
 }
 
