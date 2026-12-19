@@ -24,20 +24,20 @@ const META_URL_PARTS = ['import', '.', 'meta', '.', 'url'];
 
 // Allowed target layers per source layer (grounded in .trellis/spec/architecture/dependency-flow.md).
 const ALLOWED_LAYERS = {
-  bin: ['bin', 'commands-registry', 'commands', 'infra'],
-  runtime: ['runtime', 'daemon', 'services', 'services-views', 'adapter', 'infra'],
+  bin: ['bin', 'commands-registry', 'infra'],
+  runtime: ['runtime', 'services', 'services-views', 'adapter', 'infra'],
   daemon: ['daemon', 'runtime', 'services', 'services-views', 'infra'],
   console: ['console'],
   'commands-registry': ['commands-registry', 'commands', 'services-views', 'infra'],
   'commands-runner': ['commands-runner', 'commands', 'runtime', 'adapter', 'services', 'infra'],
-  commands: ['commands', 'commands-runner', 'daemon', 'runtime', 'services', 'services-views', 'infra'],
-  'services-views': ['services-views', 'services', 'infra'],
+  commands: ['commands', 'commands-runner', 'runtime', 'services', 'services-views', 'infra'],
+  'services-views': ['services-views', 'infra'],
   services: ['services', 'services-views', 'adapter', 'infra'],
   adapter: ['adapter', 'infra'],
   infra: ['infra'],
 };
 
-// Explicit narrow exceptions (exact from, exact to or toLayer, and exact edge kind).
+// Explicit narrow exceptions (exact from/fromLayer, exact to/toLayer, and exact edge kind).
 const LAYER_EXCEPTIONS = [
   {
     from: 'src/adapter/daemon-process.js',
@@ -62,6 +62,36 @@ const LAYER_EXCEPTIONS = [
     toLayer: 'commands-registry',
     kind: 'static',
     reason: 'Shared domain registrar aggregator split out of registry/index.js to avoid run-plan.js ESM cycle',
+  },
+  {
+    from: 'src/commands/daemon.js',
+    to: 'src/daemon/run.js',
+    kind: 'static',
+    reason: 'Only `pdd daemon` handler invokes the daemon lifecycle runner',
+  },
+  {
+    from: 'src/runtime/daemon-runtime.js',
+    to: 'src/daemon/routes.js',
+    kind: 'static',
+    reason: 'Only daemon runtime composition mounts daemon HTTP routes',
+  },
+  {
+    from: 'bin/pdd.js',
+    to: 'src/commands/lazy-command.js',
+    kind: 'dynamic',
+    reason: 'Entry script lazy-loads command handlers via lazyCommand helper',
+  },
+  {
+    from: 'bin/pdd.js',
+    to: 'src/commands/runtime-options.js',
+    kind: 'dynamic',
+    reason: 'Entry script maps global CLI options to runtime overrides',
+  },
+  {
+    fromLayer: 'services-views',
+    to: 'src/services/operating-report.js',
+    kind: 'static',
+    reason: 'Report views share declarative report definition helpers from operating-report.js',
   },
 ];
 
@@ -294,12 +324,30 @@ function scanFromSpecifier(tokens, startIdx, stopOnOpenParen) {
   return null;
 }
 
+function isMethodDeclaration(tokens, openParenIdx) {
+  let depth = 0;
+  for (let idx = openParenIdx; idx < tokens.length; idx++) {
+    const tok = tokens[idx];
+    if (tok.type !== 'punct') continue;
+    if (tok.value === '(') depth++;
+    else if (tok.value === ')') {
+      depth--;
+      if (depth === 0) {
+        const after = tokens[idx + 1];
+        return after?.type === 'punct' && after.value === '{';
+      }
+    }
+  }
+  return false;
+}
+
 function extractImportAt(tokens, idx) {
   const tok = tokens[idx];
   const next = tokens[idx + 1];
   if (!next || (next.type === 'punct' && next.value === '.')) return null;
 
   if (next.type === 'punct' && next.value === '(') {
+    if (isMethodDeclaration(tokens, idx + 1)) return null;
     const lit = readStaticLiteral(tokens[idx + 2]);
     const afterArg = tokens[idx + 3];
     const isSimple = lit !== null && afterArg?.type === 'punct' && (afterArg.value === ')' || afterArg.value === ',');
@@ -504,7 +552,7 @@ function checkLayerViolations(graph) {
       continue;
     }
     const matchedException = LAYER_EXCEPTIONS.some(
-      (ex) => ex.from === edge.from
+      (ex) => (ex.fromLayer !== undefined ? ex.fromLayer === fromLayer : ex.from === edge.from)
         && ex.kind === edge.kind
         && ((ex.to !== undefined && ex.to === edge.to) || (ex.toLayer !== undefined && ex.toLayer === toLayer)),
     );

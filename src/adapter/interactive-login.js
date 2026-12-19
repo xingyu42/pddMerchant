@@ -212,6 +212,16 @@ async function openConsumerLoginTarget({ headed, deriveConsumer, browserPort }) 
   }
 }
 
+function classifyConsumerLoginFailure(reason) {
+  if (/target page, context or browser has been closed|page closed|browser has been closed/i.test(reason)) {
+    return '浏览器或登录页面已关闭';
+  }
+  if (/net::ERR_|navigation failed|err_aborted|err_connection/i.test(reason)) {
+    return '登录页面导航失败';
+  }
+  return '登录等待过程异常中断';
+}
+
 async function waitForConsumerAuth(target, identityObserver, {
   timeoutMs,
   deadlineAt,
@@ -228,13 +238,12 @@ async function waitForConsumerAuth(target, identityObserver, {
   if (!result.success) {
     if (result.error instanceof PddCliError) throw result.error;
     const reason = result.error instanceof Error ? result.error.message : String(result.error ?? '');
-    const isTimeout = result.timedOut === true
-      || (result.timedOut !== false && (reason === '' || /\btimeout\b|\btimed out\b/i.test(reason)));
+    const isTimeout = result.timedOut === true || (result.timedOut === undefined && reason === '');
     throw new PddCliError({
       code: isTimeout ? 'E_AUTH_TIMEOUT' : 'E_AUTH_FLOW_FAILED',
       message: isTimeout
         ? `消费端登录超时：${Math.round(timeoutMs / 1000)}s 内未检测到登录成功`
-        : `消费端登录失败：${reason}`,
+        : `消费端登录失败：${classifyConsumerLoginFailure(reason)}`,
       hint,
       ...(detail ? { detail } : {}),
       exitCode: ExitCodes.AUTH,

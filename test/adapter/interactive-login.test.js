@@ -105,7 +105,7 @@ describe('loginConsumerInteractive wait error classification', () => {
     );
   });
 
-  it('surfaces non-timeout navigation/page-close errors as E_AUTH_FLOW_FAILED with cause message', async () => {
+  it('surfaces non-timeout navigation/page-close errors as E_AUTH_FLOW_FAILED with a safe category message', async () => {
     const { loginConsumerInteractive } = await import('../../src/adapter/interactive-login.js');
     await assert.rejects(
       loginConsumerInteractive({
@@ -114,7 +114,26 @@ describe('loginConsumerInteractive wait error classification', () => {
       }),
       (err) => err?.code === 'E_AUTH_FLOW_FAILED'
         && err?.exitCode === ExitCodes.AUTH
-        && err?.message.includes('Target page, context or browser has been closed'),
+        && err?.message === '消费端登录失败：浏览器或登录页面已关闭',
+    );
+  });
+
+  it('redacts sensitive URLs and ignores timeout words inside URLs on navigation failures', async () => {
+    const { loginConsumerInteractive } = await import('../../src/adapter/interactive-login.js');
+    const navErr = new Error(
+      'page.waitForURL: Navigation failed\nCall log:\n  - navigated to "https://mobile.yangkeduo.com/login?token=SECRET_TOKEN&mobile=13800138000&reason=timeout"',
+    );
+    await assert.rejects(
+      loginConsumerInteractive({
+        browserPort: fakeConsumerBrowserPort(navErr),
+        timeoutMs: 5000,
+      }),
+      (err) => err?.code === 'E_AUTH_FLOW_FAILED'
+        && err?.exitCode === ExitCodes.AUTH
+        && err?.message === '消费端登录失败：登录页面导航失败'
+        && !err.message.includes('SECRET_TOKEN')
+        && !err.message.includes('13800138000')
+        && !err.message.includes('https://'),
     );
   });
 

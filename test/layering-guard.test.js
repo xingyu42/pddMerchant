@@ -99,12 +99,41 @@ describe('ESM layering guard (synthetic detection)', () => {
       'src/infra/multiline.js': "export const load = () => import(\n  /* comment */\n  '../adapter/target.js'\n);\n",
       'src/infra/template.js': "export const load = async () => `x:${await import('../adapter/target.js')}`;\n",
       'src/infra/with-attr.js': "export const load = () => import('../adapter/target.js', { with: { type: 'json' } });\n",
+      'src/infra/in-block.js': "export function load(ok) { if (ok) { import('../adapter/target.js'); } }\n",
+      'src/infra/in-cond.js': "export function load() { if (import('../adapter/target.js')) { return true; } return false; }\n",
       'src/infra/expr.js': 'export const load = (name) => import(`./plugins/${name}.js`);\n',
     });
     const audit = runLayeringAudit(root);
-    assert.equal(audit.violations.length, 4);
+    assert.equal(audit.violations.length, 6);
     assert.ok(audit.violations.every((item) => item.kind === 'dynamic' && item.rule === 'layer:infra->adapter'));
     assert.deepEqual(audit.graph.dynamicExpressions, [{ from: 'src/infra/expr.js', line: 1 }]);
+  });
+
+  it('enforces exact file-level exceptions for commands, runtime, bin, and views', () => {
+    const root = createTempRepo({
+      'src/daemon/run.js': 'export const runDaemon = () => {};\n',
+      'src/daemon/routes.js': 'export const routesForMode = () => [];\n',
+      'src/services/operating-report.js': 'export const defineReport = () => ({});\n',
+      'src/services/auth.js': 'export const checkAuth = () => {};\n',
+      'src/commands/lazy-command.js': 'export const lazyCommand = (fn) => fn;\n',
+      'src/commands/login.js': "import '../daemon/routes.js';\nexport const run = () => {};\n",
+      'src/commands/daemon.js': "import '../daemon/run.js';\nexport const start = () => {};\n",
+      'src/runtime/daemon-runtime.js': "import '../daemon/routes.js';\nexport const create = () => {};\n",
+      'src/runtime/command-runtime.js': "import '../daemon/run.js';\nexport const create = () => {};\n",
+      'src/services/views/ok.js': "import '../operating-report.js';\nexport const ok = true;\n",
+      'src/services/views/promo.js': "import '../auth.js';\nexport const bad = true;\n",
+      'bin/pdd.js': "export const load = () => [import('../src/commands/lazy-command.js'), import('../src/commands/login.js')];\n",
+    });
+    const audit = runLayeringAudit(root);
+    assert.deepEqual(
+      audit.violations.map((item) => `${item.from}->${item.to} (${item.rule})`).sort(),
+      [
+        'bin/pdd.js->src/commands/login.js (layer:bin->commands)',
+        'src/commands/login.js->src/daemon/routes.js (layer:commands->daemon)',
+        'src/runtime/command-runtime.js->src/daemon/run.js (layer:runtime->daemon)',
+        'src/services/views/promo.js->src/services/auth.js (layer:services-views->services)',
+      ],
+    );
   });
 
   it('detects 2-file, 3-file, and dynamic ESM SCC cycles', () => {
@@ -141,7 +170,9 @@ describe('ESM layering guard (synthetic detection)', () => {
         'const ratio = 10 / 2;',
         "const obj = { import: 1, from: '../adapter/ghost.js' };",
         "const call = (loader) => loader.import('../adapter/ghost.js') && loader?.import('../adapter/ghost.js');",
-        'export { single, dbl, tpl, re, ratio, obj, call };',
+        'const reader = { import(data) { return data; } };',
+        'class Box { async import(item) { return item; } }',
+        'export { single, dbl, tpl, re, ratio, obj, call, reader, Box };',
       ].join('\n'),
     });
     const audit = runLayeringAudit(root);
