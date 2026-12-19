@@ -37,6 +37,15 @@ export function mapErrorToExit(err) {
   return ExitCodes.GENERAL;
 }
 
+const defineError = (code, message, hint, exitCode, mapDetail) => (detail) => new PddCliError({
+  code,
+  message,
+  hint,
+  exitCode,
+  ...(mapDetail ? { detail: mapDetail(detail) } : {}),
+});
+const keepDetail = (detail) => detail;
+
 export function responseShapeError(endpoint, expected) {
   return new PddCliError({
     code: 'E_NETWORK',
@@ -56,15 +65,6 @@ export function accountNotFound(slug) {
   });
 }
 
-export function accountRequired() {
-  return new PddCliError({
-    code: 'E_ACCOUNT_REQUIRED',
-    message: 'Multiple accounts registered but no --account specified and no default set',
-    hint: 'Use --account <slug> or run "pdd account default <slug>"',
-    exitCode: ExitCodes.USAGE,
-  });
-}
-
 export function accountAmbiguous(slug, matches) {
   return new PddCliError({
     code: 'E_ACCOUNT_AMBIGUOUS',
@@ -74,56 +74,22 @@ export function accountAmbiguous(slug, matches) {
   });
 }
 
-export function masterKeyMissing() {
-  return new PddCliError({
-    code: 'E_MASTER_KEY_MISSING',
-    message: '认证数据的主密钥文件缺失',
-    hint: '请恢复原主密钥文件，或清空数据库后重新登录并录入密码',
-    exitCode: ExitCodes.AUTH,
-  });
-}
-
-export function masterKeyMismatch() {
-  return new PddCliError({
-    code: 'E_MASTER_KEY_MISMATCH',
-    message: '主密钥与认证数据库的指纹不匹配',
-    hint: '请恢复原主密钥文件，或清空数据库后重新登录并录入密码',
-    exitCode: ExitCodes.AUTH,
-  });
-}
-
-export function masterKeyInsecure() {
-  return new PddCliError({
-    code: 'E_MASTER_KEY_INSECURE',
-    message: '主密钥文件权限不安全',
-    hint: '请将主密钥文件权限设置为 0600 后重试',
-    exitCode: ExitCodes.AUTH,
-  });
-}
-
-export function secretDecryptFailed(detail) {
-  return new PddCliError({
-    code: 'E_SECRET_DECRYPT_FAILED',
-    message: '认证数据解密失败',
-    hint: '请恢复原主密钥文件；若只有个别账号无法解密，先执行 pdd account remove --slug <slug> --confirm 再重新登录',
-    detail,
-    exitCode: ExitCodes.AUTH,
-  });
-}
-
-export function daemonNotRunning() {
-  return new PddCliError({
-    code: 'E_DAEMON_NOT_RUNNING', message: 'daemon 未运行',
-    hint: '执行 pdd daemon start', exitCode: ExitCodes.GENERAL,
-  });
-}
-
-export function daemonStartTimeout() {
-  return new PddCliError({
-    code: 'E_DAEMON_START_TIMEOUT', message: '等待 daemon 启动超时',
-    hint: '执行 pdd daemon status 检查状态后重试', exitCode: ExitCodes.GENERAL,
-  });
-}
+export const accountRequired = defineError(
+  'E_ACCOUNT_REQUIRED',
+  'Multiple accounts registered but no --account specified and no default set',
+  'Use --account <slug> or run "pdd account default <slug>"',
+  ExitCodes.USAGE,
+);
+export const masterKeyMissing = defineError('E_MASTER_KEY_MISSING', '认证数据的主密钥文件缺失', '请恢复原主密钥文件，或清空数据库后重新登录并录入密码', ExitCodes.AUTH);
+export const masterKeyMismatch = defineError('E_MASTER_KEY_MISMATCH', '主密钥与认证数据库的指纹不匹配', '请恢复原主密钥文件，或清空数据库后重新登录并录入密码', ExitCodes.AUTH);
+export const masterKeyInsecure = defineError('E_MASTER_KEY_INSECURE', '主密钥文件权限不安全', '请将主密钥文件权限设置为 0600 后重试', ExitCodes.AUTH);
+export const secretDecryptFailed = defineError(
+  'E_SECRET_DECRYPT_FAILED',
+  '认证数据解密失败',
+  '请恢复原主密钥文件；若只有个别账号无法解密，先执行 pdd account remove --slug <slug> --confirm 再重新登录',
+  ExitCodes.AUTH,
+  keepDetail,
+);
 
 // Keep native errors, paths and arbitrary text out of daemon error details.
 function daemonDetail(detail) {
@@ -135,19 +101,10 @@ function daemonDetail(detail) {
   return safe;
 }
 
-export function daemonStopTimeout(detail) {
-  return new PddCliError({
-    code: 'E_DAEMON_STOP_TIMEOUT', message: '等待 daemon 停止超时', detail: daemonDetail(detail),
-    hint: '检查 daemon 所在主机的进程状态后重试', exitCode: ExitCodes.GENERAL,
-  });
-}
-
-export function consolePortInUse(detail) {
-  return new PddCliError({
-    code: 'E_CONSOLE_PORT_IN_USE', message: '控制台端口已被占用', detail: daemonDetail(detail),
-    hint: '修改 consolePort 配置或释放端口后执行 pdd daemon start', exitCode: ExitCodes.GENERAL,
-  });
-}
+export const daemonNotRunning = defineError('E_DAEMON_NOT_RUNNING', 'daemon 未运行', '执行 pdd daemon start', ExitCodes.GENERAL);
+export const daemonStartTimeout = defineError('E_DAEMON_START_TIMEOUT', '等待 daemon 启动超时', '执行 pdd daemon status 检查状态后重试', ExitCodes.GENERAL);
+export const daemonStopTimeout = defineError('E_DAEMON_STOP_TIMEOUT', '等待 daemon 停止超时', '检查 daemon 所在主机的进程状态后重试', ExitCodes.GENERAL, daemonDetail);
+export const consolePortInUse = defineError('E_CONSOLE_PORT_IN_USE', '控制台端口已被占用', '修改 consolePort 配置或释放端口后执行 pdd daemon start', ExitCodes.GENERAL, daemonDetail);
 
 const RELOGIN_REASONS = new Set(['success', 'sms', 'slider', 'click', 'risk_confirm', 'unknown',
   'wrong_password', 'account_locked', 'form_changed', 'network_error', 'verify_failed',
@@ -167,63 +124,15 @@ function reloginDetail(detail) {
   return safe;
 }
 
-export function authHumanRequired(detail) {
-  return new PddCliError({
-    code: 'E_AUTH_HUMAN_REQUIRED',
-    message: '账号登录需要人工完成验证',
-    hint: '执行 pdd daemon link 获取控制台链接并转给用户；不要在聊天中索要密码',
-    detail: reloginDetail(detail),
-    exitCode: ExitCodes.AUTH,
-  });
-}
+export const authHumanRequired = defineError('E_AUTH_HUMAN_REQUIRED', '账号登录需要人工完成验证', '执行 pdd daemon link 获取控制台链接并转给用户；不要在聊天中索要密码', ExitCodes.AUTH, reloginDetail);
+export const reloginBlocked = defineError('E_AUTH_RELOGIN_BLOCKED', '账号自动重登已熔断', '执行 pdd daemon link 重设密码或解除熔断，或执行 pdd login --qr 扫码登录', ExitCodes.AUTH, reloginDetail);
+export const reloginFailed = defineError('E_AUTH_RELOGIN_FAILED', '自动重登未完成', '稍后重试或执行 pdd login', ExitCodes.AUTH, reloginDetail);
+export const passwordLoginFormChanged = defineError('E_PASSWORD_LOGIN_FORM_CHANGED', '登录页结构已变化，无法自动填写账密', '执行 pdd login --qr 扫码登录，并反馈此问题', ExitCodes.AUTH, reloginDetail);
 
-export function reloginBlocked(detail) {
-  return new PddCliError({
-    code: 'E_AUTH_RELOGIN_BLOCKED', message: '账号自动重登已熔断',
-    hint: '执行 pdd daemon link 重设密码或解除熔断，或执行 pdd login --qr 扫码登录',
-    detail: reloginDetail(detail),
-    exitCode: ExitCodes.AUTH,
-  });
-}
-
-export function reloginFailed(detail) {
-  return new PddCliError({
-    code: 'E_AUTH_RELOGIN_FAILED', message: '自动重登未完成',
-    hint: '稍后重试或执行 pdd login',
-    detail: reloginDetail(detail),
-    exitCode: ExitCodes.AUTH,
-  });
-}
-
-export function passwordLoginFormChanged(detail) {
-  return new PddCliError({
-    code: 'E_PASSWORD_LOGIN_FORM_CHANGED',
-    message: '登录页结构已变化，无法自动填写账密',
-    detail: reloginDetail(detail),
-    hint: '执行 pdd login --qr 扫码登录，并反馈此问题',
-    exitCode: ExitCodes.AUTH,
-  });
-}
-
-export function riskControlDetected(detail) {
-  return new PddCliError({
-    code: 'E_RISK_CONTROL',
-    message: '拼多多风控挑战已触发',
-    detail,
-    hint: '停止自动化操作，等待冷却后重试或手动完成验证',
-    exitCode: ExitCodes.RATE_LIMIT,
-  });
-}
-
-export function softRiskControlDetected(detail) {
-  return new PddCliError({
-    code: 'E_RISK_CONTROL_SOFT',
-    message: '检测到软风控脱敏：商品价格/SKU 不可见',
-    detail,
-    hint: '降低抓取频率、更换或养号消费者登录态，冷却后重试',
-    exitCode: ExitCodes.RATE_LIMIT,
-  });
-}
+export const riskControlDetected = defineError('E_RISK_CONTROL', '拼多多风控挑战已触发', '停止自动化操作，等待冷却后重试或手动完成验证', ExitCodes.RATE_LIMIT, keepDetail);
+export const softRiskControlDetected = defineError('E_RISK_CONTROL_SOFT', '检测到软风控脱敏：商品价格/SKU 不可见', '降低抓取频率、更换或养号消费者登录态，冷却后重试', ExitCodes.RATE_LIMIT, keepDetail);
+export const captchaDetected = defineError('E_CAPTCHA_DOM', '检测到验证码/滑块挑战', '请手动完成验证后重试', ExitCodes.RATE_LIMIT, keepDetail);
+export const loginRedirectDetected = defineError('E_AUTH_EXPIRED', '操作过程中检测到登录重定向', '请重新运行 pdd login', ExitCodes.AUTH, keepDetail);
 
 // IP/会话级软封冷却短路：连续脱敏达阈值后进入持久长冷却，期间直接退避不再发请求。
 export function scrapeCooldownActive(remainingMs, extra = {}) {
@@ -234,26 +143,6 @@ export function scrapeCooldownActive(remainingMs, extra = {}) {
     detail: { reason: 'ip_soft_block', cooldown_triggered: true, cooldown_remaining_ms: remaining, ...extra },
     hint: 'PDD 对当前出口 IP/会话软封中，停止抓取等待自然恢复（通常数小时），勿换 IP 绕过',
     exitCode: ExitCodes.RATE_LIMIT,
-  });
-}
-
-export function captchaDetected(detail) {
-  return new PddCliError({
-    code: 'E_CAPTCHA_DOM',
-    message: '检测到验证码/滑块挑战',
-    detail,
-    hint: '请手动完成验证后重试',
-    exitCode: ExitCodes.RATE_LIMIT,
-  });
-}
-
-export function loginRedirectDetected(detail) {
-  return new PddCliError({
-    code: 'E_AUTH_EXPIRED',
-    message: '操作过程中检测到登录重定向',
-    detail,
-    hint: '请重新运行 pdd login',
-    exitCode: ExitCodes.AUTH,
   });
 }
 
