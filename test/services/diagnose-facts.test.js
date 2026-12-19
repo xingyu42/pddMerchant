@@ -3,6 +3,7 @@ import { describe, it } from 'vitest';
 import {
   summarizeOrders, summarizeInventory, summarizePromo, summarizeAfterSales, diagnoseShop,
 } from '../../src/services/diagnose/index.js';
+import { PROMO_ENTITY_REPORT } from '../../src/adapter/endpoints/promo.js';
 import { compareShopDiagnosis, resolveCompareWindows } from '../../src/services/diagnose/trend-compare.js';
 import { toDimensionView } from '../../src/services/views/diagnose.js';
 import { SAMPLE_LIST_STATS, SAMPLE_GOODS } from '../fixtures/test-data.js';
@@ -123,6 +124,35 @@ describe('diagnostic source availability and facts', () => {
     assert.equal(result.detail.gmv_yuan, 125);
     assert.equal(result.detail.roi, 1.25);
     assert.equal(result.detail.ctr_pct, 33.33);
+  });
+
+  it('keeps promo spend null and partial when total spend is present but unparseable', () => {
+    const normalized = PROMO_ENTITY_REPORT.normalize({
+      result: {
+        totalSumReport: {
+          reportInfo: {
+            impression: 120,
+            click: 2,
+            gmv: 120,
+            spend: { value: 400, unit: 'JIAO' },
+            goodsFavSpend: 2,
+          },
+        },
+        entityReportList: [],
+      },
+    });
+    assert.equal(normalized.totals.spend, null);
+    assert.deepEqual(normalized.unitWarnings, ['推广金额单位未知（JIAO），相关金额输出为 null']);
+    const fromReport = summarizePromo(normalized);
+    assert.equal(fromReport.status, 'partial');
+    assert.equal(fromReport.detail.spend_yuan, null);
+    assert.equal(fromReport.detail.roi, null);
+    assert.ok(fromReport.hints.length > 0);
+
+    const explicitNullCost = summarizePromo({ totals: { impression: 120, click: 2, gmv: 120, cost: null, goodsFavSpend: 2 } });
+    assert.equal(explicitNullCost.status, 'partial');
+    assert.equal(explicitNullCost.detail.spend_yuan, null);
+    assert.equal(explicitNullCost.detail.roi, null);
   });
 
   it('keeps absent after-sales data partial and zero-order rates undefined', () => {

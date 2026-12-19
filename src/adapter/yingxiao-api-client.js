@@ -2,7 +2,7 @@ import { evaluateInMainWorld } from './browser.js';
 import { readResponseStatus } from './classify-rate-limit.js';
 import { raceWithAbort } from './endpoint-attempt.js';
 import { validatePageApiMethod, validatePageApiPayload } from './endpoint-strategy-resolver.js';
-import { composeWebpackMainWorld, executePageApiRequest, normalizeDiscovery } from './page-api-client.js';
+import { executePageApiRequest, normalizeDiscovery } from './page-api-client.js';
 import { PddCliError } from '../infra/errors.js';
 import { remainingMs, throwIfAborted, timeoutError } from '../infra/abort.js';
 
@@ -59,12 +59,82 @@ function resolveYingxiaoUrl(apiUrl) {
   return `${YINGXIAO_ORIGIN}${apiUrl.startsWith('/') ? apiUrl : `/${apiUrl}`}`;
 }
 
-const runAntiContentInMainWorld = composeWebpackMainWorld(async function runAntiContentInMainWorld(
-  { discovery: wait },
-  { clearWindowSymbol, resolveWebpackTarget },
-) {
+async function runAntiContentInMainWorld({ discovery: wait }) {
   const CTOR_CACHE_KEY = Symbol.for('pdd.cli.mmsAntiContentCtor');
   const CTOR_PROMISE_KEY = Symbol.for('pdd.cli.mmsAntiContentCtorPromise');
+
+  function writeWindowSymbol(key, value) {
+    try {
+      Object.defineProperty(window, key, {
+        value,
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
+    } catch {
+      return;
+    }
+  }
+
+  function clearWindowSymbol(key) {
+    try {
+      delete window[key];
+    } catch {
+      return;
+    }
+  }
+
+  function captureWebpack4Runtime(runtime, probeId) {
+    const captured = { webpackRequire: null };
+    runtime.push([
+      [],
+      {
+        [probeId]: function capture(module, exports, webpackRequire) {
+          captured.webpackRequire = webpackRequire;
+        },
+      },
+      [[probeId]],
+    ]);
+    if (captured.webpackRequire) {
+      delete captured.webpackRequire.c?.[probeId];
+      delete captured.webpackRequire.m?.[probeId];
+    }
+    return captured.webpackRequire;
+  }
+
+  function captureWebpack5Runtime(runtime) {
+    const captured = { webpackRequire: null };
+    runtime.push([[], {}, (webpackRequire) => {
+      captured.webpackRequire = webpackRequire;
+    }]);
+    return captured.webpackRequire;
+  }
+
+  function captureRuntime(globalName, runtime, probeId) {
+    if (runtime.push === Array.prototype.push) return null;
+    if (globalName.startsWith('webpackChunk')) return captureWebpack5Runtime(runtime);
+    return captureWebpack4Runtime(runtime, probeId);
+  }
+
+  function discoverRuntimes(capturedRuntimes) {
+    const runtimeNames = Object.getOwnPropertyNames(window)
+      .filter((key) => key.startsWith('webpackJsonp') || key.startsWith('webpackChunk'));
+    let candidateSeen = false;
+    for (const globalName of runtimeNames) {
+      if (capturedRuntimes.has(globalName)) continue;
+      const runtime = window[globalName];
+      if (!Array.isArray(runtime) || runtime.push === Array.prototype.push) continue;
+      candidateSeen = true;
+      try {
+        const probeId = `__anti_runtime_probe_${Date.now()}_${capturedRuntimes.size}`;
+        const webpackRequire = captureRuntime(globalName, runtime, probeId);
+        if (webpackRequire) capturedRuntimes.set(globalName, webpackRequire);
+      } catch {
+        continue;
+      }
+    }
+    return { candidateSeen, runtimeCaptured: capturedRuntimes.size > 0 };
+  }
 
   function unwrapCtor(raw) {
     const candidate = typeof raw === 'function' ? raw : raw?.default;
@@ -117,16 +187,58 @@ const runAntiContentInMainWorld = composeWebpackMainWorld(async function runAnti
     }
   }
 
-  const { value: Ctor, reason } = await resolveWebpackTarget({
-    wait,
-    cacheKey: CTOR_CACHE_KEY,
-    promiseKey: CTOR_PROMISE_KEY,
-    probePrefix: '__anti_runtime_probe_',
-    isValidCached: (value) => typeof value === 'function',
-    findTarget: (webpackRequire, inspectedFactories) => resolveHintedAntiCtor(webpackRequire, inspectedFactories)
-      ?? findCachedAntiCtor(webpackRequire),
-    notFoundReason: 'anti-content-not-found',
-  });
+  async function discoverCtor() {
+    const capturedRuntimes = new Map();
+    const inspectedFactories = new WeakSet();
+    let runtimeCandidateSeen = false;
+    let runtimeCaptured = false;
+
+    for (let attempt = 0; attempt < wait.attempts; attempt += 1) {
+      const discovery = discoverRuntimes(capturedRuntimes);
+      runtimeCandidateSeen = discovery.candidateSeen || runtimeCandidateSeen;
+      runtimeCaptured = discovery.runtimeCaptured || runtimeCaptured;
+
+      for (const webpackRequire of capturedRuntimes.values()) {
+        const Ctor = resolveHintedAntiCtor(webpackRequire, inspectedFactories)
+          ?? findCachedAntiCtor(webpackRequire);
+        if (Ctor) {
+          writeWindowSymbol(CTOR_CACHE_KEY, Ctor);
+          return { Ctor, reason: null };
+        }
+      }
+
+      if (attempt < wait.attempts - 1) {
+        const delayMs = wait.intervalsMs[Math.min(attempt, wait.intervalsMs.length - 1)];
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+
+    const reason = runtimeCaptured
+      ? 'anti-content-not-found'
+      : (runtimeCandidateSeen ? 'runtime-shape-mismatch' : 'runtime-not-found');
+    return { Ctor: null, reason };
+  }
+
+  async function resolveCtor() {
+    if (typeof window[CTOR_CACHE_KEY] === 'function') {
+      return { Ctor: window[CTOR_CACHE_KEY], reason: null };
+    }
+    const pending = window[CTOR_PROMISE_KEY];
+    if (pending && typeof pending.then === 'function') {
+      return pending;
+    }
+    const promise = discoverCtor();
+    writeWindowSymbol(CTOR_PROMISE_KEY, promise);
+    try {
+      return await promise;
+    } finally {
+      if (window[CTOR_PROMISE_KEY] === promise) {
+        clearWindowSymbol(CTOR_PROMISE_KEY);
+      }
+    }
+  }
+
+  const { Ctor, reason } = await resolveCtor();
   if (!Ctor) return { ok: false, token: null, reason };
 
   try {
@@ -140,7 +252,7 @@ const runAntiContentInMainWorld = composeWebpackMainWorld(async function runAnti
     clearWindowSymbol(CTOR_CACHE_KEY);
     return { ok: false, token: null, reason: 'anti-content-failed' };
   }
-});
+}
 
 async function generateAntiContent(page, { discovery, signal, timeoutMs, deadlineAt, clock } = {}) {
   const effectiveDeadlineAt = resolveDeadlineAt({ timeoutMs, deadlineAt, clock });

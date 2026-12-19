@@ -1,6 +1,6 @@
 import { describe, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
-import { moneyToNumber, parseMoney, PROMO_ENTITY_REPORT } from '../../src/adapter/endpoints/promo.js';
+import { moneyToNumber, parseMoney, PROMO_ENTITY_REPORT, PROMO_HOURLY_REPORT } from '../../src/adapter/endpoints/promo.js';
 import { createFactResponses } from '../fixtures/test-data.js';
 
 describe('MoneyVO unit handling', () => {
@@ -66,6 +66,29 @@ describe('MoneyVO unit handling', () => {
       reportInfo: { impression: 400, click: 30, gmv: 130, cost: { unit: 'FEN', value: '1234' } },
     };
     assert.equal(PROMO_ENTITY_REPORT.normalize(raw).totals.spend, 12.34);
+  });
+
+  it('prefers nested reportInfo.spend over top-level cost consistently across totals, entities, and hourly reports', () => {
+    const mixedRow = {
+      cost: 0,
+      reportInfo: { impression: 100, click: 10, gmv: 120, spend: 40 },
+    };
+    const entityReport = PROMO_ENTITY_REPORT.normalize({
+      result: {
+        totalSumReport: mixedRow,
+        entityReportList: [mixedRow],
+      },
+    });
+    assert.equal(entityReport.totals.spend, 40);
+    assert.equal(entityReport.entities[0].spend, 40);
+
+    const hourlyReport = PROMO_HOURLY_REPORT.normalize({
+      result: {
+        sumReport: mixedRow,
+        hourlyReportList: [mixedRow],
+      },
+    });
+    assert.equal(hourlyReport.totals.spend, 40);
   });
 
   it('defaults entity report dates to the Asia/Shanghai calendar day', async () => {

@@ -1,5 +1,6 @@
 import { afterEach, describe, it, vi } from 'vitest';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { ExitCodes } from '../../src/infra/errors.js';
 import { executePageApiRequest } from '../../src/adapter/page-api-client.js';
 
@@ -189,5 +190,13 @@ describe('executePageApiRequest', () => {
     const recovered = await executePageApiRequest(fakePage(), { apiUrl: '/api/four', payload: {} });
     assert.equal(pushCount, 2);
     assert.deepEqual(recovered.raw, { success: true, errorCode: 0, result: { ok: 'recovered' } });
+  });
+
+  it('imports command runtime cleanly under --disallow-code-generation-from-strings', () => {
+    execFileSync(
+      process.execPath,
+      ['--disallow-code-generation-from-strings', '--input-type=module', '-e', "await import('./src/runtime/command-runtime.js');"],
+      { cwd: process.cwd(), stdio: 'pipe' },
+    );
   });
 });

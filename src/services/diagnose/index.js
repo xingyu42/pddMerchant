@@ -59,8 +59,8 @@ export function summarizeOrders({ stats, listStats } = {}) {
 
 function resolveSpend(totals) {
   if (totals == null) return null;
-  if (typeof totals.spend === 'number') return totals.spend;
-  if (typeof totals.cost === 'number') return totals.cost;
+  if (totals.spend !== undefined) return toFiniteNumber(totals.spend);
+  if (totals.cost !== undefined) return toFiniteNumber(totals.cost);
   const favSum = (totals.goodsFavSpend ?? 0) + (totals.mallFavSpend ?? 0) + (totals.inquirySpend ?? 0);
   if (favSum > 0) return favSum;
   return null;

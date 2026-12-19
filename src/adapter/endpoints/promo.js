@@ -71,8 +71,12 @@ function createMoneyReader() {
   return { read, warnings };
 }
 
+function pickSpendField(row, nested = row?.reportInfo) {
+  return row?.spend ?? nested?.spend ?? row?.cost ?? nested?.cost;
+}
+
 // entityReportList 元素的金额/计数字段可能直接挂在元素上，也可能嵌套在 reportInfo 里
-// （OQ1：当前店铺无投放数据无法实测，两种结构都兼容）。?? 链优先取顶层，回退到 reportInfo。
+// （OQ1：当前店铺无投放数据无法实测，两种结构都兼容）。?? 链优先取顶层，回退到 reportInfo；spend 优先于 cost。
 function flattenEntity(e, money = moneyToNumber) {
   if (e == null) return null;
   const r = e.reportInfo ?? {};
@@ -93,7 +97,7 @@ function flattenEntity(e, money = moneyToNumber) {
     impression: Number(e.impression ?? r.impression ?? 0),
     click: Number(e.click ?? r.click ?? 0),
     gmv: money(e.gmv ?? r.gmv),
-    spend: money(e.spend ?? r.spend ?? e.cost ?? r.cost),
+    spend: money(pickSpendField(e, r)),
     netGmv: money(e.netGmv ?? r.netGmv),
   };
 }
@@ -105,7 +109,7 @@ function flattenTotals(totals, money = moneyToNumber) {
     impression: Number(totals.impression ?? nested.impression ?? 0),
     click: Number(totals.click ?? nested.click ?? 0),
     gmv: money(totals.gmv ?? nested.gmv),
-    spend: money(totals.spend ?? totals.cost ?? nested.spend ?? nested.cost),
+    spend: money(pickSpendField(totals, nested)),
     netGmv: money(totals.netGmv ?? nested.netGmv),
     costPerOrder: money(totals.costPerOrder ?? nested.costPerOrder),
     goodsFavSpend: money(totals.goodsFavSpend ?? nested.goodsFavSpend),
@@ -123,7 +127,7 @@ function isMetric(value) {
 function requireMetrics(row, endpoint, field) {
   const nested = row?.reportInfo;
   const values = [row?.impression ?? nested?.impression, row?.click ?? nested?.click,
-    row?.gmv ?? nested?.gmv, row?.spend ?? nested?.spend ?? row?.cost ?? nested?.cost];
+    row?.gmv ?? nested?.gmv, pickSpendField(row, nested)];
   if (!row || typeof row !== 'object' || Array.isArray(row) || !values.every(isMetric)) {
     throw responseShapeError(endpoint, `${field}.impression/click/gmv/spend`);
   }
