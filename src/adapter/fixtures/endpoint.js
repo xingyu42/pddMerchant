@@ -1,6 +1,7 @@
 // Endpoint fixture 保存原始上游响应；判定与归一化由共享 endpoint client 执行。
 import { join } from 'node:path';
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
+import { resolveEndpointStrategy } from '../endpoint-strategy-resolver.js';
 import { FixtureStore } from './core.js';
 
 function throwFixtureError(fixture, name) {
@@ -78,6 +79,15 @@ export function createFixtureEndpointTransport({
     skipRateLimit: true,
     requiresPage: false,
     async send(spec, params = {}) {
+      const { strategy } = resolveEndpointStrategy(spec);
+      if (strategy !== 'page-api' && strategy !== 'yingxiao-api') {
+        throw new PddCliError({
+          code: 'E_USAGE',
+          message: `${spec?.name ?? 'endpoint'}: unsupported endpoint strategy: ${String(strategy)}`,
+          detail: { endpoint: spec?.name, strategy: strategy ?? null },
+          exitCode: ExitCodes.USAGE,
+        });
+      }
       const raw = await readEndpoint(spec, params, fixtureStore);
       return { status: 200, raw: structuredClone(raw), response: { status: () => 200 } };
     },

@@ -206,3 +206,27 @@ it('isolates fixture cache per FixtureStore instance and serves raw transport pa
     secondSandbox.dispose();
   }
 });
+
+it('fails closed with E_USAGE for unsupported or omitted spec.strategy matching live transport', async () => {
+  const { client } = useFixtures({
+    'endpoints/test.unsupported.json': { success: true, errorCode: 0, result: 'ok' },
+  });
+  const liveClient = new PlaywrightEndpointClient();
+  for (const strategy of [undefined, 'fetch', 'legacy']) {
+    const spec = {
+      name: 'test.unsupported',
+      ...(strategy !== undefined ? { strategy } : {}),
+      apiUrl: '/desert/test',
+      buildPayload: () => ({}),
+    };
+    const matchError = (err) => err instanceof PddCliError
+      && err.code === 'E_USAGE'
+      && err.exitCode === ExitCodes.USAGE
+      && err.message === 'test.unsupported: unsupported endpoint strategy: null';
+    await assert.rejects(client.execute(spec, {}, { log: ctx.log }), matchError);
+    await assert.rejects(liveClient.execute(spec, {}, {
+      page: { url: () => 'https://mms.pinduoduo.com/' },
+      log: ctx.log,
+    }), matchError);
+  }
+});
