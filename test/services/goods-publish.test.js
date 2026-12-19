@@ -453,6 +453,34 @@ const qingguoProxyEnv = {
   PDD_QINGGUO_AUTH_KEY: 'secret-qingguo-key',
 };
 
+async function assertPublishRejectedBeforeUpload(harness, {
+  url = '123456',
+  code = 'E_BUSINESS',
+  exitCode,
+  issue,
+  sourceCache,
+  before = 'upload',
+} = {}) {
+  await assert.rejects(publishGoodsFromLink(harness.ctx, url), (err) => {
+    assert.ok(err instanceof PddCliError, `expected PddCliError, got ${err}`);
+    assert.equal(err.code, code);
+    if (exitCode !== undefined) assert.equal(err.exitCode, exitCode);
+    if (issue !== undefined) {
+      assert.ok(err.detail?.issues?.includes(issue), `expected issue ${issue}, got ${JSON.stringify(err.detail?.issues)}`);
+    }
+    return true;
+  });
+  if (before === 'upload') {
+    assert.equal(harness.spies.editor.uploadCarousel.mock.calls.length, 0);
+    assert.equal(harness.spies.editor.editDraft.mock.calls.length, 0);
+  } else {
+    if (before === 'cost_template') assert.equal(harness.transport.calls.length, 0);
+    assert.equal(harness.spies.categoryResolve.mock.calls.length, 0);
+    assert.equal(harness.spies.editor.createDraft.mock.calls.length, 0);
+  }
+  if (sourceCache) assert.notEqual(sourceCache.peek(url), null);
+}
+
 describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort', () => {
   it('completes a direct draft publish in isolation without touching repo data or tmp dirs', async () => {
     seedConsumerAccount();
@@ -544,13 +572,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
           }),
         },
       });
-      await assert.rejects(
-        publishGoodsFromLink(harness.ctx, '123456'),
-        (err) => err instanceof PddCliError && err.code === code && err.exitCode === exitCode,
-      );
-      assert.equal(harness.transport.calls.length, 0);
-      assert.equal(harness.spies.categoryResolve.mock.calls.length, 0);
-      assert.equal(harness.spies.editor.createDraft.mock.calls.length, 0);
+      await assertPublishRejectedBeforeUpload(harness, { code, exitCode, before: 'cost_template' });
     });
   });
 
@@ -629,7 +651,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       ];
 
       let round = 0;
-      const { ctx, spies } = await makePublishCtx({
+      const harness = await makePublishCtx({
         sourceGoodsCache: sourceCache,
         editorHarnessOptions: {
           readDynamicTemplateImpl: async (currentTemplate) => {
@@ -639,23 +661,17 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         },
       });
 
-      await assert.rejects(
-        publishGoodsFromLink(ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_BUSINESS'
-          && err.exitCode === ExitCodes.BUSINESS
-          && err.detail?.issues?.includes('dynamic_property_template_unstable'),
-      );
-
-      assert.equal(spies.editor.readApiDynamicTemplate.mock.calls.length, 5);
-      assert.equal(spies.editor.uploadCarousel.mock.calls.length, 0);
-      assert.equal(spies.editor.editDraft.mock.calls.length, 0);
-      assert.notEqual(sourceCache.peek('123456'), null);
+      await assertPublishRejectedBeforeUpload(harness, {
+        exitCode: ExitCodes.BUSINESS,
+        issue: 'dynamic_property_template_unstable',
+        sourceCache,
+      });
+      assert.equal(harness.spies.editor.readApiDynamicTemplate.mock.calls.length, 5);
     });
 
     it('fails closed on dynamic_property_template_invalid before media upload or save', async () => {
       const invalidCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
-      const { ctx, spies } = await makePublishCtx({
+      const harness = await makePublishCtx({
         sourceGoodsCache: invalidCache,
         editorHarnessOptions: {
           readDynamicTemplateImpl: async () => ({
@@ -667,20 +683,15 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         },
       });
 
-      await assert.rejects(
-        publishGoodsFromLink(ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_BUSINESS'
-          && err.detail?.issues?.includes('dynamic_property_template_invalid'),
-      );
-      assert.equal(spies.editor.uploadCarousel.mock.calls.length, 0);
-      assert.equal(spies.editor.editDraft.mock.calls.length, 0);
-      assert.notEqual(invalidCache.peek('123456'), null);
+      await assertPublishRejectedBeforeUpload(harness, {
+        issue: 'dynamic_property_template_invalid',
+        sourceCache: invalidCache,
+      });
     });
 
     it('fails closed on an unmapped newly revealed required property before media upload or save', async () => {
       const missingReqCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
-      const { ctx, spies } = await makePublishCtx({
+      const harness = await makePublishCtx({
         sourceGoodsCache: missingReqCache,
         editorHarnessOptions: {
           readDynamicTemplateImpl: async (currentTemplate) => ({
@@ -695,15 +706,10 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         },
       });
 
-      await assert.rejects(
-        publishGoodsFromLink(ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_BUSINESS'
-          && err.detail?.issues?.includes('required_property_unmapped'),
-      );
-      assert.equal(spies.editor.uploadCarousel.mock.calls.length, 0);
-      assert.equal(spies.editor.editDraft.mock.calls.length, 0);
-      assert.notEqual(missingReqCache.peek('123456'), null);
+      await assertPublishRejectedBeforeUpload(harness, {
+        issue: 'required_property_unmapped',
+        sourceCache: missingReqCache,
+      });
     });
 
     it('deduplicates property_mapping_partial warning when an optional property remains skipped', async () => {
@@ -724,7 +730,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
 
     it('stops before populateAndSaveDraft when initial template has an unmapped important property', async () => {
       const cache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
-      const { ctx, spies } = await makePublishCtx({
+      const harness = await makePublishCtx({
         sourceGoodsCache: cache,
         initialTemplate: makeRawTemplate([
           makeRawProperty(1001, 2001, '101', '面料俗称', ['棉']),
@@ -732,14 +738,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         ]),
       });
 
-      await assert.rejects(
-        publishGoodsFromLink(ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_BUSINESS'
-          && err.detail?.issues?.includes('important_property_unmapped'),
-      );
-      assert.equal(spies.editor.uploadCarousel.mock.calls.length, 0);
-      assert.equal(spies.editor.editDraft.mock.calls.length, 0);
+      await assertPublishRejectedBeforeUpload(harness, { issue: 'important_property_unmapped' });
     });
   });
 
@@ -985,14 +984,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         123456: makeNormalizedCachedSource({ goodsProperties: [] }),
       });
       const missingProps = await makePublishCtx({ sourceGoodsCache: missingPropsCache });
-      await assert.rejects(
-        publishGoodsFromLink(missingProps.ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_BUSINESS'
-          && err.detail?.issues?.includes('source_properties_missing'),
-      );
-      assert.equal(missingProps.spies.categoryResolve.mock.calls.length, 0);
-      assert.equal(missingProps.spies.editor.createDraft.mock.calls.length, 0);
+      await assertPublishRejectedBeforeUpload(missingProps, { issue: 'source_properties_missing', before: 'draft' });
 
       const missingColorCache = createMemorySourceCache({
         123456: makeNormalizedCachedSource({
@@ -1010,14 +1002,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         }),
       });
       const missingColor = await makePublishCtx({ sourceGoodsCache: missingColorCache });
-      await assert.rejects(
-        publishGoodsFromLink(missingColor.ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_BUSINESS'
-          && err.detail?.issues?.includes('sku_preview_color_dimension_missing'),
-      );
-      assert.equal(missingColor.spies.categoryResolve.mock.calls.length, 0);
-      assert.equal(missingColor.spies.editor.createDraft.mock.calls.length, 0);
+      await assertPublishRejectedBeforeUpload(missingColor, { issue: 'sku_preview_color_dimension_missing', before: 'draft' });
     });
 
     it('stops invalid pricing plan and invalid fullCountDiscountRate before category resolution and draft creation', async () => {
@@ -1025,25 +1010,13 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         123456: makeNormalizedCachedSource({ sourceReferencePriceCents: 2800 }),
       });
       const badRef = await makePublishCtx({ sourceGoodsCache: badRefCache });
-      await assert.rejects(
-        publishGoodsFromLink(badRef.ctx, '123456'),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_BUSINESS'
-          && err.detail?.issues?.includes('pricing_plan_invalid'),
-      );
-      assert.equal(badRef.spies.categoryResolve.mock.calls.length, 0);
-      assert.equal(badRef.spies.editor.createDraft.mock.calls.length, 0);
+      await assertPublishRejectedBeforeUpload(badRef, { issue: 'pricing_plan_invalid', before: 'draft' });
 
       const validCache = createMemorySourceCache({
         123456: makeNormalizedCachedSource(),
       });
       const badDiscount = await makePublishCtx({ sourceGoodsCache: validCache, fullCountDiscountRate: 0.49 });
-      await assert.rejects(
-        publishGoodsFromLink(badDiscount.ctx, '123456'),
-        (err) => err instanceof PddCliError && err.code === 'E_CONFIG_INVALID',
-      );
-      assert.equal(badDiscount.spies.categoryResolve.mock.calls.length, 0);
-      assert.equal(badDiscount.spies.editor.createDraft.mock.calls.length, 0);
+      await assertPublishRejectedBeforeUpload(badDiscount, { code: 'E_CONFIG_INVALID', before: 'draft' });
     });
   });
 
