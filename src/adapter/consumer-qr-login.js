@@ -122,7 +122,10 @@ export async function waitForConsumerLogin(page, { timeoutMs, signal }) {
     }
     return { success: true, url: safePageUrl(page) };
   } catch (err) {
-    return { success: false, url: safePageUrl(page), error: err?.message || 'timeout' };
+    if (err instanceof PddCliError) throw err;
+    const message = err?.message || 'timeout';
+    const timedOut = err?.name === 'TimeoutError' || !err?.message || /\btimeout\b|\btimed out\b/i.test(message);
+    return { success: false, url: safePageUrl(page), error: message, timedOut };
   } finally {
     if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }

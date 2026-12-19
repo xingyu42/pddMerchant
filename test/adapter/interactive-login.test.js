@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it, vi } from 'vitest';
 import { createCandidateSeal } from '../../src/infra/candidate-seal.js';
+import { ExitCodes } from '../../src/infra/errors.js';
 
 async function setupInteractiveLogin({ snapshotCookies = [] } = {}) {
   vi.resetModules();
@@ -78,5 +79,52 @@ describe('interactive-login legacy stored-session verification without browserPo
     } finally {
       vi.doUnmock('patchright');
     }
+  });
+});
+
+describe('loginConsumerInteractive wait error classification', () => {
+  function fakeConsumerBrowserPort(waitError) {
+    const page = {
+      url: () => 'https://mobile.yangkeduo.com/login.html',
+      goto: vi.fn(async () => {}),
+      on: vi.fn(),
+      off: vi.fn(),
+      waitForURL: vi.fn(async () => { throw waitError; }),
+    };
+    const context = { storageState: vi.fn(async () => ({ cookies: [], origins: [] })) };
+    return { openSession: vi.fn(async () => ({ context, page, close: vi.fn(async () => {}) })) };
+  }
+
+  it('preserves E_AUTH_TIMEOUT for genuine TimeoutError', async () => {
+    const { loginConsumerInteractive } = await import('../../src/adapter/interactive-login.js');
+    const timeoutErr = new Error('deadline exceeded');
+    timeoutErr.name = 'TimeoutError';
+    await assert.rejects(
+      loginConsumerInteractive({ browserPort: fakeConsumerBrowserPort(timeoutErr), timeoutMs: 5000 }),
+      (err) => err?.code === 'E_AUTH_TIMEOUT' && err?.exitCode === ExitCodes.AUTH && err?.message.includes('消费端登录超时'),
+    );
+  });
+
+  it('surfaces non-timeout navigation/page-close errors as E_AUTH_FLOW_FAILED with cause message', async () => {
+    const { loginConsumerInteractive } = await import('../../src/adapter/interactive-login.js');
+    await assert.rejects(
+      loginConsumerInteractive({
+        browserPort: fakeConsumerBrowserPort(new Error('Target page, context or browser has been closed')),
+        timeoutMs: 5000,
+      }),
+      (err) => err?.code === 'E_AUTH_FLOW_FAILED'
+        && err?.exitCode === ExitCodes.AUTH
+        && err?.message.includes('Target page, context or browser has been closed'),
+    );
+  });
+
+  it('rethrows PddCliError from waitForURL without wrapping it as timeout', async () => {
+    const { PddCliError: FreshPddCliError } = await import('../../src/infra/errors.js');
+    const { loginConsumerInteractive } = await import('../../src/adapter/interactive-login.js');
+    const expected = new FreshPddCliError({ code: 'E_NETWORK', message: 'synthetic nav error', exitCode: ExitCodes.NETWORK });
+    await assert.rejects(
+      loginConsumerInteractive({ browserPort: fakeConsumerBrowserPort(expected), timeoutMs: 5000 }),
+      (err) => err === expected,
+    );
   });
 });

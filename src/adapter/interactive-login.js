@@ -226,9 +226,15 @@ async function waitForConsumerAuth(target, identityObserver, {
   });
   throwIfAborted(signal);
   if (!result.success) {
+    if (result.error instanceof PddCliError) throw result.error;
+    const reason = result.error instanceof Error ? result.error.message : String(result.error ?? '');
+    const isTimeout = result.timedOut === true
+      || (result.timedOut !== false && (reason === '' || /\btimeout\b|\btimed out\b/i.test(reason)));
     throw new PddCliError({
-      code: 'E_AUTH_TIMEOUT',
-      message: `消费端登录超时：${Math.round(timeoutMs / 1000)}s 内未检测到登录成功`,
+      code: isTimeout ? 'E_AUTH_TIMEOUT' : 'E_AUTH_FLOW_FAILED',
+      message: isTimeout
+        ? `消费端登录超时：${Math.round(timeoutMs / 1000)}s 内未检测到登录成功`
+        : `消费端登录失败：${reason}`,
       hint,
       ...(detail ? { detail } : {}),
       exitCode: ExitCodes.AUTH,
