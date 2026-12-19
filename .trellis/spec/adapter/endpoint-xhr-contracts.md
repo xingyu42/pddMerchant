@@ -24,9 +24,16 @@ service -> runEndpoint(page, ENDPOINT_SPEC, params, ctx)
 Endpoint spec 最小契约 — real example from `src/adapter/endpoints/goods.js`:
 
 ```js
-export const GOODS_LIST = { name: 'goodsList', match: /goodsList/ };
-export const GOODS_UPDATE_STATUS = { name: 'goodsUpdateStatus', match: /goodsUpdateStatus/ };
-export const GOODS_UPDATE_PRICE = { name: 'goodsUpdatePrice', match: /goodsUpdatePrice/ };
+export const GOODS_LIST = {
+  name: 'goods.list',
+  readOnly: true,
+  strategy: 'page-api',
+  nav: { url: PDD_HOME },
+  apiUrl: '/vodka/v2/mms/query/display/mall/goodsList',
+  buildPayload: (params = {}) => ({ /* ... */ }),
+  normalize: (raw) => ({ /* ... */ }),
+};
+// GOODS_UPDATE_STATUS / GOODS_UPDATE_PRICE / GOODS_UPDATE_STOCK / GOODS_UPDATE_TITLE share PAGE_API_WRITE_ENDPOINT.
 ```
 
 Service call pattern — `src/services/goods.js`:
@@ -78,7 +85,7 @@ export async function listGoods(page, params = {}, ctx = {}) {
 
 | 条件                                  | 行为                                                                     |
 | ------------------------------------- | ------------------------------------------------------------------------ |
-| no XHR matched before timeout         | mapped network/timeout `PddCliError`                                     |
+| unsupported live endpoint strategy    | `E_USAGE` (exit 2); fail closed with no XHR fallback                     |
 | page-api blank/wrong-origin page with nav.url | navigate in place before discovery; navigation failure maps to E_NETWORK |
 | page-api endpoint without nav.url on a blank page | runtime/client absent → mapped network error; fix by declaring `nav.url`, never by XHR fallback |
 | page-api command budget exhausted or signal aborted | E_TIMEOUT; do not start page API execution                       |

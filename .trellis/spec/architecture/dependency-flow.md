@@ -63,7 +63,7 @@ commands -> services -> adapter -> infra
 
 ## 6. Tests Required
 
-- 修改 import/layer 边界：人工检查 import 方向（原 `test/layering-guard.unit.test.js` 已在 `cc0cb1c` 删除，分层目前仅靠 review 约束（不要重建该测试，除非另有任务））。
+- 修改 import/layer 边界：运行 `npx vitest run test/layering-guard.test.js`（由 `test/helpers/import-graph.js` 扫描 `bin/` 与 `src/` 的静态、re-export、动态 `import()` 与 `new URL(..., import.meta.url)` 边，校验分层矩阵、runner facade 回边、4 项精确例外及零 ESM SCC 循环；原 `test/layering-guard.unit.test.js` 曾于 `cc0cb1c` 随旧测试集移除）。
 - 修改共享契约：运行受影响 domain 的 unit / contract / e2e 测试。
 - 修改 runner 或 envelope：运行 `npm test`。
 

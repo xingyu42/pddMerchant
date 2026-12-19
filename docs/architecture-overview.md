@@ -11,7 +11,7 @@
 
 ### 1.1 核心定位
 
-用 Patchright 驱动 Chromium 打开商家后台，在页面内复用商家前端的签名请求客户端（`page-api`）调用业务接口，少数端点用 route / XHR 捕获；结果统一为 **AI 友好的 JSON envelope**（`{ ok, command, data, error, meta }`）。报表只输出事实，不生成经营建议或评分。
+用 Patchright 驱动 Chromium 打开商家后台，通过显式 `page-api`（页内签名请求客户端）与 `yingxiao-api`（token 换取 + Anti-Content 直连 POST）策略调用业务接口，登录/店铺探测与源商品抓取保留少量 response 监听；结果统一为 **AI 友好的 JSON envelope**（`{ ok, command, data, error, meta }`）。报表只输出事实，不生成经营建议或评分。
 
 ### 1.2 关键特性
 

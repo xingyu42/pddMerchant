@@ -28,7 +28,7 @@ Managed by mini-trellis. Edits outside this block are preserved.
 
 # pdd-cli Agent Context
 
-`pdd-cli` is a JavaScript ESM CLI for Pinduoduo merchant operations, requiring Node.js >= 24. It uses Commander and Patchright/Chromium to reuse the merchant frontend runtime, calling business APIs through the page's signed request client (page-api) and capturing XHR/fetch responses for the remaining endpoints. There is no TypeScript or build step; check `package.json` for scripts.
+`pdd-cli` is a JavaScript ESM CLI for Pinduoduo merchant operations, requiring Node.js >= 24. It uses Commander and Patchright/Chromium to reuse the merchant frontend runtime, calling business endpoints through explicit `page-api` (in-page signed request client) and `yingxiao-api` (mms token exchange + Anti-Content direct POST) strategies; narrow response listeners remain only for login/mall probes and source scraping. There is no TypeScript or build step; check `package.json` for scripts.
 
 ## Architecture
 

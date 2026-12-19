@@ -13,7 +13,7 @@
 
 - [ ] 明确改动涉及哪些层：`bin/`、`src/commands/`（含 `registry/`、`runner/`）、`src/daemon/`、`src/services/`（含 `views/`）、`src/adapter/`、`src/infra/`；`src/console/` 是 daemon 提供的静态前端。
 - [ ] 确认没有把 domain 逻辑放入 `bin/pdd.js` 或 `src/infra/`。
-- [ ] 确认没有让底层 import 上层（原 `test/layering-guard.unit.test.js` 已在 `cc0cb1c` 删除，分层目前仅靠 review 约束（不要重建该测试，除非另有任务））。
+- [ ] 确认没有让底层 import 上层（由 `test/layering-guard.test.js` + `test/helpers/import-graph.js` 校验分层方向、runner facade 回边、动态 `import()` 表达式及零 ESM SCC 循环）。
 - [ ] 新能力、破坏性变更、架构/安全/性能大改：难以回退且有真实取舍的决策记入 `docs/adr/`，持久契约更新到 `.trellis/spec/`。
 
 ## Quality Check

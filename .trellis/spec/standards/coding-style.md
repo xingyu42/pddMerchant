@@ -55,7 +55,7 @@ export async function doThing(ctx, options) {
 ## 6. Tests Required
 
 - Pure helpers/normalizers: unit tests with good/base/bad payloads。
-- Layer-boundary changes: review import direction manually (the former `test/layering-guard.unit.test.js` was removed in `cc0cb1c`; layering is currently unguarded by tests)。
+- Layer-boundary changes: run `npx vitest run test/layering-guard.test.js` (backed by `test/helpers/import-graph.js`, replacing the `cc0cb1c`-removed `test/layering-guard.unit.test.js`; enforces layer rules, runner facade boundary, explicit exceptions, no unresolved dynamic `import()` expressions, and zero ESM SCC cycles)。
 - Output/logging behavior: command smoke/e2e rather than only unit tests。
 
 ## 7. Wrong vs Correct

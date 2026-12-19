@@ -116,7 +116,7 @@ export class FixtureStore {
 
 ## 9. Endpoint Transport Parity
 
-- `EndpointClient.send(spec, params, ctx)` delegates to the injected `EndpointTransportPort` (`createFixtureEndpointTransport` in fixture mode; `createLiveEndpointTransport` keeps page-api/fetch/legacy attempts and body parsing)。
+- `EndpointClient.send(spec, params, ctx)` delegates to the injected `EndpointTransportPort` (`createFixtureEndpointTransport` in fixture mode; `createLiveEndpointTransport` accepts explicit `page-api` / `yingxiao-api` strategies only, fails closed with `E_USAGE` on unsupported strategies, and handles body parsing)。
 - Fixture transport returns HTTP status 200, a cloned upstream body and a minimal response object with `status()`; business failures should use raw error bodies to exercise `successRule`, `errorMap`/`errorMapper` and rate-limit classification。
 - Both transports share HTTP 429 retry handling, `interpretResponse()`, normalization and cooldown accounting. Fixture requests skip token waiting。
 - Specs without `normalize` return `{ raw }` through both transports。
