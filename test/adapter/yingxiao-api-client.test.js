@@ -197,6 +197,126 @@ describe('executeYingxiaoApiRequest', () => {
     assert.equal(executePageApiRequest.mock.calls.length, 3);
   });
 
+  it('captures webpack4 runtime and falls back to cached AntiCtor when no hinted factory exists', async () => {
+    function CachedAntiCtor() {}
+    CachedAntiCtor.prototype.messagePack = async () => '0ap_cached_wp4_token';
+    const webpackRequire = {
+      c: { cachedAnti: { exports: CachedAntiCtor } },
+      m: {},
+    };
+    const runtime = [];
+    runtime.push = (entry) => {
+      const modules = entry[1];
+      const execIds = entry[2][0];
+      Object.assign(webpackRequire.m, modules);
+      for (const id of execIds) {
+        webpackRequire.c[id] = { exports: {} };
+        modules[id](webpackRequire.c[id], webpackRequire.c[id].exports, webpackRequire);
+      }
+    };
+    Object.defineProperty(globalThis, 'window', {
+      value: { webpackJsonp_mms: runtime },
+      configurable: true,
+      writable: true,
+    });
+    executePageApiRequest.mockResolvedValue({
+      status: 200,
+      raw: { success: true, errorCode: 0, result: { accessToken: 'SYN-ACCESS-TOKEN' } },
+    });
+    const post = vi.fn()
+      .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, errorCode: 1000, result: true }) })
+      .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, result: { ok: true } }) });
+
+    const res = await executeYingxiaoApiRequest(makeFakePage(post), {
+      apiUrl: '/mms-gateway/cached',
+      payload: {},
+      mallId: '900002',
+    });
+    assert.equal(res.status, 200);
+    assert.equal(post.mock.calls[1][1].headers['anti-content'], '0ap_cached_wp4_token');
+    assert.deepEqual(Object.keys(webpackRequire.c), ['cachedAnti']);
+    assert.deepEqual(Object.keys(webpackRequire.m), []);
+  });
+
+  it('clears cached anti-content constructor when packing returns empty or throws', async () => {
+    let mode = 'empty';
+    function FlakyCtor() {}
+    FlakyCtor.prototype.messagePack = async () => {
+      if (mode === 'empty') return '';
+      if (mode === 'throw') throw new Error('pack failed');
+      return '0ap_recovered_token';
+    };
+    const runtime = [];
+    runtime.push = (entry) => {
+      entry[2]?.({ c: { anti: { exports: FlakyCtor } }, m: {} });
+    };
+    Object.defineProperty(globalThis, 'window', {
+      value: { webpackChunk_flaky: runtime },
+      configurable: true,
+      writable: true,
+    });
+    executePageApiRequest.mockResolvedValue({
+      status: 200,
+      raw: { success: true, errorCode: 0, result: { accessToken: 'SYN-TOKEN' } },
+    });
+    const post = vi.fn()
+      .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, errorCode: 1000, result: true }) })
+      .mockResolvedValueOnce({ status: () => 200, json: async () => ({ success: true, result: { ok: true } }) });
+    const page = makeFakePage(post);
+
+    const emptyRes = await executeYingxiaoApiRequest(page, { apiUrl: '/mms-gateway/empty', payload: {}, mallId: '300' });
+    assert.deepEqual(emptyRes, { status: null, raw: null, unavailable: true, reason: 'anti-content-empty' });
+    assert.equal(globalThis.window[Symbol.for('pdd.cli.mmsAntiContentCtor')], undefined);
+
+    mode = 'throw';
+    const failRes = await executeYingxiaoApiRequest(page, { apiUrl: '/mms-gateway/fail', payload: {}, mallId: '300' });
+    assert.deepEqual(failRes, { status: null, raw: null, unavailable: true, reason: 'anti-content-failed' });
+    assert.equal(globalThis.window[Symbol.for('pdd.cli.mmsAntiContentCtor')], undefined);
+
+    mode = 'ok';
+    const okRes = await executeYingxiaoApiRequest(page, { apiUrl: '/mms-gateway/ok', payload: {}, mallId: '300' });
+    assert.equal(okRes.status, 200);
+    assert.equal(post.mock.calls[1][1].headers['anti-content'], '0ap_recovered_token');
+  });
+
+  it('maps unavailable, transportError, and HTTP/business session exchange failures cleanly', async () => {
+    executePageApiRequest.mockResolvedValueOnce({
+      status: null,
+      raw: null,
+      unavailable: true,
+      reason: 'runtime-not-found',
+    });
+    const unavail = await executeYingxiaoApiRequest(makeFakePage(), {
+      apiUrl: '/mms-gateway/test',
+      payload: {},
+      mallId: '401',
+    });
+    assert.deepEqual(unavail, { status: null, raw: null, unavailable: true, reason: 'runtime-not-found' });
+
+    executePageApiRequest.mockResolvedValueOnce({
+      status: 502,
+      raw: null,
+      transportError: true,
+    });
+    const transport = await executeYingxiaoApiRequest(makeFakePage(), {
+      apiUrl: '/mms-gateway/test',
+      payload: {},
+      mallId: '402',
+    });
+    assert.deepEqual(transport, { status: 502, raw: null, transportError: true });
+
+    executePageApiRequest.mockResolvedValueOnce({
+      status: 401,
+      raw: { success: false, errorCode: 40001 },
+    });
+    const authFail = await executeYingxiaoApiRequest(makeFakePage(), {
+      apiUrl: '/mms-gateway/test',
+      payload: {},
+      mallId: '403',
+    });
+    assert.deepEqual(authFail, { status: 401, raw: { success: false, errorCode: 40001 } });
+  });
+
   it('rejects unsupported methods/GET payloads and reports missing request context cleanly', async () => {
     await assert.rejects(
       executeYingxiaoApiRequest(makeFakePage(), { apiUrl: '/mms-gateway/test', method: 'DELETE', payload: {} }),

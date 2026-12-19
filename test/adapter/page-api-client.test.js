@@ -192,6 +192,110 @@ describe('executePageApiRequest', () => {
     assert.deepEqual(recovered.raw, { success: true, errorCode: 0, result: { ok: 'recovered' } });
   });
 
+  it('captures webpack4 runtime via webpackJsonp probe and cleans probe entries', async () => {
+    const post = vi.fn(async () => ({ success: true, errorCode: 0, result: { ok: 4 } }));
+    const client = {
+      fetch: vi.fn(), get: vi.fn(), post, put: vi.fn(), del: vi.fn(), redirectToLogin: vi.fn(),
+    };
+    const webpackRequire = {
+      c: { reqMod: { exports: client } },
+      m: {},
+    };
+    const runtime = [];
+    runtime.push = (entry) => {
+      const modules = entry[1];
+      const execIds = entry[2][0];
+      Object.assign(webpackRequire.m, modules);
+      for (const id of execIds) {
+        webpackRequire.c[id] = { exports: {} };
+        modules[id](webpackRequire.c[id], webpackRequire.c[id].exports, webpackRequire);
+      }
+    };
+    Object.defineProperty(globalThis, 'window', {
+      value: { webpackJsonp_test: runtime },
+      configurable: true,
+      writable: true,
+    });
+
+    const res = await executePageApiRequest(fakePage(), { apiUrl: '/api/wp4', payload: { a: 1 } });
+    assert.deepEqual(res, { status: 200, raw: { success: true, errorCode: 0, result: { ok: 4 } } });
+    assert.deepEqual(Object.keys(webpackRequire.c), ['reqMod']);
+    assert.deepEqual(Object.keys(webpackRequire.m), []);
+  });
+
+  it('discovers client by scanning webpack module factories while skipping unrelated and throwing factories', async () => {
+    const post = vi.fn(async () => ({ fromFactory: true }));
+    const client = {
+      fetch: vi.fn(), get: vi.fn(), post, put: vi.fn(), del: vi.fn(), redirectToLogin: vi.fn(),
+    };
+    function unrelatedFactory() {
+      return { unrelated: true };
+    }
+    function throwingFactory() {
+      void 'redirectToLogin Anti-Content';
+      throw new Error('boom');
+    }
+    function clientFactory() {
+      void 'redirectToLogin Anti-Content';
+      return client;
+    }
+    const webpackRequire = Object.assign((id) => webpackRequire.m[id](), {
+      c: {},
+      m: { unrelated: unrelatedFactory, broken: throwingFactory, req: clientFactory },
+    });
+    const runtime = [];
+    runtime.push = (entry) => {
+      const callback = entry[2];
+      if (typeof callback === 'function') callback(webpackRequire);
+    };
+    Object.defineProperty(globalThis, 'window', {
+      value: { webpackChunk_scan: runtime },
+      configurable: true,
+      writable: true,
+    });
+
+    const res = await executePageApiRequest(fakePage(), {
+      apiUrl: '/api/factory',
+      payload: {},
+      discovery: { attempts: 1, intervalMs: 0 },
+    });
+    assert.deepEqual(res, { status: 200, raw: { success: true, errorCode: 0, result: { fromFactory: true } } });
+  });
+
+  it('reports client-not-found and runtime-shape-mismatch accurately', async () => {
+    const emptyRuntime = [];
+    emptyRuntime.push = (entry) => {
+      entry[2]?.({ c: {}, m: {} });
+    };
+    Object.defineProperty(globalThis, 'window', {
+      value: { webpackChunk_empty: emptyRuntime },
+      configurable: true,
+      writable: true,
+    });
+    const missingClient = await executePageApiRequest(fakePage(), {
+      apiUrl: '/api/missing',
+      payload: {},
+      discovery: { attempts: 2, intervalMs: 0 },
+    });
+    assert.equal(missingClient.reason, 'client-not-found');
+
+    const throwingRuntime = [];
+    throwingRuntime.push = () => {
+      throw new Error('unexpected runtime shape');
+    };
+    Object.defineProperty(globalThis, 'window', {
+      value: { webpackChunk_bad: throwingRuntime },
+      configurable: true,
+      writable: true,
+    });
+    const mismatch = await executePageApiRequest(fakePage(), {
+      apiUrl: '/api/mismatch',
+      payload: {},
+      discovery: { attempts: 1, intervalMs: 0 },
+    });
+    assert.equal(mismatch.reason, 'runtime-shape-mismatch');
+  });
+
   it('imports command runtime cleanly under --disallow-code-generation-from-strings', () => {
     execFileSync(
       process.execPath,
