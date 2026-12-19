@@ -5,38 +5,15 @@ import {
   DEFAULT_SOURCE_CACHE_TTL_MS,
   createSourceGoodsCache,
 } from '../../src/services/goods-publish-source-cache.js';
+import { makeRawPublishSource } from '../helpers/goods-publish.js';
 
-function makeRawSource(overrides = {}) {
-  return {
-    goodsID: '123456',
-    goodsName: 'Cached Cotton Tee',
-    catID: 1003,
-    catID1: 1001,
-    catID2: 1002,
-    catID3: 1003,
-    price: '14.70',
-    linePrice: '59',
-    carousel: ['https://img.pddpic.com/carousel-1.jpg'],
-    skuText: '颜色\n白色',
-    properties: '',
-    detailImgs: ['https://img.pddpic.com/detail-1.jpg'],
-    skuDimensions: [{ name: '颜色', values: [{ id: '1', text: '白色' }] }],
-    skus: [
-      {
-        skuID: 'sku-w',
-        groupPrice: '14.70',
-        normalPrice: '25.80',
-        quantity: 5,
-        thumbUrl: 'https://img.pddpic.com/white.jpg',
-        specValues: { 颜色: '白色' },
-      },
-    ],
-    goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' }],
-    _fiberFound: true,
-    _url: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET',
-    ...overrides,
-  };
-}
+const makeRawSource = (overrides = {}) => makeRawPublishSource({
+  singleSku: true,
+  goodsName: 'Cached Cotton Tee',
+  _fiberFound: true,
+  _url: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET',
+  ...overrides,
+});
 
 describe('goods-publish-source-cache (SQLite + TTL persistence)', () => {
   it('writes flat whitelist projection to SQLite with cached_at/expires_at, reads back, and removes entries', async () => {

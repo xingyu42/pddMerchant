@@ -14,6 +14,7 @@ import { createTempDirRegistry } from '../helpers/common.js';
 import {
   createMemorySourceCache as makeMemoryCache,
   makeNormalizedCachedSource,
+  makeRawPublishSource,
   makeSourceObservation,
 } from '../helpers/goods-publish.js';
 import { createInMemoryBrowserRuntime } from '../helpers/in-memory-ports.js';
@@ -44,25 +45,59 @@ function makeFakeLogger() {
 
 const proxyEnv = { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: 'secret-key' };
 
+const makeProxyLease = (index = 1, server = `http://198.51.100.${index}:42001`) => ({
+  provider: 'qingguo',
+  server,
+  expiresAt: Date.now() + 120_000,
+  area: '330100',
+  isp: '电信',
+  requestIdHash: `fp:req${index}`,
+});
+
+// Opens an in-memory browser session, builds a reusable createFetcher helper, and always closes the session.
+async function withFetcherHarness({
+  seedConsumer = false,
+  threshold = 2,
+  cooldownMs = 60_000,
+  now,
+  sourceCache = makeMemoryCache(),
+  sourceProxyEnv,
+  acquireProxyLease = vi.fn(async () => makeProxyLease()),
+  observePage,
+  log = makeFakeLogger(),
+  sessionOptions,
+} = {}, fn) {
+  const consumer = seedConsumer ? seedConsumerAccount(seedConsumer === true ? undefined : seedConsumer) : null;
+  const cooldown = createScrapeCooldown({ threshold, cooldownMs, statePath: null, ...(now ? { now } : {}) });
+  const browser = createInMemoryBrowserRuntime();
+  const session = await browser.openSession(sessionOptions);
+  const createFetcher = (overrides = {}) => createSourceProductFetcher({
+    sourceCache,
+    scrapeCooldown: cooldown,
+    ...(sourceProxyEnv !== undefined ? { sourceProxyEnv } : {}),
+    browserPort: browser,
+    browserSession: session,
+    ...(acquireProxyLease !== undefined ? { acquireProxyLease } : {}),
+    ...(observePage !== undefined ? { observePage } : {}),
+    ...(log ? { log } : {}),
+    ...overrides,
+  });
+  try {
+    return await fn({ consumer, cooldown, cache: sourceCache, browser, session, acquireProxyLease, observePage, createFetcher, fetcher: createFetcher() });
+  } finally {
+    await session.close();
+  }
+}
+
 describe('SourceProductFetcher', () => {
   it('checks v4 cache first on prepare(), skips cooldown/proxy config on hit, and emits source_cache_cleanup_failed when clearCache fails', async () => {
-    const cooldown = createScrapeCooldown({ threshold: 1, cooldownMs: 60_000, statePath: null });
-    cooldown.recordSoftBlock({ reason: 'empty_shell' });
-    const cache = makeMemoryCache({ 123456: makeCachedSource() });
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession();
-    const acquireProxyLease = vi.fn();
-
-    try {
-      const fetcher = createSourceProductFetcher({
-        sourceCache: cache,
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: '' },
-        browserPort: browser,
-        browserSession: session,
-        acquireProxyLease,
-        log: makeFakeLogger(),
-      });
+    await withFetcherHarness({
+      threshold: 1,
+      sourceCache: makeMemoryCache({ 123456: makeCachedSource() }),
+      sourceProxyEnv: { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: '' },
+      acquireProxyLease: vi.fn(),
+    }, async ({ cooldown, cache, browser, acquireProxyLease, fetcher }) => {
+      cooldown.recordSoftBlock({ reason: 'empty_shell' });
       assert.deepEqual(Object.keys(fetcher), ['prepare', 'prepareFromFile']);
 
       const acquisition = await fetcher.prepare('https://mobile.yangkeduo.com/goods.html?goods_id=123456');
@@ -78,9 +113,7 @@ describe('SourceProductFetcher', () => {
       const warnings = [];
       await acquisition.clearCache(warnings);
       assert.deepEqual(warnings, ['source_cache_cleanup_failed']);
-    } finally {
-      await session.close();
-    }
+    });
   });
 
   it('validates cooldown and Proxy-Required Fetch config in prepare() before fetch or lease acquisition', async () => {
@@ -119,54 +152,24 @@ describe('SourceProductFetcher', () => {
   it('derives read-only Proxy Attempt Contexts via BrowserRuntimePort and retries only E_PROXY_UNAVAILABLE/E_PROXY_NETWORK with [500, 1000]ms backoff', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-25T00:00:00Z'));
-    seedConsumerAccount();
-
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-    cooldown.recordSoftBlock({ reason: 'empty_shell' });
-    const cache = makeMemoryCache();
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession();
     const attemptTimes = [];
-
     const acquireProxyLease = vi.fn(async () => {
       attemptTimes.push(Date.now());
       const index = attemptTimes.length;
       if (index === 1) {
         throw new PddCliError({ code: 'E_PROXY_UNAVAILABLE', message: 'busy', exitCode: ExitCodes.NETWORK });
       }
-      return {
-        provider: 'qingguo',
-        server: `http://198.51.100.${index}:42001`,
-        expiresAt: Date.now() + 120_000,
-        area: '330100',
-        isp: '电信',
-        requestIdHash: `fp:req00${index}`,
-      };
+      return makeProxyLease(index);
     });
-
     let observeCalls = 0;
     const observePage = vi.fn(async (page) => {
       observeCalls += 1;
       if (observeCalls === 1) throw new Error('page.goto: net::ERR_PROXY_CONNECTION_FAILED');
-      return {
-        earlyObservation: null,
-        observation: makeValidObservation(),
-        pageUrl: page.url(),
-      };
+      return { earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() };
     });
 
-    try {
-      const fetcher = createSourceProductFetcher({
-        sourceCache: cache,
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: session,
-        acquireProxyLease,
-        observePage,
-        log: makeFakeLogger(),
-      });
-
+    await withFetcherHarness({ seedConsumer: true, sourceProxyEnv: proxyEnv, acquireProxyLease, observePage }, async ({ cooldown, cache, browser, fetcher }) => {
+      cooldown.recordSoftBlock({ reason: 'empty_shell' });
       const acquisition = await fetcher.prepare('123456');
       assert.equal(acquisition.cacheHit, false);
 
@@ -186,43 +189,18 @@ describe('SourceProductFetcher', () => {
       assert.equal(browser.derivedContexts[1].proxy.server, 'http://198.51.100.3:42001');
       assert.equal(cooldown.status().consecutiveSoftBlock, 0);
       assert.deepEqual(cache.calls.write, ['123456']);
-    } finally {
-      await session.close();
-    }
+    });
   });
 
   it.each([
     ['ERR_TUNNEL_CONNECTION_FAILED', 'page.goto: net::ERR_TUNNEL_CONNECTION_FAILED', 'E_PROXY_AUTH', ExitCodes.AUTH],
     ['unclassified browser error', 'unexpected browser boom', 'E_GENERAL', ExitCodes.GENERAL],
   ])('fails once on %s (%s) without rotating proxies', async (_label, message, code, exitCode) => {
-    seedConsumerAccount();
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-    const cache = makeMemoryCache();
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession();
-    const acquireProxyLease = vi.fn(async () => ({
-      provider: 'qingguo',
-      server: 'http://198.51.100.1:42001',
-      expiresAt: Date.now() + 120_000,
-      area: '330100',
-      isp: '电信',
-      requestIdHash: 'fp:req1',
-    }));
-    const observePage = vi.fn(async () => {
-      throw new Error(message);
-    });
-
-    try {
-      const fetcher = createSourceProductFetcher({
-        sourceCache: cache,
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: session,
-        acquireProxyLease,
-        observePage,
-        log: makeFakeLogger(),
-      });
+    await withFetcherHarness({
+      seedConsumer: true,
+      sourceProxyEnv: proxyEnv,
+      observePage: vi.fn(async () => { throw new Error(message); }),
+    }, async ({ browser, acquireProxyLease, fetcher }) => {
       const acquisition = await fetcher.prepare('123456');
       await assert.rejects(
         acquisition.fetch(),
@@ -230,53 +208,30 @@ describe('SourceProductFetcher', () => {
       );
       assert.equal(acquireProxyLease.mock.calls.length, 1);
       assert.equal(browser.derivedContexts.length, 1);
-    } finally {
-      await session.close();
-    }
+    });
   });
 
   it('classifies empty shell before masking, records cooldown, preserves consumer auth, and stops proxy rotation', async () => {
-    const consumer = seedConsumerAccount();
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-    const cache = makeMemoryCache();
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession();
-    const acquireProxyLease = vi.fn(async () => ({
-      provider: 'qingguo',
-      server: 'http://198.51.100.1:42001',
-      expiresAt: Date.now() + 120_000,
-      area: '330100',
-      isp: '电信',
-      requestIdHash: 'fp:req1',
-    }));
-    const observePage = vi.fn(async () => ({
-      earlyObservation: null,
-      observation: makeValidObservation({
-        goodsName: '拼多多',
-        catID: null,
-        catID3: null,
-        price: null,
-        carousel: [],
-        skuText: '',
-        _fiberFound: false,
-        _maskHint: true,
-        _appWall: true,
-        _decodedSkuSource: null,
-      }),
-      pageUrl: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET',
-    }));
-
-    try {
-      const fetcher = createSourceProductFetcher({
-        sourceCache: cache,
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: session,
-        acquireProxyLease,
-        observePage,
-        log: makeFakeLogger(),
-      });
+    await withFetcherHarness({
+      seedConsumer: true,
+      sourceProxyEnv: proxyEnv,
+      observePage: vi.fn(async () => ({
+        earlyObservation: null,
+        observation: makeValidObservation({
+          goodsName: '拼多多',
+          catID: null,
+          catID3: null,
+          price: null,
+          carousel: [],
+          skuText: '',
+          _fiberFound: false,
+          _maskHint: true,
+          _appWall: true,
+          _decodedSkuSource: null,
+        }),
+        pageUrl: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET',
+      })),
+    }, async ({ consumer, cooldown, cache, acquireProxyLease, fetcher }) => {
       const acquisition = await fetcher.prepare('123456');
       await assert.rejects(
         acquisition.fetch(),
@@ -289,48 +244,25 @@ describe('SourceProductFetcher', () => {
       assert.equal(cooldown.status().consecutiveSoftBlock, 1);
       assert.equal(loadAuthState(consumer.id).exists, true);
       assert.equal(cache.peek('123456'), null);
-    } finally {
-      await session.close();
-    }
+    });
   });
 
   it('deletes consumer auth state via SQLite storage and skips cooldown write on Consumer Account Degradation', async () => {
-    const consumer = seedConsumerAccount();
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-    const cache = makeMemoryCache();
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession();
-    const acquireProxyLease = vi.fn(async () => ({
-      provider: 'qingguo',
-      server: 'http://198.51.100.1:42001',
-      expiresAt: Date.now() + 120_000,
-      area: '330100',
-      isp: '电信',
-      requestIdHash: 'fp:req1',
-    }));
-    const observePage = vi.fn(async () => ({
-      earlyObservation: null,
-      observation: makeValidObservation({
-        price: '0',
-        _fiberFound: true,
-        _maskHint: false,
-        _appWall: false,
-        _decodedSkuSource: null,
-      }),
-      pageUrl: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET_UIN',
-    }));
-
-    try {
-      const fetcher = createSourceProductFetcher({
-        sourceCache: cache,
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: session,
-        acquireProxyLease,
-        observePage,
-        log: makeFakeLogger(),
-      });
+    await withFetcherHarness({
+      seedConsumer: true,
+      sourceProxyEnv: proxyEnv,
+      observePage: vi.fn(async () => ({
+        earlyObservation: null,
+        observation: makeValidObservation({
+          price: '0',
+          _fiberFound: true,
+          _maskHint: false,
+          _appWall: false,
+          _decodedSkuSource: null,
+        }),
+        pageUrl: 'https://mobile.yangkeduo.com/goods.html?goods_id=123456&uin=SECRET_UIN',
+      })),
+    }, async ({ consumer, cooldown, cache, acquireProxyLease, fetcher }) => {
       const acquisition = await fetcher.prepare('123456');
       let caught;
       try {
@@ -350,35 +282,17 @@ describe('SourceProductFetcher', () => {
       assert.equal(cooldown.status().consecutiveSoftBlock, 0);
       assert.equal(acquireProxyLease.mock.calls.length, 1);
       assert.equal(cache.peek('123456'), null);
-    } finally {
-      await session.close();
-    }
+    });
   });
 
   it('aborts proxy retry backoff immediately on signal abort and fails closed after 3 exhausted attempts', async () => {
     vi.useFakeTimers();
-    seedConsumerAccount();
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-    const cache = makeMemoryCache();
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession();
-
-    const abortLease = vi.fn(async () => {
-      throw new PddCliError({ code: 'E_PROXY_UNAVAILABLE', message: 'unavailable', exitCode: ExitCodes.NETWORK });
-    });
-
-    try {
-      const controller = new AbortController();
-      const abortFetcher = createSourceProductFetcher({
-        sourceCache: cache,
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: session,
-        acquireProxyLease: abortLease,
-        log: makeFakeLogger(),
+    await withFetcherHarness({ seedConsumer: true, sourceProxyEnv: proxyEnv }, async ({ browser, createFetcher }) => {
+      const abortLease = vi.fn(async () => {
+        throw new PddCliError({ code: 'E_PROXY_UNAVAILABLE', message: 'unavailable', exitCode: ExitCodes.NETWORK });
       });
-      const acq1 = await abortFetcher.prepare('123456');
+      const controller = new AbortController();
+      const acq1 = await createFetcher({ acquireProxyLease: abortLease }).prepare('123456');
       const pendingAbort = acq1.fetch({ signal: controller.signal }).catch((err) => err);
       await vi.advanceTimersByTimeAsync(100);
       controller.abort();
@@ -386,28 +300,9 @@ describe('SourceProductFetcher', () => {
       assert.equal(abortErr.code, 'E_TIMEOUT');
       assert.equal(abortLease.mock.calls.length, 1);
 
-      const exhaustLease = vi.fn(async () => ({
-        provider: 'qingguo',
-        server: 'http://198.51.100.9:42001',
-        expiresAt: Date.now() + 120_000,
-        area: '330100',
-        isp: '电信',
-        requestIdHash: 'fp:req9',
-      }));
-      const exhaustObserve = vi.fn(async () => {
-        throw new Error('TimeoutError: page.goto timed out');
-      });
-      const exhaustFetcher = createSourceProductFetcher({
-        sourceCache: cache,
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: session,
-        acquireProxyLease: exhaustLease,
-        observePage: exhaustObserve,
-        log: makeFakeLogger(),
-      });
-      const acq2 = await exhaustFetcher.prepare('123456');
+      const exhaustLease = vi.fn(async () => makeProxyLease(9));
+      const exhaustObserve = vi.fn(async () => { throw new Error('TimeoutError: page.goto timed out'); });
+      const acq2 = await createFetcher({ acquireProxyLease: exhaustLease, observePage: exhaustObserve }).prepare('123456');
       const pendingExhaust = acq2.fetch().catch((err) => err);
       await vi.advanceTimersByTimeAsync(500);
       await vi.advanceTimersByTimeAsync(1000);
@@ -416,88 +311,46 @@ describe('SourceProductFetcher', () => {
       assert.equal(exhaustLease.mock.calls.length, 3);
       assert.equal(browser.derivedContexts.length, 3);
       assert.ok(browser.derivedContexts.every((ctx) => ctx.proxy?.server === 'http://198.51.100.9:42001'));
-    } finally {
-      await session.close();
-    }
+    });
   });
 
   it('keeps saved consumer auth snapshot read-only across proxy fetch and stops immediately on quota/rate-limit/hard-challenge errors', async () => {
-    const consumer = seedConsumerAccount({
-      cookies: [{ name: 'PDDAccessToken', value: 'original-immutable-token', domain: '.yangkeduo.com', path: '/' }],
-    });
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-    const cache = makeMemoryCache();
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession();
-
-    const acquireProxyLease = vi.fn(async () => ({
-      provider: 'qingguo',
-      server: 'http://198.51.100.10:42001',
-      expiresAt: Date.now() + 120_000,
-      area: '330100',
-      isp: '电信',
-      requestIdHash: 'fp:req10',
-    }));
-
-    try {
-      const okFetcher = createSourceProductFetcher({
-        sourceCache: cache,
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: session,
-        acquireProxyLease,
+    await withFetcherHarness({
+      seedConsumer: {
+        cookies: [{ name: 'PDDAccessToken', value: 'original-immutable-token', domain: '.yangkeduo.com', path: '/' }],
+      },
+      sourceProxyEnv: proxyEnv,
+      acquireProxyLease: vi.fn(async () => makeProxyLease(10)),
+    }, async ({ consumer, createFetcher }) => {
+      const okFetcher = createFetcher({
         observePage: async (page) => {
-          const ctx = page.context();
-          const cookies = await ctx.cookies();
+          const cookies = await page.context().cookies();
           cookies[0].value = 'mutated-in-memory';
           return { earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() };
         },
-        log: makeFakeLogger(),
       });
       const acq = await okFetcher.prepare('123456');
       await acq.fetch();
       assert.equal(loadAuthState(consumer.id).state.cookies[0].value, 'original-immutable-token');
 
-      const quotaFetcher = createSourceProductFetcher({
+      const quotaFetcher = createFetcher({
         sourceCache: makeMemoryCache(),
-        scrapeCooldown: cooldown,
-        sourceProxyEnv: proxyEnv,
-        browserPort: browser,
-        browserSession: session,
         acquireProxyLease: vi.fn(async () => {
           throw new PddCliError({ code: 'E_PROXY_QUOTA', message: 'quota', exitCode: ExitCodes.BUSINESS });
         }),
-        log: makeFakeLogger(),
       });
       const acqQuota = await quotaFetcher.prepare('123456');
       await assert.rejects(acqQuota.fetch(), { code: 'E_PROXY_QUOTA' });
-    } finally {
-      await session.close();
-    }
+    });
   });
 
   it('routes diagnostic logs to the logger created via createLogger() after fetcher construction', async () => {
-    seedConsumerAccount();
     createLogger({ level: 'silent' });
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-    const cache = makeMemoryCache();
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession();
-
-    try {
-      const fetcher = createSourceProductFetcher({
-        sourceCache: cache,
-        scrapeCooldown: cooldown,
-        browserPort: browser,
-        browserSession: session,
-        observePage: async (page) => ({
-          earlyObservation: null,
-          observation: makeValidObservation(),
-          pageUrl: page.url(),
-        }),
-      });
-
+    await withFetcherHarness({
+      seedConsumer: true,
+      log: null,
+      observePage: async (page) => ({ earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() }),
+    }, async ({ fetcher }) => {
       const chunks = [];
       createLogger({
         level: 'debug',
@@ -510,29 +363,12 @@ describe('SourceProductFetcher', () => {
       assert.match(output, /goods-publish: Phase A — scraping source/);
       assert.match(output, /source-scrape extracted fields/);
       assert.match(output, /goods-publish: source cache written/);
-    } finally {
-      await session.close();
-    }
+    });
   });
 
   it('re-checks scrapeCooldown inside fetch() on cache miss and aborts before observePage or recordSuccess when cooldown activates after prepare()', async () => {
-    seedConsumerAccount();
-    const cooldown = createScrapeCooldown({ threshold: 1, cooldownMs: 60_000, statePath: null });
-    const recordSuccessSpy = vi.spyOn(cooldown, 'recordSuccess');
-    const cache = makeMemoryCache();
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession();
-    const observePage = vi.fn();
-
-    try {
-      const fetcher = createSourceProductFetcher({
-        sourceCache: cache,
-        scrapeCooldown: cooldown,
-        browserPort: browser,
-        browserSession: session,
-        observePage,
-        log: makeFakeLogger(),
-      });
+    await withFetcherHarness({ seedConsumer: true, threshold: 1, observePage: vi.fn() }, async ({ cooldown, browser, observePage, fetcher }) => {
+      const recordSuccessSpy = vi.spyOn(cooldown, 'recordSuccess');
       const acquisition = await fetcher.prepare('123456');
       assert.equal(acquisition.cacheHit, false);
 
@@ -547,41 +383,19 @@ describe('SourceProductFetcher', () => {
       assert.equal(observePage.mock.calls.length, 0);
       assert.equal(browser.derivedContexts.length, 0);
       assert.equal(recordSuccessSpy.mock.calls.length, 0);
-    } finally {
-      await session.close();
-    }
+    });
   });
 
   it('tracks acquisition.cached accurately across cache hit, live cache write success, and cache write failure', async () => {
-    seedConsumerAccount();
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession({ headed: false, ownerTag: 'merchant-cmd' });
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null });
-
-    try {
-      const hitFetcher = createSourceProductFetcher({
-        sourceCache: makeMemoryCache({ 123456: makeCachedSource() }),
-        scrapeCooldown: cooldown,
-        browserPort: browser,
-        browserSession: session,
-        log: makeFakeLogger(),
-      });
-      const hitAcq = await hitFetcher.prepare('123456');
+    const observePage = async (page) => ({ earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() });
+    await withFetcherHarness({ seedConsumer: true, sessionOptions: { headed: false, ownerTag: 'merchant-cmd' } }, async ({ createFetcher }) => {
+      const hitAcq = await createFetcher({ sourceCache: makeMemoryCache({ 123456: makeCachedSource() }) }).prepare('123456');
       assert.equal(hitAcq.cacheHit, true);
       assert.equal(hitAcq.cached, true);
       await hitAcq.fetch();
       assert.equal(hitAcq.cached, true);
 
-      const okCache = makeMemoryCache();
-      const okFetcher = createSourceProductFetcher({
-        sourceCache: okCache,
-        scrapeCooldown: cooldown,
-        browserPort: browser,
-        browserSession: session,
-        observePage: async (page) => ({ earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() }),
-        log: makeFakeLogger(),
-      });
-      const okAcq = await okFetcher.prepare('123456');
+      const okAcq = await createFetcher({ sourceCache: makeMemoryCache(), observePage }).prepare('123456');
       assert.equal(okAcq.cacheHit, false);
       assert.equal(okAcq.cached, false);
       await okAcq.fetch();
@@ -589,56 +403,22 @@ describe('SourceProductFetcher', () => {
 
       const failingCache = makeMemoryCache();
       failingCache.faults.write = new Error('ENOSPC');
-      const failWriteFetcher = createSourceProductFetcher({
-        sourceCache: failingCache,
-        scrapeCooldown: cooldown,
-        browserPort: browser,
-        browserSession: session,
-        observePage: async (page) => ({ earlyObservation: null, observation: makeValidObservation(), pageUrl: page.url() }),
-        log: makeFakeLogger(),
-      });
-      const failAcq = await failWriteFetcher.prepare('123456');
+      const failAcq = await createFetcher({ sourceCache: failingCache, observePage }).prepare('123456');
       assert.equal(failAcq.cacheHit, false);
       assert.equal(failAcq.cached, false);
       const fetched = await failAcq.fetch();
       assert.equal(fetched.goodsID, '123456');
       assert.equal(failAcq.cached, false);
-    } finally {
-      await session.close();
-    }
+    });
   });
 });
 
 describe('SourceProductFetcher.prepareFromFile', () => {
-  function makeRawDirectSource(overrides = {}) {
-    return {
-      goodsID: '123456',
-      goodsName: 'File Cotton Tee',
-      catID: 1003,
-      catID1: 1001,
-      catID2: 1002,
-      catID3: 1003,
-      price: '14.70',
-      linePrice: '59',
-      carousel: ['https://img.pddpic.com/carousel-1.jpg'],
-      skuText: '颜色\n白色',
-      properties: '',
-      detailImgs: ['https://img.pddpic.com/detail-1.jpg'],
-      skuDimensions: [{ name: '颜色', values: [{ id: '1', text: '白色' }] }],
-      skus: [
-        {
-          skuID: 'sku-w',
-          groupPrice: '14.70',
-          normalPrice: '25.80',
-          quantity: 10,
-          thumbUrl: 'https://img.pddpic.com/white.jpg',
-          specValues: { 颜色: '白色' },
-        },
-      ],
-      goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' }],
-      ...overrides,
-    };
-  }
+  const makeRawDirectSource = (overrides = {}) => makeRawPublishSource({
+    singleSku: true,
+    goodsName: 'File Cotton Tee',
+    ...overrides,
+  });
 
   it('loads BOM-prefixed direct source objects relative to cwd, returning a frozen SourceAcquisition clone with abort and no-op clearCache', async () => {
     const dir = makeTempDir();
@@ -868,32 +648,22 @@ describe('SourceProductFetcher.prepareFromFile', () => {
   });
 
   it('expires SQLite source cache entries after ttlMs and refreshes on next fetch', async () => {
-    seedConsumerAccount();
     let nowMs = Date.parse('2026-12-07T00:00:00.000Z');
-    const sourceCache = createSourceGoodsCache({ ttlMs: 60_000, now: () => nowMs });
-    const cooldown = createScrapeCooldown({ threshold: 2, cooldownMs: 60_000, statePath: null, now: () => nowMs });
-    const browser = createInMemoryBrowserRuntime();
-    const session = await browser.openSession({ headed: false, ownerTag: 'merchant-cmd' });
     let scrapeCount = 0;
-
-    try {
-      const fetcher = createSourceProductFetcher({
-        sourceCache,
-        scrapeCooldown: cooldown,
-        browserPort: browser,
-        browserSession: session,
-        now: () => nowMs,
-        observePage: async (page) => {
-          scrapeCount += 1;
-          return {
-            earlyObservation: null,
-            observation: makeValidObservation({ goodsName: `Scraped Tee v${scrapeCount}` }),
-            pageUrl: page.url(),
-          };
-        },
-        log: makeFakeLogger(),
-      });
-
+    await withFetcherHarness({
+      seedConsumer: true,
+      sourceCache: createSourceGoodsCache({ ttlMs: 60_000, now: () => nowMs }),
+      now: () => nowMs,
+      sessionOptions: { headed: false, ownerTag: 'merchant-cmd' },
+      observePage: async (page) => {
+        scrapeCount += 1;
+        return {
+          earlyObservation: null,
+          observation: makeValidObservation({ goodsName: `Scraped Tee v${scrapeCount}` }),
+          pageUrl: page.url(),
+        };
+      },
+    }, async ({ browser, fetcher }) => {
       const acq1 = await fetcher.prepare('123456');
       assert.equal(acq1.cacheHit, false);
       const src1 = await acq1.fetch();
@@ -926,8 +696,6 @@ describe('SourceProductFetcher.prepareFromFile', () => {
         get('SELECT expires_at FROM goods_publish_source_cache WHERE goods_id = ?', '123456')?.expires_at,
         new Date(nowMs + 60_000).toISOString(),
       );
-    } finally {
-      await session.close();
-    }
+    });
   });
 });
