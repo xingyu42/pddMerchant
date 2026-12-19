@@ -145,7 +145,7 @@ function parseDeadline(value) {
   return Date.parse(zoned);
 }
 
-function normalizeQingguoLease(body, config, { now = Date.now() } = {}) {
+function normalizeQingguoLease(body, { now = Date.now() } = {}) {
   const providerCode = body?.code;
   const rawRequestId = body?.request_id ?? body?.requestId ?? null;
   if (String(providerCode ?? '').toUpperCase() !== 'SUCCESS') {
@@ -240,7 +240,7 @@ export async function acquireQingguoProxyLease(config, options = {}) {
         { provider: 'qingguo' },
       );
     }
-    return normalizeQingguoLease(body, config, { now: now() });
+    return normalizeQingguoLease(body, { now: now() });
   } catch (err) {
     if (err instanceof PddCliError) throw err;
     if (signal?.aborted) throwIfAborted(signal);

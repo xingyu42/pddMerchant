@@ -55,19 +55,19 @@ export function goodsScanQuality(input = {}) {
   };
 }
 
-export function summarizeStockCounts(goods, threshold = DEFAULT_LOW_STOCK_THRESHOLD) {
+export function summarizeStockCounts(goods) {
   const quantities = goods.map((item) => toFiniteNumber(item?.quantity));
   if (quantities.includes(null)) {
     return {
       out_of_stock_count: null,
       low_stock_count: null,
-      low_stock_threshold: threshold,
+      low_stock_threshold: DEFAULT_LOW_STOCK_THRESHOLD,
     };
   }
   return {
     out_of_stock_count: quantities.filter((qty) => qty <= 0).length,
-    low_stock_count: quantities.filter((qty) => qty > 0 && qty <= threshold).length,
-    low_stock_threshold: threshold,
+    low_stock_count: quantities.filter((qty) => qty > 0 && qty <= DEFAULT_LOW_STOCK_THRESHOLD).length,
+    low_stock_threshold: DEFAULT_LOW_STOCK_THRESHOLD,
   };
 }
 

@@ -339,8 +339,6 @@ export async function uploadImageBatch({
 
     return {
       uploaded,
-      requested: targetUrls.length,
-      downloadedCount: entries.length,
       failedDownloadCount,
       failedUploadCount,
       warnings: downloadWarnings,

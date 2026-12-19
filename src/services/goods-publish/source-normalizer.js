@@ -656,10 +656,10 @@ export function normalizeSourceForCache(goodsId, source) {
   return projected;
 }
 
-export function serializeSourceCachePayload(goodsId, source, { pretty = false } = {}) {
+export function serializeSourceCachePayload(goodsId, source) {
   const normalizedId = normalizeCacheGoodsId(goodsId);
   const projected = normalizeSourceForCache(normalizedId, source);
-  return pretty ? `${JSON.stringify(projected, null, 2)}\n` : JSON.stringify(projected);
+  return JSON.stringify(projected);
 }
 
 export function parseSourceCachePayload(goodsId, raw) {

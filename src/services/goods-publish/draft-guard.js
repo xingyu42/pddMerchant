@@ -243,7 +243,6 @@ export function prepareEditPayload(postData, options = {}) {
   if (costTemplateId != null && String(costTemplateId).trim() !== '') {
     body.cost_template_id = costTemplateId;
   }
-  const nextPostData = JSON.stringify(body);
   let validation = null;
 
   if (options.strictPayload) {
@@ -265,7 +264,7 @@ export function prepareEditPayload(postData, options = {}) {
     }
   }
 
-  return { body, postData: nextPostData, validation };
+  return { body, validation };
 }
 
 function resolveDraftDetailCandidate(payload) {

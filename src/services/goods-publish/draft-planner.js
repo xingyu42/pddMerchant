@@ -216,7 +216,7 @@ function sourceEvidenceError(issues, detail = {}) {
   });
 }
 
-export function planPreDraftPublish(source, { fullCountDiscountRate, pricingConstraints } = {}) {
+export function planPreDraftPublish(source, { fullCountDiscountRate } = {}) {
   const fullCountDiscount = fullCountDiscountRate !== undefined
     ? validateFullCountDiscountRate(fullCountDiscountRate)
     : null;
@@ -241,7 +241,6 @@ export function planPreDraftPublish(source, { fullCountDiscountRate, pricingCons
   const normalizedSource = { ...source, goodsProperties };
   const pricingPlan = buildPricingPlan(normalizedSource);
   const pricingValidation = validatePricingPlan(pricingPlan, {
-    ...pricingConstraints,
     ...(fullCountDiscount ? { twoPiecesDiscount: fullCountDiscount.rate } : {}),
   });
   if (!pricingValidation.ok) {
@@ -262,7 +261,6 @@ export function planPreDraftPublish(source, { fullCountDiscountRate, pricingCons
     skuPreviewPlan: preview.plan,
     pricingPlan,
     pricingValidation,
-    fullCountDiscount,
   };
 }
 

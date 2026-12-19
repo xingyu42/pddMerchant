@@ -416,7 +416,7 @@ export const GOODS_PUBLISH_COST_TEMPLATE_LIST = {
   apiUrl: '/express_inf/cost_template/get_list',
   buildPayload: () => ({}),
   normalize: (raw) => ({
-    templates: raw?.cost_template_list ?? raw?.result?.cost_template_list ?? raw?.result?.list ?? [],
+    templates: raw?.cost_template_list ?? raw?.result?.cost_template_list ?? raw?.result?.list,
     raw,
   }),
   successRule: (raw) => Array.isArray(raw?.cost_template_list ?? raw?.result?.cost_template_list ?? raw?.result?.list),

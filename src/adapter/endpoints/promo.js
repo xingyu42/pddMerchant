@@ -94,8 +94,8 @@ function flattenEntity(e, money = moneyToNumber) {
     adDeleted: e.adDeleted ?? r.adDeleted,
     thumbUrl: e.thumbUrl ?? r.thumbUrl,
     groupName: e.groupName ?? r.groupName,
-    impression: Number(e.impression ?? r.impression ?? 0),
-    click: Number(e.click ?? r.click ?? 0),
+    impression: Number(e.impression ?? r.impression),
+    click: Number(e.click ?? r.click),
     gmv: money(e.gmv ?? r.gmv),
     spend: money(pickSpendField(e, r)),
     netGmv: money(e.netGmv ?? r.netGmv),
@@ -106,8 +106,8 @@ function flattenTotals(totals, money = moneyToNumber) {
   if (totals == null) return {};
   const nested = totals.reportInfo ?? {};
   return {
-    impression: Number(totals.impression ?? nested.impression ?? 0),
-    click: Number(totals.click ?? nested.click ?? 0),
+    impression: Number(totals.impression ?? nested.impression),
+    click: Number(totals.click ?? nested.click),
     gmv: money(totals.gmv ?? nested.gmv),
     spend: money(pickSpendField(totals, nested)),
     netGmv: money(totals.netGmv ?? nested.netGmv),

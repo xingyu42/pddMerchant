@@ -65,7 +65,6 @@ export async function downloadImagesToTemp(urls, { signal } = {}) {
 
   return {
     filePaths,
-    tmpDir,
     warnings,
     cleanup() {
       cleanupDir(tmpDir);

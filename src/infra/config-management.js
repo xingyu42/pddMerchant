@@ -181,7 +181,7 @@ async function readLocalConfigForEdit(options = {}) {
   try {
     raw = await paths.io.readFile(paths.configPath, 'utf8');
   } catch (error) {
-    if (error?.code === 'ENOENT') return { exists: false, value: {}, paths };
+    if (error?.code === 'ENOENT') return {};
     throw configManagementError({
       reason: 'file_unreadable',
       path: paths.configPath,
@@ -208,7 +208,7 @@ async function readLocalConfigForEdit(options = {}) {
       message: 'Local configuration root must be a JSON object and was not overwritten',
     });
   }
-  return { exists: true, value, paths };
+  return value;
 }
 
 async function writeLocalConfigAtomic(value, options = {}) {
@@ -260,9 +260,9 @@ async function finishEdit({ key, changed, localValue, options }) {
 export async function setLocalConfigValue(key, rawValue, options = {}) {
   const parsedValue = parseWritableConfigField(key, rawValue);
   const local = await readLocalConfigForEdit(options);
-  const hadLocalOverride = Object.hasOwn(local.value, key);
-  const changed = !hadLocalOverride || !Object.is(local.value[key], parsedValue);
-  const candidate = validateLocalConfigCandidate({ ...local.value, [key]: parsedValue });
+  const hadLocalOverride = Object.hasOwn(local, key);
+  const changed = !hadLocalOverride || !Object.is(local[key], parsedValue);
+  const candidate = validateLocalConfigCandidate({ ...local, [key]: parsedValue });
   if (changed) await writeLocalConfigAtomic(candidate, options);
   const result = await finishEdit({ key, changed, localValue: parsedValue, options });
   return { ...result, hadLocalOverride };
@@ -270,7 +270,7 @@ export async function setLocalConfigValue(key, rawValue, options = {}) {
 
 export async function unsetLocalConfigValue(key, options = {}) {
   const local = await readLocalConfigForEdit(options);
-  const removed = Object.hasOwn(local.value, key);
+  const removed = Object.hasOwn(local, key);
   if (!removed && !Object.hasOwn(CONFIG_FIELD_DEFINITIONS, key)) {
     parseWritableConfigField(key, '');
   }
@@ -279,7 +279,7 @@ export async function unsetLocalConfigValue(key, options = {}) {
     return { ...result, removed: false };
   }
 
-  const candidate = { ...local.value };
+  const candidate = { ...local };
   delete candidate[key];
   const validated = validateLocalConfigCandidate(candidate);
   await writeLocalConfigAtomic(validated, options);

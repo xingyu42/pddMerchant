@@ -45,7 +45,7 @@ function keyAccessFailed() {
 
 function createOrReadKey(path, initialized) {
   try {
-    return { key: readKeyFile(path), created: false };
+    return readKeyFile(path);
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
     if (initialized) throw masterKeyMissing();
@@ -54,21 +54,21 @@ function createOrReadKey(path, initialized) {
   try {
     writeFileSync(path, JSON.stringify({ version: 1, key: key.toString('base64') }), { flag: 'wx', mode: 0o600 });
     if (process.platform === 'win32') restrictWindowsAccess(path);
-    return { key, created: true };
+    return key;
   } catch (error) {
     if (error instanceof PddCliError) throw error;
     if (error?.code !== 'EEXIST') throw keyAccessFailed();
-    return { key: readKeyFile(path), created: false };
+    return readKeyFile(path);
   }
 }
 
 function initializeKey(path) {
   const stored = get('SELECT value FROM meta WHERE key = ?', 'master_key_fingerprint');
-  const result = createOrReadKey(path, stored !== undefined);
-  const fingerprint = createHash('sha256').update(result.key).digest('hex').slice(0, 16);
+  const key = createOrReadKey(path, stored !== undefined);
+  const fingerprint = createHash('sha256').update(key).digest('hex').slice(0, 16);
   if (stored && stored.value !== fingerprint) throw masterKeyMismatch();
   if (!stored) run('INSERT INTO meta (key, value) VALUES (?, ?)', 'master_key_fingerprint', fingerprint);
-  return result;
+  return key;
 }
 
 function restrictWindowsAccess(path) {
@@ -89,7 +89,7 @@ export function getMasterKey() {
   if (verifiedKey?.databasePath === databasePath && verifiedKey.generation === generation) return verifiedKey.key;
   const path = masterKeyPath(databasePath);
   // 已有写事务时复用它；首次创建在短事务内串行化，避免读到另一进程尚未写完的文件。
-  const result = isInTransaction() ? initializeKey(path) : transaction(() => initializeKey(path));
-  verifiedKey = { databasePath, generation, key: result.key };
-  return result.key;
+  const key = isInTransaction() ? initializeKey(path) : transaction(() => initializeKey(path));
+  verifiedKey = { databasePath, generation, key };
+  return key;
 }

@@ -57,21 +57,20 @@ export async function simulateHumanBrowsing(page, opts = {}) {
     const mod = await import('ghost-cursor-playwright');
     createCursor = mod.createCursor;
   } catch {
-    return { cursor: null, moves: 0, scrollPx: 0, dwellMs: 0 };
+    return;
   }
 
   let cursor;
   try {
     cursor = await createCursor(page, { debug: false });
   } catch {
-    return { cursor: null, moves: 0, scrollPx: 0, dwellMs: 0 };
+    return;
   }
   const moveCount = opts.moveCount ?? 3;
   const noClick = opts.noClick ?? false;
   const random = opts.random ?? Math.random;
 
   const targets = await pickTargetElements(page, moveCount);
-  let moves = 0;
 
   for (const target of targets) {
     try {
@@ -79,7 +78,6 @@ export async function simulateHumanBrowsing(page, opts = {}) {
         paddingPercentage: 15,
         waitBeforeMove: [100, 500],
       });
-      moves++;
 
       if (!noClick && random() < 0.3) {
         await cursor.actions.click({
@@ -90,7 +88,7 @@ export async function simulateHumanBrowsing(page, opts = {}) {
     } catch { /* element gone */ }
   }
 
-  const scrollPx = await naturalScroll(page, {
+  await naturalScroll(page, {
     segments: opts.scrollSegments ?? 2,
     range: opts.scrollRange ?? [200, 500],
     random,
@@ -98,6 +96,4 @@ export async function simulateHumanBrowsing(page, opts = {}) {
 
   const dwellMs = randomBetween(opts.dwellMs?.[0] ?? 800, opts.dwellMs?.[1] ?? 2000, random);
   await page.waitForTimeout(dwellMs);
-
-  return { cursor, moves, scrollPx, dwellMs };
 }
