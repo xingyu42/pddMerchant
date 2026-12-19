@@ -330,7 +330,6 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
 
     it.each([
       ['unmapped required property', [makeRawProp(1001, 2001, '101', '必填项', ['A'], { required: true, important: false })], [{ name: '其他', values: ['X'] }], 'required_property_unmapped'],
-      ['unmapped important property', [makeRawProp(1001, 2001, '101', '重要项', ['A'], { required: false, important: true })], [{ name: '其他', values: ['X'] }], 'important_property_unmapped'],
       ['atomic multi-value failure on required property when one value is missing', [makeRawProp(1001, 2001, '101', '风格', ['休闲'], { required: true, chooseMaxNum: 2 })], [{ name: '风格', values: ['休闲', '不存在'], refPid: '101' }], 'required_property_unmapped'],
       ['duplicate template refPid fails closed on required property', [makeRawProp(1001, 2001, '101', 'A', ['1'], { required: true }), makeRawProp(1002, 2002, '101', 'B', ['1'], { required: true })], [{ name: 'A', values: ['1'], refPid: '101' }], 'required_property_unmapped'],
     ])('fails closed on %s', (_label, props, sourceProps, expectedIssue) => {
@@ -355,7 +354,34 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
       assert.deepEqual(result.plan.map((item) => item.name), ['面料俗称']);
     });
 
-    it('fails closed with sanitized drift diagnostics on required/important unsupported control_type while skipping optional unsupported control_type', () => {
+    it('skips an unmapped important property without blocking and emits property_mapping_partial', () => {
+      const template = makeTemplate([
+        makeRawProp(1001, 2001, '101', '面料俗称', ['棉'], { required: true }),
+        makeRawProp(1002, 2002, '102', '热门属性', ['值'], { required: false, important: true }),
+      ]);
+      const noSourceValue = buildInitialPropertyPlan([
+        { name: '面料俗称', values: ['棉'], refPid: '101' },
+      ], template);
+      assert.equal(noSourceValue.ok, true);
+      assert.deepEqual(noSourceValue.issues, []);
+      assert.equal(noSourceValue.skippedCount, 1);
+      assert.deepEqual(noSourceValue.warnings, ['property_mapping_partial']);
+      assert.deepEqual(noSourceValue.diagnostics.unmapped_important_names, ['热门属性']);
+      assert.equal(noSourceValue.diagnostics.unmapped_important_count, 1);
+      assert.deepEqual(noSourceValue.plan.map((item) => item.name), ['面料俗称']);
+
+      const unmatchedValue = buildInitialPropertyPlan([
+        { name: '面料俗称', values: ['棉'], refPid: '101' },
+        { name: '热门属性', values: ['不存在的值'], refPid: '102' },
+      ], template);
+      assert.equal(unmatchedValue.ok, true);
+      assert.deepEqual(unmatchedValue.issues, []);
+      assert.equal(unmatchedValue.skippedCount, 1);
+      assert.deepEqual(unmatchedValue.warnings, ['property_mapping_partial']);
+      assert.deepEqual(unmatchedValue.diagnostics.unmapped_important_names, ['热门属性']);
+    });
+
+    it('fails closed with sanitized drift diagnostics on required unsupported control_type while skipping optional unsupported control_type', () => {
       const templateWithRequiredUnknown = makeTemplate([
         makeRawProp(1001, 2001, '101', '面料俗称', ['棉'], { required: true }),
         makeRawProp(1002, 2002, '102', '安全类别', [], {

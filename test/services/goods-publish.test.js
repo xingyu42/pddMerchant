@@ -728,17 +728,22 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.deepEqual(partialResult.warnings, ['property_mapping_partial']);
     });
 
-    it('stops before populateAndSaveDraft when initial template has an unmapped important property', async () => {
+    it('skips an unmapped important property instead of blocking the draft save', async () => {
       const cache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
       const harness = await makePublishCtx({
         sourceGoodsCache: cache,
         initialTemplate: makeRawTemplate([
           makeRawProperty(1001, 2001, '101', '面料俗称', ['棉']),
-          makeRawProperty(1002, 2002, '102', '重要属性', ['值'], { required: false, important: true }),
+          makeRawProperty(1002, 2002, '102', '热门属性', ['值'], { required: false, important: true }),
         ]),
       });
 
-      await assertPublishRejectedBeforeUpload(harness, { issue: 'important_property_unmapped' });
+      const result = await publishGoodsFromLink(harness.ctx, '123456');
+      assert.equal(result.data.status, '草稿');
+      assert.deepEqual(result.data.property_mapping, { mapped_count: 1, skipped_count: 1 });
+      assert.deepEqual(result.warnings, ['property_mapping_partial']);
+      assert.equal(harness.spies.editor.uploadCarousel.mock.calls.length, 1);
+      assert.equal(harness.spies.editor.editDraft.mock.calls.length, 1);
     });
   });
 

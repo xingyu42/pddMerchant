@@ -55,6 +55,7 @@
 
 ### Changed
 
+- **`goods publish` 重要属性未映射改为非阻断**：商品属性模板中 `is_important === true` 的属性未映射时，不再抛出 `important_property_unmapped`；与可选属性一样跳过、计入 `property_mapping.skipped_count` 并产生 `property_mapping_partial` 告警，必填属性的未映射阻断保持不变。
 - **商品上下架、推广分时报表与店铺上下文迁移至直接 API**：`goods update status` 改为页内签名 `page-api` 调用 `/vodka/v2/mms/pc/onSale` / `offSale`；推广分时报表 `promo.hourlyReport` 改走 `yingxiao-api` 直调 `/mms-gateway/poseidon/api/report/queryHourlyRangeReport`（复用同源会话的 `Anti-Content` 签名，无需额外页面抓包）；店铺上下文读取改用 `page-api` 直查 `userinfo` / `mallInfo`（主接口未返回有效店铺数据且页内客户端仍可用时，尝试备用接口），店铺切换在单店会话下直接以 `E_MALL_SWITCH_NO_UI` 拒绝并提示改用账号级切换。
 - **全链路性能优化（`page-api` 迁移、共享热页、服务并行化与 CLI 懒加载）**：
   - 将 5 个高频只读端点迁移至签名 `page-api`：`goods.list`、`goods.adStrategy`、`cs.monthTrend`、`cs.monthSalesTrend`、`goods.publish.cost_template_list`，免除重型 SPA 整页跳转与页签点击。

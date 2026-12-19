@@ -287,15 +287,19 @@ function propertyCandidates(sourceProperty, templateProperties) {
 
 function criticalPropertyIssue(property) {
   if (property.required) return 'required_property_unmapped';
-  if (property.important) return 'important_property_unmapped';
   return null;
 }
 
-function recordUnmappedCritical(property, unmappedRequiredNames, unmappedImportantNames) {
+function recordUnmappedCritical(property, unmappedRequiredNames) {
   const name = normalizeTemplatePropertyName(property?.name);
   if (!name) return;
   if (property.required) unmappedRequiredNames.add(name);
-  else if (property.important) unmappedImportantNames.add(name);
+}
+
+function recordUnmappedImportant(property, unmappedImportantNames) {
+  if (!property?.important) return;
+  const name = normalizeTemplatePropertyName(property.name);
+  if (name) unmappedImportantNames.add(name);
 }
 
 function buildPropertyDiagnostics({
@@ -348,7 +352,7 @@ function recordCriticalPropertyGap(state, templateProperty, handler) {
   if (!issue) return false;
   state.issues.add(issue);
   if (!handler.supported) state.issues.add('unsupported_control_type');
-  recordUnmappedCritical(templateProperty, state.unmappedRequiredNames, state.unmappedImportantNames);
+  recordUnmappedCritical(templateProperty, state.unmappedRequiredNames);
   return true;
 }
 
@@ -371,6 +375,7 @@ function mapSourcePropertyToPlan(state, sourceProperty, templateProperties, dire
     const values = handler.matchValues(sourceProperty, templateProperty);
     if (!values) {
       if (!recordCriticalPropertyGap(state, templateProperty, handler)) {
+        recordUnmappedImportant(templateProperty, state.unmappedImportantNames);
         state.skippedCount += 1;
       }
       continue;
@@ -417,7 +422,10 @@ export function buildInitialPropertyPlan(rawSourceProperties, rawTemplate) {
       state.unsupportedControlTypes.add(templateProperty.controlType);
     }
     if (state.matchedTemplatePids.has(String(templateProperty.templatePid))) continue;
-    recordCriticalPropertyGap(state, templateProperty, handler);
+    if (!recordCriticalPropertyGap(state, templateProperty, handler) && templateProperty.important) {
+      recordUnmappedImportant(templateProperty, state.unmappedImportantNames);
+      state.skippedCount += 1;
+    }
   }
 
   return {
@@ -461,7 +469,7 @@ export function propertyMappingError(mapping) {
   return new PddCliError({
     code: 'E_BUSINESS',
     message: '商品属性无法与商家后台模板安全匹配',
-    hint: '平台必填或重要属性缺失，或属性模板结构已变化；不会自动选择相近候选',
+    hint: '平台必填属性缺失，或属性模板结构已变化；不会自动选择相近候选',
     detail,
     exitCode: ExitCodes.BUSINESS,
   });
