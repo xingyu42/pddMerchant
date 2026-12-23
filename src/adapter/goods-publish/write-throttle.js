@@ -1,4 +1,4 @@
-import { abortableSleep, throwIfAborted } from '../../../infra/abort.js';
+import { abortableSleep, throwIfAborted } from '../../infra/abort.js';
 
 const DEFAULT_TOKENS_PER_MINUTE = 20;
 const DEFAULT_BURST = 2;

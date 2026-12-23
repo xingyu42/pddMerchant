@@ -138,7 +138,7 @@ describe('draft-guard', () => {
         strictPayload: true,
       });
       assert.equal(prepared.body.cost_template_id, 3001);
-    assert.equal(prepared.validation.ok, true);
+      assert.equal(prepared.validation.ok, true);
       assert.deepEqual(prepared.validation.issues, []);
       assert.deepEqual(prepared.validation.summary, {
         gallery_count: 1,
@@ -149,6 +149,21 @@ describe('draft-guard', () => {
         sku_count: 2,
         sku_thumb_count: 2,
       });
+    });
+
+    it('does not overwrite an existing mismatched cost_template_id in body and emits API-accurate hint', () => {
+      const body = makeValidEditBody({ cost_template_id: 9999 });
+      assert.throws(
+        () => prepareEditPayload(JSON.stringify(body), {
+          ...makeValidationOptions(),
+          costTemplateId: 3001,
+          strictPayload: true,
+        }),
+        (err) => err instanceof PddCliError
+          && err.code === 'E_BUSINESS'
+          && err.detail?.issues?.includes('cost_template_mismatch')
+          && err.hint === '草稿 API 请求体与源商品数据不一致，已在请求发出前停止',
+      );
     });
 
     it('validates control_type=18 ingredient properties by vid and optional/explicit table_info_dto percentage', () => {
@@ -768,6 +783,154 @@ describe('draft-guard', () => {
       assert.deepEqual(verified.issues, []);
       assert.deepEqual(verified.warnings, ['draft_verification_unavailable']);
       assert.equal(verified.observation.reason, expectedReason);
+    });
+
+    it.each([
+      {
+        label: 'E_AUTH_EXPIRED',
+        err: new PddCliError({ code: 'E_AUTH_EXPIRED', message: 'expired', exitCode: ExitCodes.AUTH }),
+      },
+      {
+        label: 'E_RATE_LIMIT',
+        err: new PddCliError({ code: 'E_RATE_LIMIT', message: 'limited', exitCode: ExitCodes.RATE_LIMIT }),
+      },
+      {
+        label: 'E_ABORTED',
+        err: new PddCliError({ code: 'E_ABORTED', message: 'aborted', exitCode: ExitCodes.GENERAL }),
+      },
+      {
+        label: 'E_TIMEOUT',
+        err: new PddCliError({ code: 'E_TIMEOUT', message: 'timeout', exitCode: ExitCodes.NETWORK }),
+      },
+      {
+        label: 'non-Error auth code object',
+        err: { code: 'E_AUTH_EXPIRED', message: 'expired' },
+        expectedExit: ExitCodes.AUTH,
+      },
+    ])('rethrows fatal readback error $label instead of degrading', ({ err, expectedExit }) => {
+      assert.throws(
+        () => verifyDraftDetail(err, { goodsCommitId: '7001', strictVerify: true }),
+        (caught) => caught instanceof PddCliError
+          && caught.code === err.code
+          && caught.exitCode === (expectedExit ?? err.exitCode),
+      );
+    });
+
+    it('rethrows when options.signal is aborted even for a generic Error', () => {
+      const controller = new AbortController();
+      controller.abort();
+      const genericErr = new Error('aborted request');
+      assert.throws(
+        () => verifyDraftDetail(genericErr, { signal: controller.signal, strictVerify: true }),
+        (caught) => caught === genericErr,
+      );
+    });
+
+    it('verifies readback SKU count, multi_price, price, and stock against expectedSkuPricing', () => {
+      const expectedSkuPricing = [
+        { sourceSkuId: 's1', specValues: { 颜色分类: '黑色', 参考分类: '110cm' }, groupPrice: '17.90', singlePrice: '33.40', stock: 10 },
+        { sourceSkuId: 's2', specValues: { 颜色分类: '雾霾蓝', 参考分类: '110cm' }, groupPrice: '18.50', singlePrice: '35.00', stock: 0 },
+      ];
+      const baseResult = {
+        goods_name: 'Tee',
+        cost_template_id: 3001,
+        galleries: [{ url: 'https://img.pddpic.com/g1.jpg' }],
+      };
+
+      const matchedWithSpec = verifyDraftDetail({
+        success: true,
+        errorCode: 0,
+        result: {
+          ...baseResult,
+          sku: [
+            { spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 10 },
+            { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1850, price: 3500, quantity_delta: 0 },
+          ],
+        },
+      }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true });
+      assert.equal(matchedWithSpec.ok, true);
+
+      // Reordered SKUs without spec still pass when pricing/stock multiset matches
+      const matchedWithoutSpec = verifyDraftDetail({
+        success: true,
+        errorCode: 0,
+        result: {
+          ...baseResult,
+          sku: [
+            { multi_price: 1850, price: 3500, quantity_delta: 0 },
+            { multi_price: 1790, price: 3340, quantity_delta: 10 },
+          ],
+        },
+      }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true });
+      assert.equal(matchedWithoutSpec.ok, true);
+
+      // Dropped SKU fails with count mismatch
+      const dropped = verifyDraftDetail({
+        success: true,
+        errorCode: 0,
+        result: {
+          ...baseResult,
+          sku: [{ multi_price: 1790, price: 3340, quantity_delta: 10 }],
+        },
+      }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: false });
+      assert.equal(dropped.ok, false);
+      assert.ok(dropped.issues.includes('sku_combination_count_mismatch'));
+
+      // Group price mismatch
+      assert.throws(
+        () => verifyDraftDetail({
+          success: true,
+          errorCode: 0,
+          result: {
+            ...baseResult,
+            sku: [
+              { spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1990, price: 3340, quantity_delta: 10 },
+              { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1850, price: 3500, quantity_delta: 0 },
+            ],
+          },
+        }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true }),
+        (err) => err instanceof PddCliError && err.detail?.issues?.includes('sku_group_price_mismatch'),
+      );
+
+      // Single price mismatch
+      assert.throws(
+        () => verifyDraftDetail({
+          success: true,
+          errorCode: 0,
+          result: {
+            ...baseResult,
+            sku: [
+              { spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1790, price: 3990, quantity_delta: 10 },
+              { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1850, price: 3500, quantity_delta: 0 },
+            ],
+          },
+        }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true }),
+        (err) => err instanceof PddCliError && err.detail?.issues?.includes('sku_single_price_mismatch'),
+      );
+
+      // Stock mismatch (including null not coercing to 0)
+      assert.throws(
+        () => verifyDraftDetail({
+          success: true,
+          errorCode: 0,
+          result: {
+            ...baseResult,
+            sku: [
+              { spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 10 },
+              { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1850, price: 3500, quantity_delta: null },
+            ],
+          },
+        }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true }),
+        (err) => err instanceof PddCliError && err.detail?.issues?.includes('sku_stock_mismatch'),
+      );
+
+      // Omitted detail.sku is tolerated when not returned
+      const withoutSkuField = verifyDraftDetail({
+        success: true,
+        errorCode: 0,
+        result: baseResult,
+      }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true });
+      assert.equal(withoutSkuField.ok, true);
     });
 
     it.each([

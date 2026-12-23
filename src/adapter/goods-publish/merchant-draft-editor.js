@@ -20,7 +20,6 @@ import {
   GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY,
   GOODS_PUBLISH_UPLOAD_SIGNATURE,
 } from '../endpoints/goods-publish.js';
-import { interpretResponse } from '../response-interpreter.js';
 import { runEndpoint } from '../run-endpoint.js';
 import { readApiDynamicPropertyTemplate } from './api-dynamic-properties.js';
 import {
@@ -34,10 +33,25 @@ import {
   resolveApiSpecIds,
 } from './api-payload-builder.js';
 import { SPEC_DIMENSION_ROLES } from './draft-contract.js';
-import { createWriteThrottle } from './draft-editor/write-throttle.js';
+import { createWriteThrottle } from './write-throttle.js';
 import { validateExpectedProperties } from './property-handlers.js';
 import { mergeDynamicPropertyTemplate } from './property-template.js';
 import { assertNoRiskControl } from './risk-detector.js';
+
+const FATAL_READBACK_ERROR_CODES = new Set([
+  'E_AUTH_EXPIRED',
+  'E_RATE_LIMIT',
+  'E_ABORTED',
+  'E_TIMEOUT',
+]);
+
+function isFatalReadbackError(err, signal) {
+  return Boolean(
+    signal?.aborted
+    || err?.name === 'AbortError'
+    || FATAL_READBACK_ERROR_CODES.has(err?.code),
+  );
+}
 
 function parsePositiveCatId(catId) {
   const numeric = Number(catId);
@@ -98,12 +112,19 @@ async function openApiMerchantDraft({
     { cat_id: numericCatId },
     endpointCtx,
   );
-  if (categoryDetail?.invalidQualification === true) {
+  if (categoryDetail?.invalidQualification !== false) {
+    const qualificationMissing = categoryDetail?.invalidQualification !== true;
     throw new PddCliError({
       code: 'E_BUSINESS',
-      message: '当前店铺无该类目发布资质',
-      hint: '类目资质校验未通过，已在创建草稿前停止',
-      detail: { issue: 'category_qualification_invalid', cat_id: numericCatId },
+      message: qualificationMissing ? '类目资质校验结果缺失' : '当前店铺无该类目发布资质',
+      hint: qualificationMissing
+        ? '未能确认当前店铺对该类目的发布资质，已在创建草稿前停止'
+        : '类目资质校验未通过，已在创建草稿前停止',
+      detail: {
+        issue: 'category_qualification_invalid',
+        cat_id: numericCatId,
+        ...(qualificationMissing ? { reason: 'qualification_missing' } : {}),
+      },
       exitCode: ExitCodes.BUSINESS,
     });
   }
@@ -144,7 +165,6 @@ async function openApiMerchantDraft({
       catIds: categoryDetail.catIds,
       cats: categoryDetail.cats,
       categoryPath: categoryDetail.categoryPath,
-      apiMode: true,
     };
   }, signal);
 
@@ -170,7 +190,7 @@ async function verifySavedDecoration({
       endpointCtx,
     );
   } catch (err) {
-    if (err?.code === 'E_TIMEOUT' || signal?.aborted) throw err;
+    if (isFatalReadbackError(err, signal)) throw err;
     effectiveLog.warn(
       { goodsCommitId: draft.goodsCommitId, expected_count: expectedCount },
       'goods-publish: detail decoration verification unavailable',
@@ -218,7 +238,7 @@ async function verifySavedApiDraft({
       endpointCtx,
     );
   } catch (err) {
-    if (err?.code === 'E_TIMEOUT' || signal?.aborted) throw err;
+    if (isFatalReadbackError(err, signal)) throw err;
     const verification = verify(err);
     effectiveLog.warn({ goodsCommitId: draft.goodsCommitId, ...verification?.observation }, 'goods-publish: API draft verification unavailable');
     return verification;
@@ -228,6 +248,7 @@ async function verifySavedApiDraft({
     goodsCommitId: draft.goodsCommitId,
     expectedCostTemplateId: plan.costTemplateId,
     expectedFullCountDiscountRate: plan.fullCountDiscountRate,
+    expectedSkuPricing: plan.pricingPlan?.skuPricing,
     strictVerify: true,
   });
   if (verification?.skipped) {
@@ -238,7 +259,15 @@ async function verifySavedApiDraft({
   return verification;
 }
 
-async function createDisabledSizeSpec({ catId, specResolution, page, endpointCtx, effectiveLog }) {
+async function createDisabledSizeSpec({
+  catId,
+  specResolution,
+  page,
+  endpointCtx,
+  throttle,
+  signal,
+  effectiveLog,
+}) {
   const sizeDim = (specResolution?.dimensions ?? []).find((dim) => dim.role === SPEC_DIMENSION_ROLES.SIZE);
   if (!sizeDim || sizeDim.valueMap.size === 0) return null;
 
@@ -256,17 +285,22 @@ async function createDisabledSizeSpec({ catId, specResolution, page, endpointCtx
   const groupId = Number(group?.id);
   if (!Number.isSafeInteger(groupId) || groupId <= 0) return null;
 
-  const posted = await runEndpoint(page, GOODS_PUBLISH_SIZE_SPEC_POST, {
-    payload: {
-      content: {
-        meta: { groups: [{ id: groupId }], elements: [] },
-        records: entries.map((entry) => ({ values: { [String(groupId)]: entry.value } })),
-        pic_url: '',
+  const posted = await throttle.run('publish.size_spec_post', async () => runEndpoint(
+    page,
+    GOODS_PUBLISH_SIZE_SPEC_POST,
+    {
+      payload: {
+        content: {
+          meta: { groups: [{ id: groupId }], elements: [] },
+          records: entries.map((entry) => ({ values: { [String(groupId)]: entry.value } })),
+          pic_url: '',
+        },
+        status: 1,
+        class_id: classId,
       },
-      status: 1,
-      class_id: classId,
     },
-  }, endpointCtx);
+    endpointCtx,
+  ), signal);
   if (!posted?.sizeSpecId) return null;
 
   effectiveLog.info(
@@ -371,6 +405,8 @@ async function populateAndSaveApiMerchantDraft({
     specResolution,
     page,
     endpointCtx,
+    throttle,
+    signal,
     effectiveLog,
   });
 
@@ -389,7 +425,6 @@ async function populateAndSaveApiMerchantDraft({
   });
   const prepared = preparePayload(rawEditPayload, {
     costTemplateId: plan.costTemplateId,
-    expectedCostTemplateId: plan.costTemplateId,
     expectedSkuPricing: plan.pricingPlan?.skuPricing,
     expectedPropertyPlan: convergedPlan.plan,
     expectedSkuPreviewPlan: hasSkuPreviews ? uploadedSkuPreviewPlan : undefined,
@@ -502,9 +537,23 @@ async function submitMerchantDraft(draft, {
     });
   }, signal);
 
-  await checkRisk(page, { phase: 'submit:after' });
-  if (submitResult?.success === false && submitResult?.raw) {
-    interpretResponse(GOODS_PUBLISH_SUBMIT, { status: 200, raw: submitResult.raw, params: draft });
+  try {
+    await checkRisk(page, { phase: 'submit:after' });
+  } catch (err) {
+    if (err instanceof PddCliError) {
+      const existingDetail = err.detail && typeof err.detail === 'object' && !Array.isArray(err.detail)
+        ? err.detail
+        : {};
+      const sentHint = '提交请求已发出，请勿盲目重复提交，请先核查草稿/商品状态';
+      throw new PddCliError({
+        code: err.code,
+        message: err.message,
+        hint: err.hint ? `${err.hint}（${sentHint}）` : sentHint,
+        detail: { ...existingDetail, phase: existingDetail.phase ?? 'submit:after', submit_request_sent: true },
+        exitCode: err.exitCode,
+      });
+    }
+    throw err;
   }
   return { success: submitResult?.success === true };
 }

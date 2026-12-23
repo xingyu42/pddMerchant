@@ -20,6 +20,19 @@ function requireParamValue(value, field, endpoint) {
   return text;
 }
 
+const POSITIVE_INT_STRING_RE = /^[1-9]\d*$/;
+
+function parsePositiveId(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return POSITIVE_INT_STRING_RE.test(trimmed) ? trimmed : null;
+  }
+  return null;
+}
+
 function toOptionalPositiveNumber(value) {
   if (value == null || value === '') return null;
   const num = Number(value);
@@ -95,7 +108,9 @@ export const GOODS_PUBLISH_CATEGORY_DETAIL = {
       catIds,
       cats,
       categoryPath: cats.filter(Boolean).join(' > '),
-      invalidQualification: Boolean(result.cat_qualification_detail?.inValid),
+      invalidQualification: typeof result.cat_qualification_detail?.inValid === 'boolean'
+        ? result.cat_qualification_detail.inValid
+        : null,
       priceRangeRatio: toFiniteNumberOrNull(result.price_range_ratio),
       raw,
     };
@@ -140,15 +155,14 @@ export const GOODS_PUBLISH_CREATE_DRAFT = {
     cats: params.cats,
   }),
   normalize: (raw) => {
-    const goodsCommitId = String(raw?.goods_commit_id ?? raw?.result?.goods_commit_id ?? '').trim();
-    const rawGoodsId = raw?.goods_id ?? raw?.result?.goods_id;
-    const goodsId = String(rawGoodsId ?? '').trim();
-    if ([goodsCommitId, goodsId].some((id) => !id || id === 'null' || id === 'undefined')) {
+    const goodsCommitId = parsePositiveId(raw?.goods_commit_id ?? raw?.result?.goods_commit_id);
+    const goodsId = parsePositiveId(raw?.goods_id ?? raw?.result?.goods_id);
+    if (goodsCommitId == null || goodsId == null) {
       throw responseShapeError('goods.publish.create_draft', 'result.goods_commit_id/goods_id');
     }
     return {
-      goods_commit_id: goodsCommitId,
-      goods_id: typeof rawGoodsId === 'number' ? rawGoodsId : goodsId,
+      goods_commit_id: String(goodsCommitId),
+      goods_id: goodsId,
       raw,
     };
   },
@@ -156,6 +170,10 @@ export const GOODS_PUBLISH_CREATE_DRAFT = {
   errorMapper: mapPublishBusinessError,
 };
 
+// GOODS_PUBLISH_TEMPLATE, GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY,
+// GOODS_PUBLISH_COMMIT_DETAIL, GOODS_PUBLISH_QUERY_DECORATION, and
+// GOODS_PUBLISH_UPLOAD_SIGNATURE MUST keep readOnly: false so session-read-cache
+// never returns stale templates, draft details, decoration floors, or upload signatures.
 export const GOODS_PUBLISH_TEMPLATE = {
   name: 'goods.publish.template',
   readOnly: false,

@@ -64,7 +64,7 @@ function makeSimpleSaveArgs({
 } = {}) {
   const initialTemplate = makeSimpleNormalizedTemplate();
   return {
-    draft: { goodsCommitId, goodsId, catId: 15068, catIds: [1, 2, 15068, 0], cats: ['A', 'B', 'C', null], apiMode: true },
+    draft: { goodsCommitId, goodsId, catId: 15068, catIds: [1, 2, 15068, 0], cats: ['A', 'B', 'C', null] },
     plan: {
       source: { goodsName, carousel, detailImgs, skuDimensions: [], skus, goodsProperties: [{ name: '面料俗称', values: ['棉'], refPid: '101' }] },
       costTemplateId: 3001,
@@ -173,7 +173,11 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     transport.set(GOODS_PUBLISH_SUBMIT.name, { success: true, error_code: 1000000 });
     await assert.rejects(
       postBlockedEditor.submitDraft({ goodsCommitId: '7001', goodsId: '5001' }, { page: fakePage }),
-      (err) => err instanceof PddCliError && err.code === 'E_CAPTCHA_DOM' && err.detail?.phase === 'submit:after',
+      (err) => err instanceof PddCliError
+        && err.code === 'E_CAPTCHA_DOM'
+        && err.detail?.phase === 'submit:after'
+        && err.detail?.submit_request_sent === true
+        && err.hint.includes('请勿盲目重复提交'),
     );
     assert.equal(transport.calls.length, 1);
   });
@@ -342,7 +346,20 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
             goods_name: '纯棉儿童家居服套装',
             cost_template_id: 545736332677433,
             galleries: [{ url: 'https://img.pddpic.com/c-up-1.jpg', type: 1 }],
-            sku: [{ multi_price: 1790, price: 3340, quantity_delta: 10 }],
+            sku: [
+              {
+                spec: [{ spec_name: '黑色' }, { spec_name: '110' }],
+                multi_price: 1790,
+                price: 3340,
+                quantity_delta: 10,
+              },
+              {
+                spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }],
+                multi_price: 1790,
+                price: 3340,
+                quantity_delta: 0,
+              },
+            ],
             two_pieces_discount: 95,
             size_spec_id: null,
           },
@@ -351,9 +368,16 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     });
     const { client } = createTestCtx({ transport });
 
+    const throttleLabels = [];
     const editor = createLiveMerchantDraftEditor({
       endpoint: client,
       throttleEnabled: false,
+      writeThrottle: {
+        run: async (label, fn) => {
+          throttleLabels.push(label);
+          return fn();
+        },
+      },
       convergeDynamic: convergeDynamicProperties,
       preparePayload: prepareEditPayload,
       verifyDetail: verifyDraftDetail,
@@ -406,7 +430,7 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
 
     transport.queue(GOODS_PUBLISH_TEMPLATE.name, baseTemplateRaw);
     const opened = await editor.openDraft({ catId: 15021, source, page: {} });
-    assert.equal(opened.draft.apiMode, true);
+    assert.equal(Object.hasOwn(opened.draft, 'apiMode'), false);
     assert.equal(opened.draft.goodsCommitId, '208700604622');
     assert.equal(opened.draft.goodsId, '1042058493807');
     assert.equal(opened.draft.categoryPath, '童装/婴儿装/亲子装 > 儿童家居服 > 家居服套装');
@@ -439,12 +463,16 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
       warnings: [],
     });
 
-    return { transport, source, ingredients, save };
+    return { transport, source, ingredients, throttleLabels, save };
   }
 
   it('API-first default executes openDraft, dynamic property convergence, spec resolution, media upload, validated edit, decoration save, and commit detail readback without DOM', async () => {
-    const { transport, ingredients, save } = await openDraftWithSizeChart();
+    const { transport, ingredients, throttleLabels, save } = await openDraftWithSizeChart();
     const saved = await save();
+    assert.ok(throttleLabels.includes('publish.create_draft'));
+    assert.ok(throttleLabels.includes('publish.size_spec_post'));
+    assert.ok(throttleLabels.includes('publish.save_draft'));
+    assert.ok(throttleLabels.includes('publish.save_decoration'));
     assert.equal(transport.calls.filter((call) => call.spec === GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY).length, 2);
     const reads = transport.calls.filter((call) => call.spec === GOODS_PUBLISH_TEMPLATE);
     assert.equal(reads.length, 2);
@@ -557,6 +585,126 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     const degraded = await makeDecoEditor(warnCtx.client).populateAndSaveDraft(baseArgs);
     assert.equal(degraded.saved.success, true);
     assert.ok(degraded.warnings.includes('detail_decoration_verification_unavailable'));
+
+    // Fatal auth/rate-limit/abort/timeout errors must propagate instead of degrading
+    for (const err of [
+      new PddCliError({ code: 'E_AUTH_EXPIRED', message: 'auth expired', exitCode: ExitCodes.AUTH }),
+      new PddCliError({ code: 'E_RATE_LIMIT', message: 'rate limit', exitCode: ExitCodes.RATE_LIMIT }),
+      new PddCliError({ code: 'E_ABORTED', message: 'aborted', exitCode: ExitCodes.GENERAL }),
+      new PddCliError({ code: 'E_TIMEOUT', message: 'timeout', exitCode: ExitCodes.NETWORK }),
+    ]) {
+      const fatalDecoCtx = createTestCtx({ transport: makeSimpleTransport(decoResponses(() => { throw err; })) });
+      await assert.rejects(
+        makeDecoEditor(fatalDecoCtx.client).populateAndSaveDraft(makeSimpleSaveArgs({
+          detailImgs: ['https://img.pddpic.com/d1.jpg', 'https://img.pddpic.com/d2.jpg'],
+          warnings: [],
+        })),
+        (caught) => caught === err,
+      );
+
+      const fatalDetailCtx = createTestCtx({
+        transport: makeSimpleTransport({ [GOODS_PUBLISH_COMMIT_DETAIL.name]: () => { throw err; } }),
+      });
+      await assert.rejects(
+        makeSimpleEditor(fatalDetailCtx.client).populateAndSaveDraft(makeSimpleSaveArgs({ warnings: [] })),
+        (caught) => caught === err,
+      );
+    }
+
+    const decoController = new AbortController();
+    const genericDecoErr = new Error('transient');
+    const abortedDecoCtx = createTestCtx({
+      transport: makeSimpleTransport(decoResponses(() => {
+        decoController.abort();
+        throw genericDecoErr;
+      })),
+    });
+    await assert.rejects(
+      makeDecoEditor(abortedDecoCtx.client).populateAndSaveDraft({
+        ...makeSimpleSaveArgs({
+          detailImgs: ['https://img.pddpic.com/d1.jpg', 'https://img.pddpic.com/d2.jpg'],
+          warnings: [],
+        }),
+        signal: decoController.signal,
+      }),
+      (caught) => caught === genericDecoErr,
+    );
+
+    const detailController = new AbortController();
+    const genericDetailErr = new Error('transient');
+    const abortedDetailCtx = createTestCtx({
+      transport: makeSimpleTransport({
+        [GOODS_PUBLISH_COMMIT_DETAIL.name]: () => {
+          detailController.abort();
+          throw genericDetailErr;
+        },
+      }),
+    });
+    await assert.rejects(
+      makeSimpleEditor(abortedDetailCtx.client).populateAndSaveDraft({
+        ...makeSimpleSaveArgs({ warnings: [] }),
+        signal: detailController.signal,
+      }),
+      (caught) => caught === genericDetailErr,
+    );
+  });
+
+  it('API-first fails closed on SKU readback drop, price mismatch, and stock mismatch', async () => {
+    const cases = [
+      {
+        label: 'dropped SKU',
+        sku: [{ spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 10 }],
+        expectedIssue: 'sku_combination_count_mismatch',
+      },
+      {
+        label: 'group price mismatch',
+        sku: [
+          { spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1990, price: 3340, quantity_delta: 10 },
+          { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 0 },
+        ],
+        expectedIssue: 'sku_group_price_mismatch',
+      },
+      {
+        label: 'single price mismatch',
+        sku: [
+          { spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1790, price: 3990, quantity_delta: 10 },
+          { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 0 },
+        ],
+        expectedIssue: 'sku_single_price_mismatch',
+      },
+      {
+        label: 'stock mismatch',
+        sku: [
+          { spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 10 },
+          { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 7 },
+        ],
+        expectedIssue: 'sku_stock_mismatch',
+      },
+    ];
+
+    for (const { label, sku, expectedIssue } of cases) {
+      const { transport, save } = await openDraftWithSizeChart();
+      transport.set(GOODS_PUBLISH_COMMIT_DETAIL.name, {
+        success: true,
+        errorCode: 0,
+        result: {
+          id: 208700604622,
+          goods_name: '纯棉儿童家居服套装',
+          cost_template_id: 545736332677433,
+          galleries: [{ url: 'https://img.pddpic.com/c-up-1.jpg', type: 1 }],
+          sku,
+          two_pieces_discount: 95,
+          size_spec_id: null,
+        },
+      });
+      await assert.rejects(
+        save(),
+        (err) => err instanceof PddCliError
+          && err.code === 'E_BUSINESS'
+          && err.detail?.issues?.includes(expectedIssue),
+        `expected ${label} to fail with ${expectedIssue}`,
+      );
+    }
   });
 
   const categoryPath = {
@@ -568,7 +716,31 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     cat_id_1_name: '童装',
     cat_id_2_name: '套装',
     cat_id_3_name: '套装',
+    cat_qualification_detail: { inValid: false },
   };
+
+  it.each([
+    ['missing cat_qualification_detail', { ...categoryPath, cat_qualification_detail: undefined }, 'qualification_missing'],
+    ['missing inValid field', { ...categoryPath, cat_qualification_detail: {} }, 'qualification_missing'],
+    ['explicitly invalid qualification', { ...categoryPath, cat_qualification_detail: { inValid: true } }, undefined],
+  ])('API-first fails closed before create_new on %s', async (_label, result, expectedReason) => {
+    const transport = createMemoryEndpointTransport({
+      responses: {
+        [GOODS_PUBLISH_CATEGORY_DETAIL.name]: { success: true, errorCode: 0, result },
+      },
+    });
+    const { client } = createTestCtx({ transport });
+    const editor = createLiveMerchantDraftEditor({ endpoint: client, throttleEnabled: false });
+
+    await assert.rejects(
+      editor.openDraft({ catId: 15068, source: {}, page: {} }),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_BUSINESS'
+        && err.detail?.issue === 'category_qualification_invalid'
+        && err.detail?.reason === expectedReason,
+    );
+    assert.equal(transport.calls.length, 1);
+  });
 
   it('API-first fails closed on invalidQualification, category_not_open_to_mall, and pre-write payload guard without calling EDIT_DRAFT', async () => {
     const transport = createMemoryEndpointTransport({
@@ -616,7 +788,7 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
   });
 
   it.each([
-    ['empty hierarchy', {}],
+    ['empty hierarchy', { cat_qualification_detail: { inValid: false } }],
     ['missing leaf', { ...categoryPath, cat_id_3: 0, cat_id_3_name: null }],
     ['wrong leaf', { ...categoryPath, cat_id_3: 15021 }],
     ['missing middle level', { ...categoryPath, cat_id_2: 0, cat_id_2_name: null }],

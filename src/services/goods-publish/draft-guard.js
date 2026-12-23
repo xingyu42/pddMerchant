@@ -1,4 +1,4 @@
-import { PddCliError, ExitCodes } from '../../infra/errors.js';
+import { PddCliError, ExitCodes, mapErrorToExit } from '../../infra/errors.js';
 import { parseYuanToFen } from '../../infra/units.js';
 import {
   SPEC_DIMENSION_ROLES,
@@ -12,6 +12,12 @@ import {
 import { validateExpectedProperties } from '../../adapter/goods-publish/property-handlers.js';
 
 const DRAFT_DETAIL_SUCCESS_CODES = new Set(['0', '1000000']);
+const FATAL_VERIFICATION_ERROR_CODES = new Set([
+  'E_AUTH_EXPIRED',
+  'E_RATE_LIMIT',
+  'E_ABORTED',
+  'E_TIMEOUT',
+]);
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -127,6 +133,35 @@ function validateSkuCombinationUniqueness(skus, issues) {
   }
 }
 
+function readSkuStockValue(rawSku) {
+  const raw = rawSku?.quantity_delta ?? rawSku?.quantity;
+  if (raw == null || raw === '') return null;
+  const num = Number(raw);
+  return Number.isSafeInteger(num) && num >= 0 ? num : null;
+}
+
+function compareSkuPricingFields(rawSku, expectedSku, issues) {
+  const expectedGroup = toPriceCents(expectedSku.groupPrice);
+  const expectedSingle = toPriceCents(expectedSku.singlePrice);
+  if (rawSku?.multi_price == null || rawSku.multi_price === '' || Number(rawSku.multi_price) !== expectedGroup) {
+    issues.add('sku_group_price_mismatch');
+  }
+  if (rawSku?.price == null || rawSku.price === '' || Number(rawSku.price) !== expectedSingle) {
+    issues.add('sku_single_price_mismatch');
+  }
+  const stock = readSkuStockValue(rawSku);
+  if (stock == null || stock !== expectedSku.stock) issues.add('sku_stock_mismatch');
+}
+
+function matchesExpectedSkuPricing(rawSku, expectedSku) {
+  const expectedGroup = toPriceCents(expectedSku.groupPrice);
+  const expectedSingle = toPriceCents(expectedSku.singlePrice);
+  const stock = readSkuStockValue(rawSku);
+  return rawSku?.multi_price != null && rawSku.multi_price !== '' && Number(rawSku.multi_price) === expectedGroup
+    && rawSku?.price != null && rawSku.price !== '' && Number(rawSku.price) === expectedSingle
+    && stock != null && stock === expectedSku.stock;
+}
+
 function validateHeaderAndPricingFields(payload, skus, options, issues) {
   const gallery = Array.isArray(payload?.gallery) ? payload.gallery : [];
   if (!String(payload?.goods_name ?? '').trim()) issues.add('title_empty');
@@ -150,8 +185,7 @@ function validateHeaderAndPricingFields(payload, skus, options, issues) {
   for (const sku of skus) {
     if (!(Number(sku?.multi_price) > 0)) issues.add('sku_group_price_invalid');
     if (!(Number(sku?.price) > 0)) issues.add('sku_single_price_invalid');
-    const stock = sku?.quantity_delta ?? sku?.quantity;
-    if (!Number.isSafeInteger(Number(stock)) || Number(stock) < 0) issues.add('sku_stock_missing');
+    if (readSkuStockValue(sku) == null) issues.add('sku_stock_missing');
   }
   return gallery;
 }
@@ -180,10 +214,7 @@ function validateExpectedSkus(skus, expectedSkus, expectedSkuPreviewPlan, issues
     }
     usedIndexes.add(index);
     const rawSku = skus[index];
-    if (Number(rawSku.multi_price) !== toPriceCents(expectedSku.groupPrice)) issues.add('sku_group_price_mismatch');
-    if (Number(rawSku.price) !== toPriceCents(expectedSku.singlePrice)) issues.add('sku_single_price_mismatch');
-    const stock = Number(rawSku.quantity_delta ?? rawSku.quantity);
-    if (stock !== expectedSku.stock) issues.add('sku_stock_mismatch');
+    compareSkuPricingFields(rawSku, expectedSku, issues);
     if (expectedPreview) {
       const expectedThumb = expectedPreview.get(expectedSkuColor(expectedSku, colorDimensionName)) ?? '';
       const actualThumb = String(rawSku.thumb_url ?? '').trim();
@@ -240,7 +271,8 @@ function parseOutgoingBody(postData) {
 export function prepareEditPayload(postData, options = {}) {
   const body = parseOutgoingBody(postData);
   const costTemplateId = options.costTemplateId;
-  if (costTemplateId != null && String(costTemplateId).trim() !== '') {
+  const hasExistingTemplateId = body.cost_template_id != null && String(body.cost_template_id).trim() !== '';
+  if (!hasExistingTemplateId && costTemplateId != null && String(costTemplateId).trim() !== '') {
     body.cost_template_id = costTemplateId;
   }
   let validation = null;
@@ -257,7 +289,7 @@ export function prepareEditPayload(postData, options = {}) {
       throw new PddCliError({
         code: 'E_BUSINESS',
         message: `保存草稿请求校验失败: ${validation.issues.join('; ')}`,
-        hint: '页面表单状态与源商品数据不一致，已在请求发出前停止',
+        hint: '草稿 API 请求体与源商品数据不一致，已在请求发出前停止',
         detail: { issues: validation.issues, ...validation.summary },
         exitCode: ExitCodes.BUSINESS,
       });
@@ -332,7 +364,54 @@ export function normalizeDraftDetailResponse(response) {
   return { available: true, data, observation };
 }
 
-function collectDraftIssues(detail, expectedCostTemplateId, expectedFullCountDiscountRate) {
+function validateReadbackSkus(actualSkus, expectedSkus, issues) {
+  if (!Array.isArray(actualSkus) || !Array.isArray(expectedSkus)) return;
+  if (actualSkus.length !== expectedSkus.length) {
+    issues.add('sku_combination_count_mismatch');
+  }
+  const hasSpecs = actualSkus.some((sku) => {
+    const tokens = readSpecValues(sku?.spec).map(normalizeSkuSpecValue).filter(Boolean);
+    return tokens.length > 0;
+  });
+  const singleWithoutSpecs = expectedSkus.every((sku) => Object.keys(sku?.specValues ?? {}).length === 0);
+  if (hasSpecs || singleWithoutSpecs) {
+    const usedIndexes = new Set();
+    for (const expectedSku of expectedSkus) {
+      const index = matchExpectedSku(actualSkus, expectedSku, usedIndexes);
+      if (index < 0) {
+        issues.add('sku_combination_mismatch');
+        continue;
+      }
+      usedIndexes.add(index);
+      compareSkuPricingFields(actualSkus[index], expectedSku, issues);
+    }
+    return;
+  }
+
+  const usedIndexes = new Set();
+  const unmatchedExpected = [];
+  for (const expectedSku of expectedSkus) {
+    const index = actualSkus.findIndex(
+      (rawSku, i) => !usedIndexes.has(i) && matchesExpectedSkuPricing(rawSku, expectedSku),
+    );
+    if (index >= 0) {
+      usedIndexes.add(index);
+    } else {
+      unmatchedExpected.push(expectedSku);
+    }
+  }
+  const remainingActual = actualSkus.filter((_sku, i) => !usedIndexes.has(i));
+  const pairCount = Math.min(unmatchedExpected.length, remainingActual.length);
+  for (let i = 0; i < pairCount; i += 1) {
+    compareSkuPricingFields(remainingActual[i], unmatchedExpected[i], issues);
+  }
+}
+
+function collectDraftIssues(detail, {
+  expectedCostTemplateId,
+  expectedFullCountDiscountRate,
+  expectedSkuPricing,
+} = {}) {
   const issues = [];
   if (!detail.goods_name) issues.push('title_empty');
   const actualTemplateId = detail.cost_template_id ?? detail.costTemplateId;
@@ -350,6 +429,11 @@ function collectDraftIssues(detail, expectedCostTemplateId, expectedFullCountDis
     }
   }
   if (!Array.isArray(detail.gallery) || detail.gallery.length === 0) issues.push('no_images');
+  if (Object.hasOwn(detail, 'sku') && Array.isArray(expectedSkuPricing)) {
+    const skuIssues = new Set();
+    validateReadbackSkus(detail.sku, expectedSkuPricing, skuIssues);
+    issues.push(...skuIssues);
+  }
   return issues;
 }
 
@@ -365,6 +449,15 @@ function assertDraftVerification(verification, goodsCommitId) {
 }
 
 export function verifyDraftDetail(response, options = {}) {
+  if (options.signal?.aborted || response?.name === 'AbortError' || FATAL_VERIFICATION_ERROR_CODES.has(response?.code)) {
+    if (response instanceof Error) throw response;
+    const code = response?.code ?? 'E_ABORTED';
+    throw new PddCliError({
+      code,
+      message: response?.message ?? '草稿回查被中止或受阻',
+      exitCode: mapErrorToExit({ code }),
+    });
+  }
   if (response instanceof Error || response?.transportError === true) {
     return {
       ok: true,
@@ -394,11 +487,11 @@ export function verifyDraftDetail(response, options = {}) {
     };
   }
 
-  const issues = collectDraftIssues(
-    normalized.data,
-    options.expectedCostTemplateId,
-    options.expectedFullCountDiscountRate,
-  );
+  const issues = collectDraftIssues(normalized.data, {
+    expectedCostTemplateId: options.expectedCostTemplateId,
+    expectedFullCountDiscountRate: options.expectedFullCountDiscountRate,
+    expectedSkuPricing: options.expectedSkuPricing,
+  });
   const result = {
     ok: issues.length === 0,
     issues,

@@ -219,6 +219,27 @@ describe('goods-publish page-api endpoints & template specModule/readback', () =
     assert.equal(detail.invalidQualification, false);
     assert.equal(detail.priceRangeRatio, 2.5);
 
+    const invalidQual = interpretResponse(GOODS_PUBLISH_CATEGORY_DETAIL, {
+      status: 200,
+      params: { cat_id: 15068 },
+      raw: { success: true, errorCode: 0, result: { id: 15068, cat_qualification_detail: { inValid: true } } },
+    });
+    assert.equal(invalidQual.invalidQualification, true);
+
+    for (const missingResult of [
+      { id: 15068 },
+      { id: 15068, cat_qualification_detail: null },
+      { id: 15068, cat_qualification_detail: {} },
+      { id: 15068, cat_qualification_detail: { inValid: 'false' } },
+    ]) {
+      const missingQual = interpretResponse(GOODS_PUBLISH_CATEGORY_DETAIL, {
+        status: 200,
+        params: { cat_id: 15068 },
+        raw: { success: true, errorCode: 0, result: missingResult },
+      });
+      assert.equal(missingQual.invalidQualification, null);
+    }
+
     assert.deepEqual(
       GOODS_PUBLISH_CATEGORY_IS_OPEN.buildPayload({ cat_id: '15068' }),
       { catIdList: [15068] },
@@ -375,6 +396,19 @@ describe('goods-publish page-api endpoints & template specModule/readback', () =
       { goods_commit_id: 2087, goods_id: 'undefined' },
       { goods_commit_id: 'null', goods_id: 1042 },
       { goods_commit_id: 2087, goods_id: ' ' },
+      { goods_commit_id: 0, goods_id: 1042 },
+      { goods_commit_id: 2087, goods_id: 0 },
+      { goods_commit_id: {}, goods_id: 1042 },
+      { goods_commit_id: 2087, goods_id: {} },
+      { goods_commit_id: true, goods_id: 1042 },
+      { goods_commit_id: 2087, goods_id: true },
+      { goods_commit_id: '-1', goods_id: 1042 },
+      { goods_commit_id: 2087, goods_id: '-1' },
+      { goods_commit_id: 'abc', goods_id: 1042 },
+      { goods_commit_id: 2087, goods_id: 'abc' },
+      { goods_commit_id: '0123', goods_id: 1042 },
+      { goods_commit_id: 1.5, goods_id: 1042 },
+      { goods_commit_id: Number.MAX_SAFE_INTEGER + 1, goods_id: 1042 },
     ]) {
       assert.throws(
         () => interpretResponse(GOODS_PUBLISH_CREATE_DRAFT, {
@@ -383,9 +417,16 @@ describe('goods-publish page-api endpoints & template specModule/readback', () =
         }),
         (err) => err instanceof PddCliError
           && err.code === 'E_NETWORK'
+          && err.exitCode === ExitCodes.NETWORK
           && err.detail?.endpoint === 'goods.publish.create_draft',
       );
     }
+    const bigIntString = GOODS_PUBLISH_CREATE_DRAFT.normalize({
+      goods_commit_id: '2087006046221234567',
+      goods_id: '1042058493807123456',
+    });
+    assert.equal(bigIntString.goods_commit_id, '2087006046221234567');
+    assert.equal(bigIntString.goods_id, '1042058493807123456');
     const trimmed = GOODS_PUBLISH_CREATE_DRAFT.normalize({ goods_commit_id: ' 2087 ', goods_id: ' 1042 ' });
     assert.equal(trimmed.goods_commit_id, '2087');
     assert.equal(trimmed.goods_id, '1042');
