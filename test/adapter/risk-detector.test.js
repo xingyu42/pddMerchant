@@ -96,13 +96,211 @@ function makeMockPage({ url = 'https://mms.pinduoduo.com/home/', matches = {} } 
   };
 }
 
+function parseCompoundSelector(source) {
+  const parts = [];
+  let rest = source;
+  while (rest.length > 0) {
+    let m = rest.match(/^\[([a-z-]+)(=|\*=)"([^"]*)"(?:\s+([is]))?\]/i);
+    if (m) {
+      const [, attr, op, value, flag] = m;
+      parts.push({
+        kind: 'attr',
+        attr: attr.toLowerCase(),
+        op,
+        value,
+        caseInsensitive: flag?.toLowerCase() === 'i',
+      });
+      rest = rest.slice(m[0].length);
+      continue;
+    }
+    m = rest.match(/^#([a-zA-Z0-9_-]+)/);
+    if (m) {
+      parts.push({ kind: 'id', value: m[1] });
+      rest = rest.slice(m[0].length);
+      continue;
+    }
+    m = rest.match(/^\.([a-zA-Z0-9_-]+)/);
+    if (m) {
+      parts.push({ kind: 'class', value: m[1] });
+      rest = rest.slice(m[0].length);
+      continue;
+    }
+    m = rest.match(/^([a-z][a-z0-9-]*)/i);
+    if (m) {
+      parts.push({ kind: 'tag', value: m[1].toLowerCase() });
+      rest = rest.slice(m[0].length);
+      continue;
+    }
+    throw new Error(`Unsupported selector syntax: ${source}`);
+  }
+  return parts;
+}
+
+function parseComplexSelector(source) {
+  const compounds = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '"') inQuotes = !inQuotes;
+    if (!inQuotes && /\s/.test(ch)) {
+      const openBrackets = (current.match(/\[/g)?.length || 0) - (current.match(/\]/g)?.length || 0);
+      if (openBrackets === 0) {
+        if (current) {
+          compounds.push(parseCompoundSelector(current));
+          current = '';
+        }
+        continue;
+      }
+    }
+    current += ch;
+  }
+  if (current) compounds.push(parseCompoundSelector(current));
+  return compounds;
+}
+
+function parseSelectorList(selectorList) {
+  return selectorList.split(',').map((part) => parseComplexSelector(part.trim())).filter((c) => c.length > 0);
+}
+
+function matchesCompound(el, compound) {
+  return compound.every((part) => {
+    if (part.kind === 'tag') return el.tagName.toLowerCase() === part.value;
+    if (part.kind === 'id') return el.getAttribute('id') === part.value;
+    if (part.kind === 'class') return el.className.split(/\s+/).filter(Boolean).includes(part.value);
+    const raw = part.attr === 'class' ? el.className : el.getAttribute(part.attr);
+    if (raw == null) return false;
+    const actual = part.caseInsensitive ? String(raw).toLowerCase() : String(raw);
+    const expected = part.caseInsensitive ? part.value.toLowerCase() : part.value;
+    if (part.op === '=') return actual === expected;
+    if (part.op === '*=') return actual.includes(expected);
+    throw new Error(`Unsupported attribute operator: ${part.op}`);
+  });
+}
+
+function matchesComplex(el, compounds) {
+  if (!el || compounds.length === 0) return false;
+  if (!matchesCompound(el, compounds[compounds.length - 1])) return false;
+  let cursor = el.parent;
+  for (let i = compounds.length - 2; i >= 0; i -= 1) {
+    let found = null;
+    while (cursor) {
+      if (matchesCompound(cursor, compounds[i])) {
+        found = cursor;
+        break;
+      }
+      cursor = cursor.parent;
+    }
+    if (!found) return false;
+    cursor = found.parent;
+  }
+  return true;
+}
+
+function makeDomNode({
+  tag = 'div',
+  className = '',
+  id = '',
+  role = '',
+  ariaModal = false,
+  visible = true,
+  width = 400,
+  height = 240,
+  attrs = {},
+  children = [],
+} = {}, parent = null) {
+  const node = {
+    tagName: tag.toUpperCase(),
+    className,
+    parent,
+    children: [],
+    visible,
+    getAttribute(name) {
+      if (name === 'id') return id || null;
+      if (name === 'role') return role || null;
+      if (name === 'aria-modal') return ariaModal ? 'true' : null;
+      if (name === 'class') return className || null;
+      if (Object.hasOwn(attrs, name)) return attrs[name];
+      return null;
+    },
+    getBoundingClientRect: () => ({ width, height }),
+    closest(selectorList) {
+      const selectors = parseSelectorList(selectorList);
+      let cursor = node;
+      while (cursor) {
+        if (selectors.some((complex) => matchesComplex(cursor, complex))) return cursor;
+        cursor = cursor.parent;
+      }
+      return null;
+    },
+  };
+  node.children = children.map((child) => makeDomNode(child, node));
+  return node;
+}
+
+function collectNodes(roots) {
+  const all = [];
+  const visit = (node) => {
+    all.push(node);
+    for (const child of node.children) visit(child);
+  };
+  for (const root of roots) visit(root);
+  return all;
+}
+
+function makeCssMockPage({ url = 'https://mms.pinduoduo.com/goods/edit', tree = [] } = {}) {
+  const nodes = collectNodes(tree.map((item) => makeDomNode(item)));
+  const queriedSelectors = [];
+  const parseErrors = [];
+
+  return {
+    url: () => url,
+    queriedSelectors,
+    parseErrors,
+    locator(selector) {
+      queriedSelectors.push(selector);
+      let selectors;
+      try {
+        selectors = parseSelectorList(selector);
+      } catch (err) {
+        parseErrors.push({ selector, message: err.message });
+        throw err;
+      }
+      const matched = nodes.filter((node) => selectors.some((complex) => matchesComplex(node, complex)));
+      const handles = matched.map((node) => ({
+        async isVisible() {
+          return node.visible;
+        },
+        async evaluate(fn) {
+          return fn(node);
+        },
+      }));
+      return {
+        async count() {
+          return handles.length;
+        },
+        nth(index) {
+          return handles[index];
+        },
+        first() {
+          return handles[0] ?? {
+            async isVisible() {
+              return false;
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
 describe('risk-detector', () => {
   it('ignores non-modal punish-notice-bar_wrapper__* elements on /home/', async () => {
     const page = makeMockPage({
       url: 'https://mms.pinduoduo.com/home/',
       matches: {
         // Simulate even a broad mock match where the notice bar is returned for punish selectors
-        'class*="punish"': [
+        'class*="punish" i': [
           {
             visible: true,
             tag: 'div',
@@ -122,7 +320,7 @@ describe('risk-detector', () => {
     assert.equal(signal.type, null);
     assert.equal(signal.phase, 'draft:open');
     assert.ok(
-      page.queriedSelectors.every((sel) => sel !== 'div[class*="punish"]' && sel !== 'div[class*="risk"]' && sel !== 'div[class*="restrict"]'),
+      page.queriedSelectors.every((sel) => !/^div\[class\*="(?:punish|risk|restrict)"(?:\s+i)?\]$/i.test(sel)),
       'RISK_MODAL_SELECTORS must not use bare div[class*="punish|risk|restrict"] selectors',
     );
   });
@@ -130,7 +328,7 @@ describe('risk-detector', () => {
   it('ignores notice-bar even when wrapped inside a layout overlay container', async () => {
     const page = makeMockPage({
       matches: {
-        'class*="punish"': [
+        'class*="punish" i': [
           {
             visible: true,
             tag: 'div',
@@ -153,7 +351,7 @@ describe('risk-detector', () => {
     const longClass = `ant-modal-wrap risk-confirm-dialog ${'x'.repeat(160)}`;
     const page = makeMockPage({
       matches: {
-        'class*="risk"': [
+        'class*="risk" i': [
           {
             visible: true,
             tag: 'DIV',
@@ -190,7 +388,7 @@ describe('risk-detector', () => {
   it('detects a visible real risk modal when the first match is hidden ([false, true])', async () => {
     const page = makeMockPage({
       matches: {
-        'class*="punish"': [
+        'class*="punish" i': [
           {
             visible: false,
             tag: 'div',
@@ -264,7 +462,7 @@ describe('risk-detector', () => {
 
     const riskPage = makeMockPage({
       matches: {
-        'class*="restrict"': [
+        'class*="restrict" i': [
           { visible: true, tag: 'div', className: 'restrict-overlay', width: 600, height: 400 },
         ],
       },
@@ -279,7 +477,7 @@ describe('risk-detector', () => {
     const page = makeMockPage({
       matches: {
         'div[class*="slider"]': [{ visible: false, tag: 'div', className: 'slider-a' }],
-        'class*="risk"': [{ visible: false, tag: 'div', className: 'risk-modal' }],
+        'class*="risk" i': [{ visible: false, tag: 'div', className: 'risk-modal' }],
       },
     });
 
@@ -315,6 +513,83 @@ describe('risk-detector', () => {
     assert.equal(Object.hasOwn(signal, 'match'), false);
     for (const args of isVisibleArgs) {
       assert.deepEqual(args, []);
+    }
+  });
+
+  it('enforces case-sensitivity in CSS mock unless the i flag is present', () => {
+    const node = makeDomNode({ className: 'riskModal' });
+    assert.equal(node.closest('[class*="modal"]'), null);
+    assert.equal(node.closest('[class*="modal" i]'), node);
+  });
+
+  it('matches camelCase and uppercase risk modals and ancestors via CSS i-flag selectors', async () => {
+    const cases = [
+      {
+        name: 'riskModal without ARIA',
+        tree: [{ className: 'riskModal' }],
+        expectedClass: 'riskModal',
+      },
+      {
+        name: 'punishDialog without ARIA',
+        tree: [{ className: 'punishDialog' }],
+        expectedClass: 'punishDialog',
+      },
+      {
+        name: 'PUNISH_MODAL without ARIA',
+        tree: [{ className: 'PUNISH_MODAL' }],
+        expectedClass: 'PUNISH_MODAL',
+      },
+      {
+        name: 'RestrictOverlay without ARIA',
+        tree: [{ className: 'RestrictOverlay' }],
+        expectedClass: 'RestrictOverlay',
+      },
+      {
+        name: 'MaskWrap ancestor with riskContent child',
+        tree: [{ className: 'MaskWrap', children: [{ className: 'riskContent' }] }],
+        expectedClass: 'riskContent',
+      },
+      {
+        name: 'PopupShell ancestor with RISK_BODY child',
+        tree: [{ className: 'PopupShell', children: [{ className: 'RISK_BODY' }] }],
+        expectedClass: 'RISK_BODY',
+      },
+    ];
+
+    for (const { name, tree, expectedClass } of cases) {
+      const page = makeCssMockPage({ tree });
+      const signal = await detectPageRisk(page, { phase: 'submit:before' });
+      assert.deepEqual(page.parseErrors, [], `${name}: unexpected selector parse error`);
+      assert.equal(signal.detected, true, `${name}: expected risk-modal detection`);
+      assert.equal(signal.type, 'risk-modal', name);
+      assert.equal(signal.match.className, expectedClass, name);
+    }
+  });
+
+  it('ignores non-modal and camelCase notice-bar elements under strict CSS i-flag matching', async () => {
+    const cases = [
+      {
+        name: 'standalone punish-notice-bar_wrapper__1huTq',
+        tree: [{ className: 'punish-notice-bar_wrapper__1huTq' }],
+      },
+      {
+        name: 'camelCase punishNoticeBar ancestor inside MaskWrap',
+        tree: [{
+          className: 'MaskWrap',
+          children: [{
+            className: 'punishNoticeBar',
+            children: [{ className: 'punishContent' }],
+          }],
+        }],
+      },
+    ];
+
+    for (const { name, tree } of cases) {
+      const page = makeCssMockPage({ tree });
+      const signal = await detectPageRisk(page, { phase: 'submit:before' });
+      assert.deepEqual(page.parseErrors, [], `${name}: unexpected selector parse error`);
+      assert.equal(signal.detected, false, `${name}: expected notice bar to be ignored`);
+      assert.equal(signal.type, null, name);
     }
   });
 });

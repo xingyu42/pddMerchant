@@ -23,19 +23,19 @@ const MODAL_CONTAINERS = [
   '[role="dialog"]',
   '[role="alertdialog"]',
   '[aria-modal="true"]',
-  '[class*="modal"]',
-  '[class*="dialog"]',
-  '[class*="overlay"]',
-  '[class*="popup"]',
-  '[class*="mask"]',
+  '[class*="modal" i]',
+  '[class*="dialog" i]',
+  '[class*="overlay" i]',
+  '[class*="popup" i]',
+  '[class*="mask" i]',
 ];
 
 // Require modal/dialog/overlay semantics so non-modal notice bars on /home/
 // (e.g. punish-notice-bar_wrapper__*) do not trigger false risk-modal hits.
 const RISK_MODAL_SELECTORS = RISK_TERMS.map((term) => (
   MODAL_CONTAINERS.flatMap((container) => [
-    `${container}[class*="${term}"]`,
-    `${container} [class*="${term}"]`,
+    `${container}[class*="${term}" i]`,
+    `${container} [class*="${term}" i]`,
   ]).join(', ')
 ));
 
@@ -65,10 +65,10 @@ function readElementMeta(el) {
   let ancestorIsNoticeBar = false;
   if (typeof el.closest === 'function') {
     hasModalAncestor = Boolean(
-      el.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [class*="modal"], [class*="dialog"], [class*="overlay"], [class*="popup"], [class*="mask"]'),
+      el.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [class*="modal" i], [class*="dialog" i], [class*="overlay" i], [class*="popup" i], [class*="mask" i]'),
     );
     ancestorIsNoticeBar = Boolean(
-      el.closest('[class*="notice-bar"], [class*="notice_bar"], [class*="noticebar"]'),
+      el.closest('[class*="notice-bar" i], [class*="notice_bar" i], [class*="noticebar" i]'),
     );
   }
 
