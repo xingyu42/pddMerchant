@@ -3,6 +3,7 @@ import { describe, it } from 'vitest';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
 import {
   buildPricingPlan,
+  buildMediaComparisonKey,
   validatePricingPlan,
   validateFullCountDiscountRate,
   planPreDraftPublish,
@@ -166,6 +167,78 @@ describe('draft-planner (pre-draft planning)', () => {
         () => planPreDraftPublish(makeValidSource(), { fullCountDiscountRate: 0.45 }),
         (err) => err instanceof PddCliError && err.code === 'E_CONFIG_INVALID',
       );
+    });
+
+    it('normalizes media comparison keys without stripping .jpeg.a.jpeg and blocks reversed media lists without URL leaks', () => {
+      assert.equal(
+        buildMediaComparisonKey('https://img.pddpic.com/path/hero.jpeg.a.jpeg?imageView2/2/w/800&tok=SECRET#frag'),
+        'https://img.pddpic.com/path/hero.jpeg.a.jpeg',
+      );
+      assert.notEqual(
+        buildMediaComparisonKey('https://img.pddpic.com/path/hero.jpeg.a.jpeg'),
+        buildMediaComparisonKey('https://img.pddpic.com/path/hero.jpeg'),
+      );
+
+      const source = makeValidSource({
+        carousel: [
+          'https://img.pddpic.com/a.jpeg.a.jpeg?imageView2/2/w/800&tok=SECRET_A',
+          'https://img.pddpic.com/b.jpeg.a.jpeg?tok=SECRET_B',
+        ],
+        detailImgs: [
+          'https://img.pddpic.com/b.jpeg.a.jpeg?imageMogr2/thumbnail/750x',
+          'https://img.pddpic.com/a.jpeg.a.jpeg?imageView2/2/w/750',
+        ],
+      });
+      const snapshotCarousel = [...source.carousel];
+      const snapshotDetail = [...source.detailImgs];
+
+      assert.throws(
+        () => planPreDraftPublish(source),
+        (err) => err instanceof PddCliError
+          && err.code === 'E_BUSINESS'
+          && err.exitCode === ExitCodes.BUSINESS
+          && err.detail?.issue === 'source_media_lists_reversed'
+          && err.detail?.carousel_count === 2
+          && err.detail?.detail_count === 2
+          && !JSON.stringify({ message: err.message, hint: err.hint, detail: err.detail }).includes('SECRET_A')
+          && !JSON.stringify({ message: err.message, hint: err.hint, detail: err.detail }).includes('pddpic.com'),
+      );
+      assert.deepEqual(source.carousel, snapshotCarousel);
+      assert.deepEqual(source.detailImgs, snapshotDetail);
+
+      // Distinct .jpeg.a.jpeg vs .jpeg paths are not treated as reversed or overlapping
+      const distinct = planPreDraftPublish(makeValidSource({
+        carousel: ['https://img.pddpic.com/a.jpeg.a.jpeg', 'https://img.pddpic.com/b.jpeg.a.jpeg'],
+        detailImgs: ['https://img.pddpic.com/b.jpeg', 'https://img.pddpic.com/a.jpeg'],
+      }));
+      assert.deepEqual(distinct.mediaWarnings, []);
+
+      // Single-item identical and duplicate-single lists emit warning without reverse block
+      const singleIdentical = planPreDraftPublish(makeValidSource({
+        carousel: ['https://img.pddpic.com/only.jpeg?w=800'],
+        detailImgs: ['https://img.pddpic.com/only.jpeg?w=750'],
+      }));
+      assert.deepEqual(singleIdentical.mediaWarnings, ['source_media_lists_overlapping']);
+
+      const dupSingle = planPreDraftPublish(makeValidSource({
+        carousel: ['https://img.pddpic.com/only.jpeg', 'https://img.pddpic.com/only.jpeg'],
+        detailImgs: ['https://img.pddpic.com/only.jpeg', 'https://img.pddpic.com/only.jpeg'],
+      }));
+      assert.deepEqual(dupSingle.mediaWarnings, ['source_media_lists_overlapping']);
+
+      // Non-reversed full identical multi-image set emits overlap warning
+      const sameOrder = planPreDraftPublish(makeValidSource({
+        carousel: ['https://img.pddpic.com/1.jpeg', 'https://img.pddpic.com/2.jpeg'],
+        detailImgs: ['https://img.pddpic.com/1.jpeg', 'https://img.pddpic.com/2.jpeg'],
+      }));
+      assert.deepEqual(sameOrder.mediaWarnings, ['source_media_lists_overlapping']);
+
+      // Normal single hero reuse across 5 carousel and 6 detail images emits no warning
+      const normalReuse = planPreDraftPublish(makeValidSource({
+        carousel: [1, 2, 3, 4, 5].map((n) => `https://img.pddpic.com/c-${n}.jpeg`),
+        detailImgs: ['https://img.pddpic.com/c-1.jpeg', ...[2, 3, 4, 5, 6].map((n) => `https://img.pddpic.com/d-${n}.jpeg`)],
+      }));
+      assert.deepEqual(normalReuse.mediaWarnings, []);
     });
   });
 });

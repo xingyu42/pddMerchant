@@ -3,6 +3,7 @@
 > 数据来源：jshook 抓包 mms.pinduoduo.com + mobile.yangkeduo.com (2026-05-13)
 > category.chunk.js 静态分析 + 实际表单操作抓包
 > 实证修订 (2026-12-13 Phase 0)：通过 `/home/` 页内 `mmsRequestClient` 对全部商家端发布端点做了实测验证，下文已按实测结果修正请求体字段、返回结构与纯 JS 上传链路。
+> 实证补充 (2026-12-23 Issue #6)：结合本地消费者抓包样本（样本 A / 样本 B / 样本 C）与商家后台只读核验，补充了轮播/详情源字段差异、`rules/limit/new` 动态上限、轮播上传校验口径及详情回查现象。
 
 ---
 
@@ -162,6 +163,17 @@ const data = await page.evaluate(() => {
 | `/proxy/api/api/oak/integration/render` | 动态渲染完整商品数据 (价格/轮播/SKU) |
 | `/proxy/api/api/oak/integration/require_extra` | 补充数据 |
 
+### 2.5 源商品抓包媒体字段实证 (2026-12-23, Issue #6)
+
+基于本地抓包原始 JSON 样本（只读复核）确认以下结构差异：
+
+- **`ui.carousel_section.picture_list` 为真实轮播图权威来源**：
+  - 样本 A：`picture_list` 含 `5` 张 `1440×1440` 图片（`type: 1`, `gallery_pic: 1`），仅第 1 张与 `goods.hd_url` 相同。
+  - 样本 B：`picture_list` 含 `6` 张图片（`5` 张方图 + `1` 张 `1500×2000` `3:4` `type: 13`, `gallery_pic: 1`，含 `live_type: 1` 与 `live_video_url`）。
+  - 网关 raw 缓存 v2 仅保留 `ui.carousel_section.picture_list` 内的静态图片标量元数据（`id`、`goods_id`、`url`、`width`、`height`、`type`、`gallery_pic`、`enable_share`），剔除视频字段与其余 `ui` 键。
+- **`goods.gallery` `type: 2` 为详情图反向镜像**：三个样本中 `goods.gallery` 的 `type: 2` 列表均与 `goods.decoration` 精确倒序对应（样本 A: `27` 项；样本 B: `7` 项；样本 C: `9` 项），不可在缺失 `ui.carousel_section` 时直接作为轮播图兜底。
+- **`goods.decoration` 负 `priority` 占位楼层**：`priority: -1`（常见 `floor_id: 1`）通常为 `hd_url` 占位图；须先按有效负 `priority` 剔除占位再去重（样本 C 的 `hd_url` 同时出现在索引 `0`（`priority: -1`）与索引 `6`（非负 `priority`），先删占位再去重可保留 `8` 张详情图）。
+
 ---
 
 ## 三、商家后台 API 端点 (mms.pinduoduo.com)
@@ -199,7 +211,7 @@ Headers:
 | `/glide/v2/mms/edit/commit/submit` | POST | **提交发布**：`{ goods_commit_id, goods_id }` |
 | `/glide/v2/mms/edit/commit/delete` | POST | **删除草稿**：须经 `mmsRequestClient` 同时传 `{ goods_commit_id, goods_id }`（仅传 `goods_commit_id` 返回 500），删除后 `commit_deleted: 1` |
 | `/glide/v2/mms/edit/commit/copyGoodsCommitAndSubmit` | POST | 复制发布同款 |
-| `/glide/v2/mms/query/commit/detail` | POST | **查询草稿详情**：须经 `mmsRequestClient`（裸 `fetch` 返回 `2000000`）；返回 `galleries`、`sku`、`size_spec_id` 等，`goods_property_list` 恒为 `null` |
+| `/glide/v2/mms/query/commit/detail` | POST | **查询草稿详情**：须经 `mmsRequestClient`（裸 `fetch` 返回 `2000000`）；返回 `galleries`（旧草稿样本只读核验可见 `type: 1` 与 `type: 2` 镜像成对出现，各 `10` 条且 URL 相同；新建未提交草稿样本仅返回 `5` 条 `type: 1`，均为 `1440×1440`）、`sku`、`size_spec_id` 等，`goods_property_list` 恒为 `null` |
 | `/glide/v2/mms/query/goods/can_edit` | POST | 可编辑检查 |
 
 ### 3.4 SPU / 属性模板
@@ -248,7 +260,7 @@ Headers:
 | `/glide/v2/mms/edit/commit/pre/risk` | POST | 提交前风控检查 |
 | `/glide/v2/mms/query/property/weak_verify` | POST | 属性弱校验 |
 | `/glide/v2/mms/query/sensitive_word/check` | POST | 敏感词检查 |
-| `/glide/v2/mms/query/rules/limit/new` | POST | 发布规则限制 |
+| `/glide/v2/mms/query/rules/limit/new` | POST | **发布规则限制（调研记录，当前 CLI 未接入）**：请求 `{ cat_id, goods_type: 1, goods_id, goods_commit_id, second_hand: 0 }`；响应 `result.detail_gallery_limit` 为布尔值，`false` 对应商家后台编辑器详情图上限 `50` 张 / `35000px`，`true` 对应 `100` 张 / `60000px`（`true` 分支、超过 `50` 张服务端行为及 `is_image_compress` 来源端点均待实测） |
 
 ### 3.9 运费 / 物流
 
@@ -383,7 +395,7 @@ Headers:
 }
 ```
 
-> 注意请求与返回键名不对称：`decoration/commit/save` 请求键为 `decoration_floor_list`，而 `decoration/commit/query/V2` 返回键为 `floor_list`；**每张详情图须独占一个 `{ type: "image", content_list: [singleImage] }` 楼层**（单楼层塞入多图时 `decoration/commit/save` 虽返回 `success: true`，但服务端静默丢弃导致 `query/V2` 读回 `floor_list` 为空）。详情装修与 `action/edit` 实测 100% 独立，再次调用 `action/edit` 不会清空已保存详情图。`type`: `"image"` 纯图 / `"text"` 文字+图 / `"video"` 视频。
+> 注意请求与返回键名不对称：`decoration/commit/save` 请求键为 `decoration_floor_list`，而 `decoration/commit/query/V2` 返回键为 `floor_list`（服务端回读可能附带 `floor_id`、`priority`、`key` 并归一化 `img_url`）；**每张详情图须独占一个 `{ type: "image", content_list: [singleImage] }` 楼层**（单楼层塞入多图时 `decoration/commit/save` 虽返回 `success: true`，但服务端静默丢弃导致 `query/V2` 读回 `floor_list` 为空）。详情装修与 `action/edit` 实测 100% 独立，再次调用 `action/edit` 不会清空已保存详情图。商家后台只读核验观察到：旧草稿样本右侧快捷编辑面板显示 `已上传20/50张`（`quickImgsLoaded=20`），而左侧预览 iframe 无头模式下 `imgLoaded=0`（待有头环境对照复核）；新建草稿样本 `floor_list` 为 `26` 条（`width=750`，总高 `24561px`，首层 `750×1074`），编辑器显示 `已上传26/50张`（`quickImgsLoaded=26`）。`type`: `"image"` 纯图 / `"text"` 文字+图 / `"video"` 视频。
 
 ### 5.3 关键字段说明
 
@@ -512,10 +524,10 @@ file input change → upload_init → upload_part → upload_complete → img_ur
 
 | 约束 | 说明 |
 |------|------|
-| 轮播图尺寸 | 最小 480×480，推荐 750×750 正方形 |
-| 详情图宽度 | 750px |
+| 轮播图要求 | 后台编辑页提示：比例 `1:1` 或 `3:4`，宽高均 `> 480px`，单张 `<= 3MB`，最多 `10` 张（当前 CLI 仅做数量上限 `10` 截断与告警） |
+| 详情图要求 | 后台编辑页在 `detail_gallery_limit: false` 类目上限 `50` 张 / `<= 35000px`、`true` 时 `100` 张 / `<= 60000px`（`is_image_compress` 来源端点待实测，宽度推荐 `750px`）；当前 CLI 上限固定 `100` 张并透出截断告警 |
 | 格式 | 仅 JPEG / PNG |
-| 多文件 | 建议逐张传 + waitForResponse 确认 |
+| 多文件 | 逐张申请一次性签名并顺序上传（`pdd-cli` 精简路径） |
 
 ---
 

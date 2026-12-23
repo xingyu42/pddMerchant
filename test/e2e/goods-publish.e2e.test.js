@@ -162,6 +162,47 @@ describe('goods templates and goods publish fixture E2E', () => {
     assert.equal(badPayload.status, 6);
     assert.equal(badPayload.envelope.error.code, 'E_BUSINESS');
     assert.equal(badPayload.envelope.error.detail.stage, 'populate_and_save_draft');
+
+    const reversedSource = runCli(['goods', 'publish', '--url', '123456', '--confirm'], {
+      fixtures: {
+        ...createFactFixtures(),
+        ...createPublishFixtures({
+          'goods-publish/source.json': createSyntheticPublishSource({
+            carousel: [
+              'https://img.pddpic.com/e2e-rev-1.jpeg.a.jpeg?tok=SECRET_E2E_1',
+              'https://img.pddpic.com/e2e-rev-2.jpeg.a.jpeg?tok=SECRET_E2E_2',
+            ],
+            detailImgs: [
+              'https://img.pddpic.com/e2e-rev-2.jpeg.a.jpeg?imageView2/2/w/750',
+              'https://img.pddpic.com/e2e-rev-1.jpeg.a.jpeg?imageView2/2/w/750',
+            ],
+          }),
+        }),
+      },
+    });
+    assert.equal(reversedSource.status, 6);
+    assert.equal(reversedSource.envelope.ok, false);
+    assert.equal(reversedSource.envelope.error.code, 'E_BUSINESS');
+    assert.equal(reversedSource.envelope.error.detail.stage, 'plan_pre_draft');
+    assert.equal(reversedSource.envelope.error.detail.issue, 'source_media_lists_reversed');
+    assert.equal(reversedSource.envelope.error.detail.carousel_count, 2);
+    assert.equal(reversedSource.envelope.error.detail.detail_count, 2);
+    assert.equal(JSON.stringify(reversedSource.envelope).includes('SECRET_E2E_1'), false);
+    assert.equal(JSON.stringify(reversedSource.envelope).includes('e2e-rev-1'), false);
+
+    const overlapSource = runCli(['goods', 'publish', '--url', '123456'], {
+      fixtures: {
+        ...createFactFixtures(),
+        ...createPublishFixtures({
+          'goods-publish/source.json': createSyntheticPublishSource({
+            carousel: ['https://img.pddpic.com/e2e-same-1.jpeg', 'https://img.pddpic.com/e2e-same-2.jpeg'],
+            detailImgs: ['https://img.pddpic.com/e2e-same-1.jpeg', 'https://img.pddpic.com/e2e-same-2.jpeg'],
+          }),
+        }),
+      },
+    });
+    assert.equal(overlapSource.status, 0, overlapSource.stderr);
+    assert.ok(overlapSource.envelope.meta.warnings.includes('source_media_lists_overlapping'));
   });
 
   it('rejects --url + --source-file conflict and missing source options at parse time with E_USAGE', () => {

@@ -206,6 +206,70 @@ export function validatePricingPlan(plan, constraints = {}) {
   return { ok: errors.length === 0, errors, warnings };
 }
 
+export function buildMediaComparisonKey(rawUrl) {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  const candidate = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+    return candidate.split('#', 1)[0].split('?', 1)[0];
+  } catch {
+    return trimmed.split('#', 1)[0].split('?', 1)[0];
+  }
+}
+
+function dedupeMediaKeys(urls) {
+  if (!Array.isArray(urls)) return [];
+  const seen = new Set();
+  const keys = [];
+  for (const url of urls) {
+    const key = buildMediaComparisonKey(url);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+
+function inspectSourceMediaLists(source) {
+  const carouselKeys = dedupeMediaKeys(source?.carousel);
+  const detailKeys = dedupeMediaKeys(source?.detailImgs);
+  if (carouselKeys.length === 0 || detailKeys.length === 0) {
+    return { warnings: [] };
+  }
+
+  if (
+    carouselKeys.length >= 2
+    && carouselKeys.length === detailKeys.length
+    && carouselKeys.every((key, idx) => key === detailKeys[detailKeys.length - 1 - idx])
+  ) {
+    throw new PddCliError({
+      code: 'E_BUSINESS',
+      message: '源商品轮播图与详情图顺序完全相反，疑似采集结果错位',
+      hint: '已在创建商家草稿前停止；请检查源商品采集结果中的 carousel 与 detailImgs',
+      detail: {
+        issue: 'source_media_lists_reversed',
+        carousel_count: carouselKeys.length,
+        detail_count: detailKeys.length,
+      },
+      exitCode: ExitCodes.BUSINESS,
+    });
+  }
+
+  const detailSet = new Set(detailKeys);
+  const overlapCount = carouselKeys.filter((key) => detailSet.has(key)).length;
+  const minCount = Math.min(carouselKeys.length, detailKeys.length);
+  const warnings = [];
+  if (overlapCount > 0 && overlapCount / minCount >= 0.5) {
+    warnings.push('source_media_lists_overlapping');
+  }
+  return { warnings };
+}
+
 function sourceEvidenceError(issues, detail = {}) {
   return new PddCliError({
     code: 'E_BUSINESS',
@@ -256,11 +320,14 @@ export function planPreDraftPublish(source, { fullCountDiscountRate } = {}) {
     });
   }
 
+  const mediaCheck = inspectSourceMediaLists(normalizedSource);
+
   return {
     source: normalizedSource,
     skuPreviewPlan: preview.plan,
     pricingPlan,
     pricingValidation,
+    mediaWarnings: mediaCheck.warnings,
   };
 }
 

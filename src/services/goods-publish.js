@@ -348,6 +348,7 @@ async function runPublishFlow(ctx, sourceSpec, opts = {}) {
       fullCountDiscountRate: ctx.runtimeConfig?.fullCountDiscountRate,
     }),
   );
+  appendUniqueWarnings(warnings, preDraftPlan.mediaWarnings);
 
   const category = await runPublishStage('resolve_category', getSourceCached, () => {
     const catId3 = preDraftPlan.source.catID3 || preDraftPlan.source.catID;

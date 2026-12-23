@@ -185,7 +185,7 @@ describe('api-media-uploader', () => {
     assert.equal(threeFake.cleanup.mock.calls.length, 1);
   });
 
-  it('uploadCarouselViaApi caps at 10, emits partial warnings, and fails closed when all uploads fail', async () => {
+  it('uploadCarouselViaApi caps at 10, emits carousel_image_truncated and partial warnings, and fails closed when all uploads fail', async () => {
     const twelveUrls = Array.from({ length: 12 }, (_, idx) => `https://img.pddpic.com/c-${idx}.jpg`);
     let receivedUrlCount = 0;
     const fake = createFakeDownload(
@@ -211,7 +211,12 @@ describe('api-media-uploader', () => {
 
     assert.equal(receivedUrlCount, 10);
     assert.equal(res.uploaded.length, 8);
-    assert.deepEqual(res.warnings, ['carousel_image_download_partial', 'carousel_image_upload_partial']);
+    assert.deepEqual(res.warnings, [
+      'image_download_failed:9',
+      'carousel_image_truncated',
+      'carousel_image_download_partial',
+      'carousel_image_upload_partial',
+    ]);
     assert.equal(fake.cleanup.mock.calls.length, 1);
 
     const failFake = createFakeDownload([{ name: '0.jpg', bytes: TINY_PNG }]);
@@ -231,17 +236,17 @@ describe('api-media-uploader', () => {
     assert.equal(failFake.cleanup.mock.calls.length, 1);
   });
 
-  it('uploadDetailViaApi caps at 20 and emits detail partial warnings', async () => {
-    const twentyTwoUrls = Array.from({ length: 22 }, (_, idx) => `https://img.pddpic.com/d-${idx}.jpg`);
+  it('uploadDetailViaApi keeps all 26 detail images without truncation warning', async () => {
+    const twentySixUrls = Array.from({ length: 26 }, (_, idx) => `https://img.pddpic.com/d-${idx}.jpg`);
     let receivedCount = 0;
     const fake = createFakeDownload(
-      Array.from({ length: 19 }, (_, idx) => ({ name: `${idx}.jpg`, bytes: TINY_PNG })),
+      Array.from({ length: 26 }, (_, idx) => ({ name: `${idx}.jpg`, bytes: TINY_PNG })),
     );
-    const res = await uploadDetailViaApi(twentyTwoUrls, {
+    const res = await uploadDetailViaApi(twentySixUrls, {
       getSignature: async () => 'SIGN_D',
       downloadImagesImpl: async (urls) => {
         receivedCount = urls.length;
-        return { filePaths: fake.filePaths, warnings: ['image_download_failed:19'], cleanup: fake.cleanup };
+        return { filePaths: fake.filePaths, warnings: [], cleanup: fake.cleanup };
       },
       fetchImpl: async () => ({
         ok: true,
@@ -249,9 +254,37 @@ describe('api-media-uploader', () => {
         json: async () => ({ url: 'https://img.pddpic.com/d-up.jpg', width: 750, height: 1000 }),
       }),
     });
-    assert.equal(receivedCount, 20);
-    assert.equal(res.uploaded.length, 19);
-    assert.deepEqual(res.warnings, ['detail_image_download_partial']);
+    assert.equal(receivedCount, 26);
+    assert.equal(res.uploaded.length, 26);
+    assert.deepEqual(res.warnings, []);
+    assert.equal(fake.cleanup.mock.calls.length, 1);
+  });
+
+  it('uploadDetailViaApi caps at 100, merges download warnings, and emits detail_image_truncated', async () => {
+    const overLimitUrls = Array.from({ length: 102 }, (_, idx) => `https://img.pddpic.com/d-${idx}.jpg`);
+    let receivedCount = 0;
+    const fake = createFakeDownload(
+      Array.from({ length: 99 }, (_, idx) => ({ name: `${idx}.jpg`, bytes: TINY_PNG })),
+    );
+    const res = await uploadDetailViaApi(overLimitUrls, {
+      getSignature: async () => 'SIGN_D',
+      downloadImagesImpl: async (urls) => {
+        receivedCount = urls.length;
+        return { filePaths: fake.filePaths, warnings: ['image_download_failed:99'], cleanup: fake.cleanup };
+      },
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ url: 'https://img.pddpic.com/d-up.jpg', width: 750, height: 1000 }),
+      }),
+    });
+    assert.equal(receivedCount, 100);
+    assert.equal(res.uploaded.length, 99);
+    assert.deepEqual(res.warnings, [
+      'image_download_failed:99',
+      'detail_image_truncated',
+      'detail_image_download_partial',
+    ]);
     assert.equal(fake.cleanup.mock.calls.length, 1);
   });
 

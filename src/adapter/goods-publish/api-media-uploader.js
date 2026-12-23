@@ -3,6 +3,7 @@ import { basename } from 'node:path';
 import { throwIfAborted } from '../../infra/abort.js';
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
 import { getLogger } from '../../infra/logger.js';
+import { appendUniqueWarnings } from '../../infra/output.js';
 import { GOODS_PUBLISH_UPLOAD_SIGNATURE } from '../endpoints/goods-publish.js';
 import { runEndpoint } from '../run-endpoint.js';
 import { downloadImagesToTemp } from './image-handler.js';
@@ -10,7 +11,7 @@ import { downloadImagesToTemp } from './image-handler.js';
 const STORE_IMAGE_URL = 'https://file.pinduoduo.com/v3/store_image';
 const DEFAULT_BUCKET_TAG = 'mms-material-img';
 const CAROUSEL_MAX_COUNT = 10;
-const DETAIL_MAX_COUNT = 20;
+const DETAIL_MAX_COUNT = 100;
 
 function shouldStopUpload(err, signal) {
   return signal?.aborted || err?.name === 'AbortError'
@@ -279,6 +280,7 @@ export async function uploadImageBatch({
   throwIfAborted(signal);
   const list = Array.isArray(urls) ? urls : [];
   const targetUrls = Number.isSafeInteger(maxCount) && maxCount > 0 ? list.slice(0, maxCount) : [...list];
+  const truncatedCount = Math.max(0, list.length - targetUrls.length);
   if (targetUrls.length === 0) {
     throw mediaUploadError(
       'image_batch_empty',
@@ -330,6 +332,7 @@ export async function uploadImageBatch({
         requested: targetUrls.length,
         downloaded: entries.length,
         uploaded: uploaded.length,
+        truncated: truncatedCount,
         failed_download: failedDownloadCount,
         failed_upload: failedUploadCount,
         image_transform: Boolean(imageTransform),
@@ -341,6 +344,7 @@ export async function uploadImageBatch({
       uploaded,
       failedDownloadCount,
       failedUploadCount,
+      truncatedCount,
       warnings: downloadWarnings,
     };
   } finally {
@@ -356,6 +360,8 @@ export async function uploadCarouselViaApi(urls, options = {}) {
     allowPartial: true,
   });
   const warnings = [];
+  appendUniqueWarnings(warnings, result.warnings);
+  if (result.truncatedCount > 0) warnings.push('carousel_image_truncated');
   if (result.failedDownloadCount > 0) warnings.push('carousel_image_download_partial');
   if (result.failedUploadCount > 0) warnings.push('carousel_image_upload_partial');
   return {
@@ -372,6 +378,8 @@ export async function uploadDetailViaApi(urls, options = {}) {
     allowPartial: true,
   });
   const warnings = [];
+  appendUniqueWarnings(warnings, result.warnings);
+  if (result.truncatedCount > 0) warnings.push('detail_image_truncated');
   if (result.failedDownloadCount > 0) warnings.push('detail_image_download_partial');
   if (result.failedUploadCount > 0) warnings.push('detail_image_upload_partial');
   return {

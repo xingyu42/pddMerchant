@@ -708,6 +708,31 @@ describe('draft-guard', () => {
         }),
         (err) => err instanceof PddCliError && err.detail?.issues?.includes('no_images'),
       );
+
+      // Mirrored galleries (10 type:1 + 10 type:2 with identical URLs) verify cleanly
+      const mirroredGalleries = [
+        ...Array.from({ length: 10 }, (_, idx) => ({ url: `https://img.pddpic.com/g-${idx}.jpg`, type: 1 })),
+        ...Array.from({ length: 10 }, (_, idx) => ({ url: `https://img.pddpic.com/g-${idx}.jpg`, type: 2 })),
+      ];
+      const mirroredNormalized = normalizeDraftDetailResponse({
+        success: true,
+        errorCode: 0,
+        result: { ...liveDetailResponse.result, galleries: mirroredGalleries },
+      });
+      assert.equal(mirroredNormalized.available, true);
+      assert.equal(mirroredNormalized.data.gallery.length, 20);
+      const mirroredVerified = verifyDraftDetail({
+        success: true,
+        errorCode: 0,
+        result: { ...liveDetailResponse.result, galleries: mirroredGalleries },
+      }, {
+        goodsCommitId: '208700604622',
+        expectedCostTemplateId: 545736332677433,
+        expectedFullCountDiscountRate: 0.95,
+        strictVerify: true,
+      });
+      assert.equal(mirroredVerified.ok, true);
+      assert.deepEqual(mirroredVerified.issues, []);
     });
 
     it.each([
