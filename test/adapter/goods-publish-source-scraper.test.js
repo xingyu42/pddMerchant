@@ -368,6 +368,47 @@ describe('source-scraper bounded extraction & overflow markers', () => {
     assert.equal(decoded.limitIssues, undefined);
   });
 
+  it.each(['specs', 'properties'])('detects raw SKU %s overflow before filtering empty placeholders and classifies as E_SOURCE_SKU_UNAVAILABLE', async (field) => {
+    const emptyPlaceholders = Array.from({ length: 10 }, (_, idx) => (idx % 2 === 0 ? null : { spec_key: '', spec_value: '' }));
+    const rawData = {
+      goods: {
+        goodsID: '1005333809171',
+        goodsName: '女童睡衣套装',
+        catID: 15021,
+        linePrice: '20.00',
+        skus: [
+          {
+            skuID: '1',
+            groupPrice: '10.00',
+            normalPrice: '15.00',
+            quantity: 10,
+            [field]: [
+              { spec_key: '颜色', spec_value: '白色' },
+              ...emptyPlaceholders,
+              { spec_key: '尺码', spec_value: 'L' },
+            ],
+          },
+        ],
+      },
+    };
+
+    const result = await runWithMockDom(rawData, () =>
+      observeSourceGoodsPage(makeMockSourcePage(), '1005333809171', { simulate: false }),
+    );
+    const decoded = result.observation._decodedSkuSource;
+    assert.deepEqual(decoded.skuDimensions, [{ name: '颜色', values: [{ id: '白色', text: '白色' }] }]);
+    assert.deepEqual(decoded.skus[0][field], [{ name: '颜色', text: '白色' }]);
+    assert.ok(decoded.limitIssues.includes('sku_dimension_limit_exceeded'));
+
+    const classified = classifySourceObservation({
+      ...result.observation,
+      carousel: ['https://img.pddpic.com/mms-goods-image/a.jpeg'],
+    });
+    assert.equal(classified.kind, 'invalid');
+    assert.equal(classified.error.code, 'E_SOURCE_SKU_UNAVAILABLE');
+    assert.ok(classified.error.detail.issues.includes('sku_dimension_limit_exceeded'));
+  });
+
   it('maps consumer-side captcha/slider/risk-modal to E_RATE_LIMIT', async () => {
     const captchaPage = {
       url: () => 'https://mobile.yangkeduo.com/goods.html?goods_id=1005333809171',

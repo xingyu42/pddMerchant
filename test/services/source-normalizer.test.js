@@ -534,6 +534,49 @@ describe('source-normalizer', () => {
       assert.equal(classified.error.code, 'E_SOURCE_SKU_UNAVAILABLE');
       assert.ok(classified.error.detail.issues.some((issue) => issue.endsWith('_limit_exceeded')));
     });
+
+    it('routes limitIssues overflow across early/final observations lacking SKUs to E_SOURCE_SKU_UNAVAILABLE instead of consumer_degradation', () => {
+      const sharedDimensions = [{ name: '颜色', values: [{ id: '1', text: '白色' }] }];
+      const earlyObservation = makeRawObservation({
+        price: '14.70',
+        skuText: '',
+        _maskHint: false,
+        _decodedSkuSource: {
+          goodsID: '123456',
+          linePrice: '59.00',
+          skuDimensions: sharedDimensions,
+          skus: [],
+        },
+      });
+      const finalObservation = makeRawObservation({
+        price: '14.70',
+        skuText: '',
+        _maskHint: false,
+        _decodedSkuSource: {
+          goodsID: '123456',
+          linePrice: '59.00',
+          skuDimensions: sharedDimensions,
+          skus: [],
+          limitIssues: ['sku_dimension_value_limit_exceeded'],
+        },
+      });
+
+      assert.ok(scoreSourceObservation(earlyObservation).score > scoreSourceObservation(finalObservation).score);
+      const classified = classifySourceObservation(finalObservation, { earlyObservation });
+      assert.equal(classified.kind, 'invalid');
+      assert.equal(classified.error.code, 'E_SOURCE_SKU_UNAVAILABLE');
+      assert.ok(classified.error.detail.issues.includes('sku_dimension_value_limit_exceeded'));
+
+      const reversed = classifySourceObservation(earlyObservation, { earlyObservation: finalObservation });
+      assert.equal(reversed.kind, 'invalid');
+      assert.equal(reversed.error.code, 'E_SOURCE_SKU_UNAVAILABLE');
+      assert.ok(reversed.error.detail.issues.includes('sku_dimension_value_limit_exceeded'));
+
+      const completeEarly = makeRawObservation();
+      const completeResult = classifySourceObservation(finalObservation, { earlyObservation: completeEarly });
+      assert.equal(completeResult.kind, 'ok');
+      assert.equal(completeResult.source.skus.length, 2);
+    });
   });
 
   describe('source cache whitelist projection & validation', () => {

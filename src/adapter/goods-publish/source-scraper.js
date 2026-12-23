@@ -173,16 +173,43 @@ function extractPageData(nodeGoodsId) {
     return projected;
   }
 
-  function collectSkuSpecIdIndex(rawSkus) {
+  function parseSkuSpecList(rawValue) {
+    const rawItems = toList(rawValue, MAX_SKU_DIMENSIONS);
+    return {
+      overflow: rawItems.length > MAX_SKU_DIMENSIONS,
+      specs: rawItems.map(projectSpec).filter(Boolean),
+    };
+  }
+
+  function parseSku(rawSku) {
+    const specsList = parseSkuSpecList(readValue(rawSku, ['specs']));
+    const propertiesList = parseSkuSpecList(readValue(rawSku, ['properties']));
+    return {
+      sku: {
+        skuID: readValue(rawSku, ['skuID', 'skuId']),
+        groupPrice: readValue(rawSku, ['groupPrice', 'group_price']),
+        normalPrice: readValue(rawSku, ['normalPrice', 'normal_price']),
+        quantity: readValue(rawSku, ['quantity', 'stock', 'inventory']),
+        thumbUrl: readValue(rawSku, ['thumbUrl', 'thumb_url']),
+        specValues: readValue(rawSku, ['specValues', 'spec_values']),
+        specs: specsList.specs.length > 0 ? specsList.specs : null,
+        properties: propertiesList.specs.length > 0 ? propertiesList.specs : null,
+      },
+      activeSpecs: specsList.specs.length > 0 ? specsList.specs : propertiesList.specs,
+      specOverflow: specsList.overflow || propertiesList.overflow,
+    };
+  }
+
+  function collectSkuSpecIdIndex(parsedSkus) {
     const valuesByDim = new Map();
     const keyIdsByDim = new Map();
     const valueIdsByDim = new Map();
-    const boundedSkus = rawSkus.length > MAX_SOURCE_SKUS
-      ? rawSkus.slice(0, MAX_SOURCE_SKUS)
-      : rawSkus;
-    for (const rawSku of boundedSkus) {
-      const rawSpecs = toList(readValue(rawSku, ['specs', 'properties']), MAX_SKU_DIMENSIONS);
-      for (const spec of rawSpecs.map(projectSpec).filter(Boolean)) {
+    const boundedSkus = parsedSkus.length > MAX_SOURCE_SKUS
+      ? parsedSkus.slice(0, MAX_SOURCE_SKUS)
+      : parsedSkus;
+    for (const parsedSku of boundedSkus) {
+      if (parsedSku.specOverflow) limitIssues.add('sku_dimension_limit_exceeded');
+      for (const spec of parsedSku.activeSpecs) {
         const name = String(spec.name);
         const text = String(spec.text);
         if (!valuesByDim.has(name)) {
@@ -219,11 +246,11 @@ function extractPageData(nodeGoodsId) {
     return { valuesByDim, keyIdsByDim, valueIdsByDim };
   }
 
-  function enrichDimensionsWithSkuSpecIds(dimensions, rawSkus) {
-    if (!Array.isArray(dimensions) || dimensions.length === 0 || !Array.isArray(rawSkus) || rawSkus.length === 0) {
+  function enrichDimensionsWithSkuSpecIds(dimensions, parsedSkus) {
+    if (!Array.isArray(dimensions) || dimensions.length === 0 || !Array.isArray(parsedSkus) || parsedSkus.length === 0) {
       return dimensions;
     }
-    const { keyIdsByDim, valueIdsByDim } = collectSkuSpecIdIndex(rawSkus);
+    const { keyIdsByDim, valueIdsByDim } = collectSkuSpecIdIndex(parsedSkus);
     return dimensions.map((dimension) => {
       const name = String(dimension.name);
       const keyIds = keyIdsByDim.get(name);
@@ -241,8 +268,8 @@ function extractPageData(nodeGoodsId) {
     });
   }
 
-  function dimensionsFromSkus(rawSkus) {
-    const { valuesByDim, keyIdsByDim, valueIdsByDim } = collectSkuSpecIdIndex(rawSkus);
+  function dimensionsFromSkus(parsedSkus) {
+    const { valuesByDim, keyIdsByDim, valueIdsByDim } = collectSkuSpecIdIndex(parsedSkus);
     return [...valuesByDim.entries()].map(([name, values]) => {
       const keyIds = keyIdsByDim.get(name);
       const specKeyId = keyIds && keyIds.size === 1 ? [...keyIds][0] : undefined;
@@ -256,7 +283,7 @@ function extractPageData(nodeGoodsId) {
     });
   }
 
-  function projectDimensions(goods, rawSkus) {
+  function projectDimensions(goods, parsedSkus) {
     const candidates = [
       readValue(goods, ['skuDimensions']),
       readValue(goods, ['sku_dimensions']),
@@ -292,7 +319,7 @@ function extractPageData(nodeGoodsId) {
           candidateLimitIssues.add('sku_dimension_limit_exceeded');
         }
         for (const issue of candidateLimitIssues) limitIssues.add(issue);
-        return enrichDimensionsWithSkuSpecIds(nested, rawSkus);
+        return enrichDimensionsWithSkuSpecIds(nested, parsedSkus);
       }
 
       const grouped = new Map();
@@ -343,25 +370,10 @@ function extractPageData(nodeGoodsId) {
           const specKeyId = keyIds && keyIds.size === 1 ? [...keyIds][0] : undefined;
           return specKeyId ? { name, specKeyId, values } : { name, values };
         });
-        return enrichDimensionsWithSkuSpecIds(flatDimensions, rawSkus);
+        return enrichDimensionsWithSkuSpecIds(flatDimensions, parsedSkus);
       }
     }
-    return dimensionsFromSkus(rawSkus);
-  }
-
-  function projectSku(rawSku) {
-    const specs = toList(readValue(rawSku, ['specs']), MAX_SKU_DIMENSIONS).map(projectSpec).filter(Boolean);
-    const properties = toList(readValue(rawSku, ['properties']), MAX_SKU_DIMENSIONS).map(projectSpec).filter(Boolean);
-    return {
-      skuID: readValue(rawSku, ['skuID', 'skuId']),
-      groupPrice: readValue(rawSku, ['groupPrice', 'group_price']),
-      normalPrice: readValue(rawSku, ['normalPrice', 'normal_price']),
-      quantity: readValue(rawSku, ['quantity', 'stock', 'inventory']),
-      thumbUrl: readValue(rawSku, ['thumbUrl', 'thumb_url']),
-      specValues: readValue(rawSku, ['specValues', 'spec_values']),
-      specs: specs.length > 0 ? specs : null,
-      properties: properties.length > 0 ? properties : null,
-    };
+    return dimensionsFromSkus(parsedSkus);
   }
 
   function projectGoodsProperties(goods) {
@@ -460,20 +472,21 @@ function extractPageData(nodeGoodsId) {
     ? decodedGoodsCandidate
     : null;
   const goodsSkus = toList(readValue(decodedGoods, ['skus']), MAX_SOURCE_SKUS);
-  const rawSkuQuality = (rawSkus) => rawSkus.reduce((score, rawSku) => {
-    const projected = projectSku(rawSku);
-    const specCount = (projected.specs?.length ?? 0) + (projected.properties?.length ?? 0);
-    const hasPrice = Number(projected.groupPrice) > 0 ? 1 : 0;
-    const hasStock = Number.isSafeInteger(Number(projected.quantity)) ? 1 : 0;
+  const rawSkuQuality = (parsedCandidateSkus) => parsedCandidateSkus.reduce((score, { sku }) => {
+    const specCount = (sku.specs?.length ?? 0) + (sku.properties?.length ?? 0);
+    const hasPrice = Number(sku.groupPrice) > 0 ? 1 : 0;
+    const hasStock = Number.isSafeInteger(Number(sku.quantity)) ? 1 : 0;
     return score + (specCount * 100) + (hasPrice * 10) + hasStock;
   }, 0);
   const looseSkusCoverParent = goodsSkus.length > 0
     && decodedSearch.looseSkus.length === goodsSkus.length;
-  const rawSkus = looseSkusCoverParent
-    && rawSkuQuality(decodedSearch.looseSkus) > rawSkuQuality(goodsSkus)
-    ? decodedSearch.looseSkus
-    : goodsSkus;
-  if (rawSkus.length > MAX_SOURCE_SKUS) limitIssues.add('source_sku_limit_exceeded');
+  const parsedGoodsSkus = goodsSkus.map(parseSku);
+  const parsedLooseSkus = looseSkusCoverParent ? decodedSearch.looseSkus.map(parseSku) : [];
+  const parsedSkus = looseSkusCoverParent
+    && rawSkuQuality(parsedLooseSkus) > rawSkuQuality(parsedGoodsSkus)
+    ? parsedLooseSkus
+    : parsedGoodsSkus;
+  if (parsedSkus.length > MAX_SOURCE_SKUS) limitIssues.add('source_sku_limit_exceeded');
 
   function extractFromFiber() {
     const roots = [document.getElementById('main'), document.getElementById('app'), document.getElementById('root')];
@@ -559,8 +572,8 @@ function extractPageData(nodeGoodsId) {
     _roots: ['main', 'app', 'root'].filter((id) => document.getElementById(id)).join(',') || 'none',
     _appWall: /打开(拼多多)?APP|在APP(内|中)?(打开|查看)|下载拼多多|立即打开/i.test(body),
     _decodedSkuSource: decodedGoods ? (() => {
-      const skuDimensions = projectDimensions(decodedGoods, rawSkus);
-      const skus = rawSkus.map(projectSku);
+      const skuDimensions = projectDimensions(decodedGoods, parsedSkus);
+      const skus = parsedSkus.map((entry) => entry.sku);
       const goodsProperties = projectGoodsProperties(decodedGoods);
       return {
         goodsID: decodedGoodsId,

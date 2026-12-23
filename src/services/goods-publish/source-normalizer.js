@@ -418,12 +418,41 @@ export function scoreSourceObservation(candidateData) {
   };
 }
 
+function collectSkuLimitIssues(source) {
+  const found = new Set();
+  if (!Array.isArray(source?.limitIssues)) return found;
+  for (const issue of source.limitIssues) {
+    if (typeof issue !== 'string') continue;
+    const trimmed = issue.trim();
+    if (SKU_LIMIT_ISSUES.has(trimmed)) found.add(trimmed);
+  }
+  return found;
+}
+
 export function selectBestObservation(earlyData, finalData) {
   const earlyScored = earlyData ? scoreSourceObservation(earlyData) : null;
   const finalScored = scoreSourceObservation(finalData);
-  const selectedSkuSource = earlyScored && earlyScored.score > finalScored.score
-    ? earlyScored.source
-    : finalScored.source;
+  const selectedScored = earlyScored && earlyScored.score > finalScored.score
+    ? earlyScored
+    : finalScored;
+  let selectedSkuSource = selectedScored.source;
+  if (!selectedScored.snapshot.complete) {
+    const mergedLimitIssues = new Set([
+      ...collectSkuLimitIssues(earlyData),
+      ...collectSkuLimitIssues(finalData),
+      ...(earlyScored ? earlyScored.snapshot.issues.filter((issue) => SKU_LIMIT_ISSUES.has(issue)) : []),
+      ...finalScored.snapshot.issues.filter((issue) => SKU_LIMIT_ISSUES.has(issue)),
+    ]);
+    if (mergedLimitIssues.size > 0 && selectedSkuSource && typeof selectedSkuSource === 'object') {
+      const existing = Array.isArray(selectedSkuSource.limitIssues)
+        ? selectedSkuSource.limitIssues.filter((issue) => typeof issue === 'string' && issue.trim())
+        : [];
+      selectedSkuSource = {
+        ...selectedSkuSource,
+        limitIssues: [...new Set([...existing, ...mergedLimitIssues])],
+      };
+    }
+  }
   const data = finalData && typeof finalData === 'object' ? { ...finalData } : {};
   delete data._decodedSkuSource;
   return { data, selectedSkuSource };
