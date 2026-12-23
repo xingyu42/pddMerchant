@@ -50,7 +50,7 @@ src/infra/                 envelope、output-sink、错误、日志、配置、S
 - 现存的跨层向下直连（允许）：`bin/pdd.js` 引用 `commands/runtime-options.js`、`commands/_runner.js` 与 `infra/runtime-cleanup.js`；runner（`src/commands/runner/`）与 `src/runtime/` 使用 adapter（浏览器、鉴权、店铺、fixture）；`commands/daemon.js` 引用 `src/daemon/run.js`；`src/daemon/` 只依赖 `src/runtime/`、`src/services/` 与 infra。全部非 runner 命令 handler（含 `doctor.js`、`login.js`、`account.js`、`config.js`）均经 services 或 runtime 注入端口访问 adapter。
 - `src/services/views/` 只依赖 infra（`units`、`metrics`）与 `services/operating-report.js`。
 - **接缝抽象原则**：
-  - **多实现才抽象 Port**：仅在真实存在至少两套适配器的外部边界引入 Port（如 `BrowserRuntimePort`、`AuthPort`、`MallPort`、`EndpointTransportPort`、`DaemonProcessPort`、`ConsoleLoginDriverPort`、`CategoryResolverPort`、`MerchantDraftEditorPort`）。
+  - **多实现才抽象 Port**：仅在真实存在至少两套适配器的外部边界引入 Port（如 `BrowserRuntimePort`、`AuthPort`、`MallPort`、`EndpointTransportPort`、`DaemonProcessPort`、`ConsoleLoginDriverPort`、`MerchantDraftEditorPort`）。
   - **SQLite 保持本地可替代（Local-substitutable）内部接缝**：数据库与存储模块（`db.js`、`account-store.js`、`daemon-state.js`、`goods-cost-store.js`、`leases.js`）直接通过 `PDD_DB_PATH` 在进程或单测间隔离替换，不为单一本地实现包裹冗余仓储 Port。
 - **守卫**：原 `test/layering-guard.unit.test.js` 已在 `cc0cb1c` 删除，分层目前靠 review 约束。
 
@@ -176,15 +176,14 @@ export const ORDER_LIST = {
 | --- | --- |
 | `source-scraper.js` | 消费端商品页浏览器观测（提取原始 SKU 维度、属性、价格、图片与风控状态） |
 | `qingguo-proxy.js` | 仅用于源商品抓取的青果代理（ADR 0001） |
-| `category-resolver.js` | 实例级 `CategoryResolverPort`，外部类目 API 解析类目搜索文本 |
 | `merchant-draft-editor.js` | API-first `MerchantDraftEditorPort`（`openDraft` / `populateAndSaveDraft` / `submitDraft`） |
 | `api-media-uploader.js` | 纯 JS 图片签名获取与直传（轮播图、SKU 预览图、详情图） |
 | `api-payload-builder.js` | 规格 ID 解析、草稿编辑 payload 与详情图楼层构造 |
 | `api-dynamic-properties.js` | 经 `/draco-ms/mms/template/with/property` 的动态属性模板查询与合并 |
 | `property-template.js` / `property-handlers.js` / `draft-contract.js` | 平台属性模板归一化、属性控件处理器注册表与规格维度角色分类契约 |
-| `draft-editor/write-throttle.js` | 私有可中止写操作令牌桶节流 |
+| `write-throttle.js` | 私有可中止写操作令牌桶节流 |
 | `image-handler.js` | 源图片下载与可选本地预处理（`downloadImagesToTemp`） |
-| `risk-detector.js` | 风控弹窗检测 |
+| `risk-detector.js` | 验证码与风控弹窗检测（仅识别带弹窗/遮罩语义的 `risk`/`restrict`/`punish` 元素，忽略非弹窗 notice bar） |
 
 #### 3.4.5 常驻进程相关
 
@@ -219,11 +218,11 @@ export const ORDER_LIST = {
 
 ## 五、商品发布流程
 
-`publishGoodsFromLink(ctx, goodsUrl, options)`（`services/goods-publish.js`，经 `GoodsPublishPort = { sourceFetcher, categoryResolver, draftEditor }` 编排）：
+`publishGoodsFromLink(ctx, goodsUrl, options)`（`services/goods-publish.js`，经 `GoodsPublishPort = { sourceFetcher, draftEditor }` 编排）：
 
 1. 解析商品链接并通过 `SourceProductFetcher.prepare` 读取源商品缓存；检查运费模板；缓存未命中时用消费者登录态抓取并写入缓存。
 2. 校验源数据、SKU 颜色预览图与定价计划（建草稿前纯规划 `planPreDraftPublish`）。
-3. 经 `CategoryResolverPort.resolve` 解析类目搜索文本，经 `MerchantDraftEditorPort.openDraft` 通过页内 `page-api` 校验类目资质与开放状态、调用 `edit/commit/create_new` 建草稿并拉取绑定草稿 ID 的初始属性模板（`template/mall`）。
+3. 经 `MerchantDraftEditorPort.openDraft` 通过页内 `page-api` 校验类目资质与开放状态、调用 `edit/commit/create_new` 建草稿并拉取绑定草稿 ID 的初始属性模板（`template/mall`）。
 4. 构建初始属性计划（`buildInitialPropertyPlan`），由 `MerchantDraftEditorPort.populateAndSaveDraft` 通过单条 API-first 流水线完成最多 5 轮动态属性收敛（`template/with/property`）、规格 ID 解析（`spec_module` / `query/spec/*`）、纯 JS 图片直传（`api-media-uploader.js`）、通过 `sizespec/*` 创建停用尺码表记录（无尺码维度、类目不支持、缺少有效分组或成功响应缺少记录 ID 时使用 `size_spec_id: null`）、组装含满件折扣（`fullCountDiscountRate`，默认 0.95）的编辑 payload、执行写前严格守卫校验（`draft-guard.js`）、提交 `action/edit` 与 `decoration/commit/save` 并通过 `decoration/commit/query/V2` 和 `query/commit/detail` 完成独立读回校验。
 5. 仅在 `--confirm` 时委托 `MerchantDraftEditorPort.submitDraft` 提交发布；源商品缓存默认保留至 3 天 TTL 过期失效（见 `.trellis/spec/infra/env-paths.md`）。
 
@@ -273,7 +272,7 @@ Vitest 按 `test/**/*.test.js` 自动发现。
 | `patrolEnabled` / `patrolIntervalMs` | `PDD_PATROL_ENABLED` / `_INTERVAL_MS` | 巡检开关与间隔（≥ 5 分钟） |
 | `writeRateTokensPerMinute` | `PDD_WRITE_RATE_TPM` | 写操作限速 |
 | `scrapeSoftBlockThreshold` / `scrapeSoftBlockCooldownMs` | `PDD_SCRAPE_SOFTBLOCK_*` | 源抓取软封阈值与冷却（示例 2 / 7200000） |
-| `categoryApiBase` / `consumerLoginUrl` | `PDD_CATEGORY_API_BASE` / `PDD_CONSUMER_LOGIN_URL` | 外部类目 API、消费者登录页 |
+| `consumerLoginUrl` | `PDD_CONSUMER_LOGIN_URL` | 消费者登录页 |
 | `mallIdStrictParse` | `PDD_MALL_ID_STRICT_PARSE` | 严格校验店铺 ID |
 | `fullCountDiscountRate` | `PDD_FULL_COUNT_DISCOUNT_RATE` | 发布时满件折扣 |
 | `timeoutMs` / `defaultMall` | `PDD_TIMEOUT_MS` / `PDD_DEFAULT_MALL` | 可选：默认超时、默认店铺 |

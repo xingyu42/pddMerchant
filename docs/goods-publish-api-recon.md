@@ -18,9 +18,9 @@ Phase A — 解析源商品 (消费者端, 需独立登录态)
   [A3] page.evaluate 提取:
        title, carousel[], price, skuSpecs, properties[], detailImgs[], catID1/2/3
 
-Phase B — 类目解析 (第三方 API, 无需商家端交互)
-  [B1] GET api.gj.dangxun.com/api/v1/crx/PddCate?last_cate_id={catID3} → 类目名称路径
-  [B2] 直接构造 cat_id / cat_ids / cats 填入发布 payload (消费者端与商家端同一 ID 体系)
+Phase B — 类目解析 (已下线，历史方案归档)
+  原第三方 API `GET api.gj.dangxun.com/api/v1/crx/PddCate?last_cate_id={catID3}` 已退休并从运行时移除；
+  现统一由下方 [C1] 商家端 `GET /vodka/v2/mms/category/detail` 直接返回 `cat_id_1_name..4_name` 类目路径与资质状态。
 
 Phase C — 商家后台发布 (mms.pinduoduo.com，经 `/home/` 页内签名 `mmsRequestClient` 直调 API)
   [C1] 类目校验  GET  /vodka/v2/mms/category/detail?catId=xxx (含 cat_id_1_name..4_name、资质校验)
@@ -558,9 +558,11 @@ catID 等结构化字段仅存在于加密载荷中，不暴露到 DOM 或 JS �
 从页面 JS 状态 `initDataObj.goods` 提取 `catID1/2/3/4`。
 **与商家端 `cat_ids` 是同一 ID 体系**，可直接用于发布 payload。
 
-### 9.2 第三方类目名称 API
+### 9.2 第三方类目名称 API（已下线，历史侦察记录）
 
-`GET https://api.gj.dangxun.com/api/v1/crx/PddCate?last_cate_id={catID}`
+> **已退休**：`category-resolver.js`、`categoryApiBase` 与 `PDD_CATEGORY_API_BASE` 已从运行时移除。现网发布链路直接通过商家端 `GET /vodka/v2/mms/category/detail?catId={catId}` 获取 `cat_id_1..4` / `cat_id_1_name..4_name` 与资质状态，并由 `POST /vodka/v2/mms/categories/isOpenToMall` 校验类目开放状态。以下内容仅保留作早期侦察记录。
+
+原接口：`GET https://api.gj.dangxun.com/api/v1/crx/PddCate?last_cate_id={catID}`
 
 响应:
 ```json
@@ -574,12 +576,12 @@ catID 等结构化字段仅存在于加密载荷中，不暴露到 DOM 或 JS �
 }
 ```
 
-### 9.3 类目填充流程
+### 9.3 原类目填充流程（已下线）
 
 ```
 消费者端: catID1=8439, catID2=8449, catID3=8477
   ↓
-第三方 API: PddCate?last_cate_id=8477
+原第三方 API（已下线）: PddCate?last_cate_id=8477
   → root="服饰箱包", cates=["女装/女士精品","连衣裙","连衣裙"]
   ↓
 直接构造 payload:

@@ -40,6 +40,11 @@ const MAX_SKU_DIMENSIONS = 10;
 const MAX_VALUES_PER_DIMENSION = 200;
 const MAX_SOURCE_SKUS = 500;
 const MAX_THUMB_URL_LENGTH = 2048;
+const SKU_LIMIT_ISSUES = new Set([
+  'sku_dimension_limit_exceeded',
+  'sku_dimension_value_limit_exceeded',
+  'source_sku_limit_exceeded',
+]);
 
 export const asObject = (value) => (isRecord(value) ? value : null);
 
@@ -317,6 +322,11 @@ function validateCombinations(dimensions, skus, issues) {
 
 export function normalizeSourceSkuSnapshot(source) {
   const issues = new Set();
+  if (Array.isArray(source?.limitIssues)) {
+    for (const issue of source.limitIssues) {
+      if (typeof issue === 'string' && issue.trim()) issues.add(issue.trim());
+    }
+  }
   const rawDimensions = normalizeDimensions(source, issues);
   const rawSkus = Array.isArray(source?.skus) ? source.skus : [];
   const sourceReferencePriceCents = normalizeReferencePriceCents(source);
@@ -448,6 +458,20 @@ export function buildEmptyShellError(data, cooldownResult = {}) {
   });
 }
 
+function buildSourceSkuUnavailableError(skuSnapshot) {
+  return new PddCliError({
+    code: 'E_SOURCE_SKU_UNAVAILABLE',
+    message: '源商品规格、逐 SKU 价格或库存数据不完整',
+    hint: '已在创建商家草稿前停止；不会使用统一价格、猜测库存或数组顺序继续上货',
+    detail: {
+      dimension_count: skuSnapshot.skuDimensions.length,
+      sku_count: skuSnapshot.skus.length,
+      issues: skuSnapshot.issues,
+    },
+    exitCode: ExitCodes.BUSINESS,
+  });
+}
+
 function validateNormalizedSource(data, skuSnapshot = normalizeSourceSkuSnapshot(data)) {
   if (data?._fiberFound === false && data?._appWall === true) {
     throw buildEmptyShellError(data);
@@ -467,17 +491,7 @@ function validateNormalizedSource(data, skuSnapshot = normalizeSourceSkuSnapshot
   }
 
   if (!skuSnapshot.complete) {
-    throw new PddCliError({
-      code: 'E_SOURCE_SKU_UNAVAILABLE',
-      message: '源商品规格、逐 SKU 价格或库存数据不完整',
-      hint: '已在创建商家草稿前停止；不会使用统一价格、猜测库存或数组顺序继续上货',
-      detail: {
-        dimension_count: skuSnapshot.skuDimensions.length,
-        sku_count: skuSnapshot.skus.length,
-        issues: skuSnapshot.issues,
-      },
-      exitCode: ExitCodes.BUSINESS,
-    });
+    throw buildSourceSkuUnavailableError(skuSnapshot);
   }
 }
 
@@ -497,6 +511,15 @@ export function classifySourceObservation(observation, { earlyObservation = null
     return {
       kind: 'empty_shell',
       signal: { type: 'empty-shell', phase: 'source-extract', reason: 'empty_shell' },
+      data,
+      skuSnapshot,
+    };
+  }
+
+  if (skuSnapshot.issues.some((issue) => SKU_LIMIT_ISSUES.has(issue))) {
+    return {
+      kind: 'invalid',
+      error: buildSourceSkuUnavailableError(skuSnapshot),
       data,
       skuSnapshot,
     };

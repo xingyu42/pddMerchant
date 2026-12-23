@@ -199,6 +199,29 @@ describe('source-normalizer', () => {
       assert.ok(tooManyDims.issues.includes('sku_dimension_limit_exceeded'));
     });
 
+    it('preserves upstream limitIssues even when grouped dimensions stay within per-dimension caps (flat options > 2000)', () => {
+      const base = makeValidRawSource();
+      const snapshot = normalizeSourceSkuSnapshot({
+        ...base,
+        limitIssues: ['sku_dimension_value_limit_exceeded'],
+      });
+      assert.equal(snapshot.complete, false);
+      assert.ok(snapshot.skuDimensions[0].values.length <= 200);
+      assert.ok(snapshot.issues.includes('sku_dimension_value_limit_exceeded'));
+
+      const obs = makeRawObservation({
+        _decodedSkuSource: {
+          ...base,
+          goodsID: '123456',
+          limitIssues: ['sku_dimension_value_limit_exceeded'],
+        },
+      });
+      const classified = classifySourceObservation(obs);
+      assert.equal(classified.kind, 'invalid');
+      assert.equal(classified.error.code, 'E_SOURCE_SKU_UNAVAILABLE');
+      assert.ok(classified.error.detail.issues.includes('sku_dimension_value_limit_exceeded'));
+    });
+
     it('preserves optional specKeyId and specValueId from raw specs[] and round-trips cleanly through v4 cache', () => {
       const rawWithSpecIds = makeValidRawSource({
         goodsID: '1005333809171',
@@ -474,6 +497,42 @@ describe('source-normalizer', () => {
       const classified = classifySourceObservation(obs);
       assert.equal(classified.kind, 'invalid');
       assert.equal(classified.error.code, 'E_SOURCE_SKU_UNAVAILABLE');
+    });
+
+    it.each([
+      {
+        label: 'priceMasked with overflow',
+        patch: {
+          price: null,
+          _maskHint: true,
+          _decodedSkuSource: {
+            ...makeValidRawSource(),
+            goodsID: '123456',
+            limitIssues: ['sku_dimension_value_limit_exceeded'],
+          },
+        },
+      },
+      {
+        label: 'empty skus and skuText with overflow',
+        patch: {
+          price: '14.70',
+          skuText: '',
+          _maskHint: false,
+          _decodedSkuSource: {
+            goodsID: '123456',
+            linePrice: '59.00',
+            skuDimensions: [],
+            skus: [],
+            limitIssues: ['source_sku_limit_exceeded'],
+          },
+        },
+      },
+    ])('routes limitIssues overflow ($label) to E_SOURCE_SKU_UNAVAILABLE instead of consumer_degradation', ({ patch }) => {
+      const obs = makeRawObservation(patch);
+      const classified = classifySourceObservation(obs);
+      assert.equal(classified.kind, 'invalid');
+      assert.equal(classified.error.code, 'E_SOURCE_SKU_UNAVAILABLE');
+      assert.ok(classified.error.detail.issues.some((issue) => issue.endsWith('_limit_exceeded')));
     });
   });
 
