@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 import { PddCliError, ExitCodes } from '../../src/infra/errors.js';
-import { detectPageRisk, assertNoRiskControl } from '../../src/adapter/goods-publish/risk-detector.js';
+import {
+  detectLoginRedirect,
+  detectPageRisk,
+  assertNoLoginRedirect,
+} from '../../src/adapter/goods-publish/risk-detector.js';
 
 function makeElementHandle({
   visible = false,
@@ -448,17 +452,77 @@ describe('risk-detector', () => {
     assert.equal(captchaSignal.match.className, 'captcha-img');
   });
 
-  it('detects login-redirect and maps errors properly in assertNoRiskControl', async () => {
+  it('detectLoginRedirect and assertNoLoginRedirect check only URLs without touching the DOM', async () => {
+    const makeUrlOnlyPage = (url) => {
+      let domCalls = 0;
+      return {
+        url: () => url,
+        get domCalls() { return domCalls; },
+        locator() {
+          domCalls += 1;
+          throw new Error('locator must not be called');
+        },
+        evaluate() {
+          domCalls += 1;
+          throw new Error('evaluate must not be called');
+        },
+      };
+    };
+
+    const homePage = makeUrlOnlyPage('https://mms.pinduoduo.com/home/');
+    assert.deepEqual(detectLoginRedirect(homePage, { phase: 'submit:before' }), {
+      detected: false,
+      type: null,
+      phase: 'submit:before',
+      url: 'https://mms.pinduoduo.com/home/',
+      selectors: [],
+    });
+    await assertNoLoginRedirect(homePage, { phase: 'submit:before' });
+    assert.equal(homePage.domCalls, 0);
+
+    for (const loginUrl of [
+      'https://mms.pinduoduo.com/login',
+      'https://mms.pinduoduo.com/passport/index',
+      'https://login.pinduoduo.com/?redirect=home',
+    ]) {
+      const loginPage = makeUrlOnlyPage(loginUrl);
+      assert.deepEqual(detectLoginRedirect(loginPage, { phase: 'submit:after' }), {
+        detected: true,
+        type: 'login-redirect',
+        phase: 'submit:after',
+        url: loginUrl,
+        selectors: [],
+      });
+      await assert.rejects(
+        () => assertNoLoginRedirect(loginPage, { phase: 'submit:after' }),
+        (err) => err instanceof PddCliError
+          && err.code === 'E_AUTH_EXPIRED'
+          && err.exitCode === ExitCodes.AUTH
+          && err.detail?.phase === 'submit:after'
+          && err.detail?.url === loginUrl,
+      );
+      assert.equal(loginPage.domCalls, 0);
+    }
+
+    for (const invalidPage of [null, undefined, {}, { url: () => undefined }]) {
+      assert.deepEqual(detectLoginRedirect(invalidPage, { phase: 'guard' }), {
+        detected: false,
+        type: null,
+        phase: 'guard',
+        url: '',
+        selectors: [],
+      });
+      await assertNoLoginRedirect(invalidPage, { phase: 'guard' });
+    }
+  });
+
+  it('detectPageRisk detects login-redirect and risk-modal signals', async () => {
     const loginPage = makeMockPage({ url: 'https://login.pinduoduo.com/?redirect=home' });
     const loginSignal = await detectPageRisk(loginPage, { phase: 'open' });
     assert.equal(loginSignal.detected, true);
     assert.equal(loginSignal.type, 'login-redirect');
     assert.deepEqual(loginSignal.selectors, []);
-
-    await assert.rejects(
-      () => assertNoRiskControl(loginPage, { phase: 'open' }),
-      (err) => err instanceof PddCliError && err.code === 'E_AUTH_EXPIRED' && err.exitCode === ExitCodes.AUTH,
-    );
+    assert.equal(loginPage.queriedSelectors.length, 0);
 
     const riskPage = makeMockPage({
       matches: {
@@ -467,10 +531,10 @@ describe('risk-detector', () => {
         ],
       },
     });
-    await assert.rejects(
-      () => assertNoRiskControl(riskPage, { phase: 'submit:before' }),
-      (err) => err instanceof PddCliError && err.code === 'E_RISK_CONTROL' && err.detail?.match?.className === 'restrict-overlay',
-    );
+    const riskSignal = await detectPageRisk(riskPage, { phase: 'submit:before' });
+    assert.equal(riskSignal.detected, true);
+    assert.equal(riskSignal.type, 'risk-modal');
+    assert.equal(riskSignal.match?.className, 'restrict-overlay');
   });
 
   it('never passes deprecated timeout option to locator.isVisible()', async () => {

@@ -36,7 +36,7 @@ import { SPEC_DIMENSION_ROLES } from './draft-contract.js';
 import { createWriteThrottle } from './write-throttle.js';
 import { validateExpectedProperties } from './property-handlers.js';
 import { mergeDynamicPropertyTemplate } from './property-template.js';
-import { assertNoRiskControl } from './risk-detector.js';
+import { assertNoLoginRedirect } from './risk-detector.js';
 
 const FATAL_READBACK_ERROR_CODES = new Set([
   'E_AUTH_EXPIRED',
@@ -564,7 +564,9 @@ export function createLiveMerchantDraftEditor(options = {}) {
     page: boundPage = null,
     clock,
     log = getLogger(),
-    checkRisk = assertNoRiskControl,
+    // Pure-API publish runs on PDD_HOME, so check only URL login redirects here
+    // (DOM risk scanning belongs to consumer-side source-scraper.js).
+    checkRisk = assertNoLoginRedirect,
     convergeDynamic = null,
     preparePayload = null,
     verifyDetail = null,

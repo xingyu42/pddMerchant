@@ -129,7 +129,6 @@ export const reloginBlocked = defineError('E_AUTH_RELOGIN_BLOCKED', '账号自�
 export const reloginFailed = defineError('E_AUTH_RELOGIN_FAILED', '自动重登未完成', '稍后重试或执行 pdd login', ExitCodes.AUTH, reloginDetail);
 export const passwordLoginFormChanged = defineError('E_PASSWORD_LOGIN_FORM_CHANGED', '登录页结构已变化，无法自动填写账密', '执行 pdd login --qr 扫码登录，并反馈此问题', ExitCodes.AUTH, reloginDetail);
 
-export const riskControlDetected = defineError('E_RISK_CONTROL', '拼多多风控挑战已触发', '停止自动化操作，等待冷却后重试或手动完成验证', ExitCodes.RATE_LIMIT, keepDetail);
 export const softRiskControlDetected = defineError('E_RISK_CONTROL_SOFT', '检测到软风控脱敏：商品价格/SKU 不可见', '降低抓取频率、更换或养号消费者登录态，冷却后重试', ExitCodes.RATE_LIMIT, keepDetail);
 export const captchaDetected = defineError('E_CAPTCHA_DOM', '检测到验证码/滑块挑战', '请手动完成验证后重试', ExitCodes.RATE_LIMIT, keepDetail);
 export const loginRedirectDetected = defineError('E_AUTH_EXPIRED', '操作过程中检测到登录重定向', '请重新运行 pdd login', ExitCodes.AUTH, keepDetail);

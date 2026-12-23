@@ -183,7 +183,7 @@ export const ORDER_LIST = {
 | `property-template.js` / `property-handlers.js` / `draft-contract.js` | 平台属性模板归一化、属性控件处理器注册表与规格维度角色分类契约 |
 | `write-throttle.js` | 私有可中止写操作令牌桶节流 |
 | `image-handler.js` | 源图片下载与可选本地预处理（`downloadImagesToTemp`） |
-| `risk-detector.js` | 验证码与风控弹窗检测（仅识别带弹窗/遮罩语义的 `risk`/`restrict`/`punish` 元素，忽略非弹窗 notice bar） |
+| `risk-detector.js` | 消费端 DOM 风险检测（`detectPageRisk`，仅识别带弹窗/遮罩语义的 `risk`/`restrict`/`punish` 元素，忽略非弹窗 notice bar）与商家端纯 URL 登录重定向守卫（`detectLoginRedirect` / `assertNoLoginRedirect`） |
 
 #### 3.4.5 常驻进程相关
 

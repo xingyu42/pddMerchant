@@ -182,6 +182,77 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     assert.equal(transport.calls.length, 1);
   });
 
+  it('default submitDraft skips /home/ DOM risk scanning and guards URL login redirects before and after submit', async () => {
+    let currentUrl = 'https://mms.pinduoduo.com/home/';
+    let locatorCalls = 0;
+    let evaluateCalls = 0;
+    const makeDomHandle = () => ({
+      async isVisible() { return true; },
+      async evaluate() {
+        evaluateCalls += 1;
+        return { tag: 'div', className: 'punish-notice-bar slider', role: 'dialog', width: 400, height: 200 };
+      },
+    });
+    const page = {
+      url: () => currentUrl,
+      locator() {
+        locatorCalls += 1;
+        return {
+          async count() { return 1; },
+          nth() { return makeDomHandle(); },
+          first() { return makeDomHandle(); },
+        };
+      },
+      async evaluate() {
+        evaluateCalls += 1;
+        return null;
+      },
+    };
+    const transport = createMemoryEndpointTransport({
+      responses: { [GOODS_PUBLISH_SUBMIT.name]: { success: true, error_code: 1000000 } },
+    });
+    const { client } = createTestCtx({ transport });
+    const editor = createLiveMerchantDraftEditor({ endpoint: client, throttleEnabled: false });
+
+    const res = await editor.submitDraft({ goodsCommitId: '7001', goodsId: '5001' }, { page });
+    assert.deepEqual(res, { success: true });
+    assert.equal(locatorCalls, 0);
+    assert.equal(evaluateCalls, 0);
+    assert.equal(transport.calls.length, 1);
+
+    currentUrl = 'https://mms.pinduoduo.com/login';
+    transport.reset();
+    await assert.rejects(
+      editor.submitDraft({ goodsCommitId: '7001', goodsId: '5001' }, { page }),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_AUTH_EXPIRED'
+        && err.exitCode === ExitCodes.AUTH
+        && err.detail?.phase === 'submit:before',
+    );
+    assert.equal(transport.calls.length, 0);
+    assert.equal(locatorCalls, 0);
+    assert.equal(evaluateCalls, 0);
+
+    currentUrl = 'https://mms.pinduoduo.com/home/';
+    transport.reset();
+    transport.set(GOODS_PUBLISH_SUBMIT.name, () => {
+      currentUrl = 'https://mms.pinduoduo.com/login';
+      return { success: true, error_code: 1000000 };
+    });
+    await assert.rejects(
+      editor.submitDraft({ goodsCommitId: '7001', goodsId: '5001' }, { page }),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_AUTH_EXPIRED'
+        && err.exitCode === ExitCodes.AUTH
+        && err.detail?.phase === 'submit:after'
+        && err.detail?.submit_request_sent === true
+        && err.hint.includes('请勿盲目重复提交'),
+    );
+    assert.equal(transport.calls.length, 1);
+    assert.equal(locatorCalls, 0);
+    assert.equal(evaluateCalls, 0);
+  });
+
   it('submitDraft write throttle interrupts wait immediately on AbortSignal', async () => {
     vi.useFakeTimers();
     const transport = createMemoryEndpointTransport({

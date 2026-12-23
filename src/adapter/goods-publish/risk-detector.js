@@ -1,4 +1,4 @@
-import { riskControlDetected, captchaDetected, loginRedirectDetected } from '../../infra/errors.js';
+import { loginRedirectDetected } from '../../infra/errors.js';
 
 const MAX_MATCHES_PER_SELECTOR = 20;
 const MAX_TAG_LENGTH = 32;
@@ -148,16 +148,30 @@ async function findVisibleMatch(page, selector, { requireModalSemantics = false 
   return { matched: false, match: null };
 }
 
-export async function detectPageRisk(page, options = {}) {
-  if (!page || typeof page.url !== 'function') {
-    return { detected: false, type: null, phase: options.phase || 'unknown', url: '', selectors: [] };
-  }
-  const currentUrl = page.url();
+export function detectLoginRedirect(page, options = {}) {
   const phase = options.phase || 'unknown';
+  if (!page || typeof page.url !== 'function') {
+    return { detected: false, type: null, phase, url: '', selectors: [] };
+  }
+  const rawUrl = page.url();
+  const currentUrl = typeof rawUrl === 'string' ? rawUrl : '';
 
-  if (LOGIN_PATTERNS.some(p => currentUrl.includes(p))) {
+  if (LOGIN_PATTERNS.some((pattern) => currentUrl.includes(pattern))) {
     return { detected: true, type: 'login-redirect', phase, url: currentUrl, selectors: [] };
   }
+  return { detected: false, type: null, phase, url: currentUrl, selectors: [] };
+}
+
+export async function assertNoLoginRedirect(page, options = {}) {
+  const signal = detectLoginRedirect(page, options);
+  if (signal.detected) throw loginRedirectDetected(signal);
+}
+
+export async function detectPageRisk(page, options = {}) {
+  const loginSignal = detectLoginRedirect(page, options);
+  if (loginSignal.detected) return loginSignal;
+  if (!page || typeof page.url !== 'function') return loginSignal;
+  const { phase, url: currentUrl } = loginSignal;
 
   for (const sel of CAPTCHA_SELECTORS) {
     try {
@@ -192,13 +206,4 @@ export async function detectPageRisk(page, options = {}) {
   }
 
   return { detected: false, type: null, phase, url: currentUrl, selectors: [] };
-}
-
-export async function assertNoRiskControl(page, options = {}) {
-  const signal = await detectPageRisk(page, options);
-  if (!signal.detected) return;
-
-  if (signal.type === 'login-redirect') throw loginRedirectDetected(signal);
-  if (signal.type === 'captcha' || signal.type === 'slider') throw captchaDetected(signal);
-  throw riskControlDetected(signal);
 }
