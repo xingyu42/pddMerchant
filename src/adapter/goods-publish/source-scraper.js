@@ -62,6 +62,9 @@ export function splitProductImages({ images = [], detailTop = null } = {}) {
   return { carousel, detailImgs };
 }
 
+// Consumer-side scraping maps captcha/slider/risk-modal to E_RATE_LIMIT so callers
+// treat upstream H5 throttling uniformly; merchant-side assertNoRiskControl uses
+// E_CAPTCHA_DOM / E_RISK_CONTROL.
 function riskToError(signal) {
   const map = {
     'login-redirect': { code: 'E_AUTH_EXPIRED', exit: ExitCodes.AUTH },
@@ -79,6 +82,15 @@ function riskToError(signal) {
 }
 
 function extractPageData(nodeGoodsId) {
+  // Keep limits in sync with src/services/goods-publish/source-normalizer.js.
+  const MAX_SKU_DIMENSIONS = 10;
+  const MAX_VALUES_PER_DIMENSION = 200;
+  const MAX_SOURCE_SKUS = 500;
+  const MAX_SOURCE_PROPERTIES = 100;
+  const MAX_VALUES_PER_PROPERTY = 20;
+  const MAX_FLAT_OPTIONS = MAX_SKU_DIMENSIONS * MAX_VALUES_PER_DIMENSION;
+  const limitIssues = new Set();
+
   function unwrapObservable(value) {
     // MobX 包装通常只有一层；多层循环属于过度假设。
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
@@ -97,13 +109,21 @@ function extractPageData(nodeGoodsId) {
     return undefined;
   }
 
-  function toList(value) {
+  function toList(value, maxItems = MAX_SOURCE_SKUS) {
     const unwrapped = unwrapObservable(value);
-    if (Array.isArray(unwrapped)) return unwrapped;
+    const cap = maxItems + 1;
+    if (Array.isArray(unwrapped)) {
+      return unwrapped.length > cap ? unwrapped.slice(0, cap) : unwrapped;
+    }
     if (unwrapped && typeof unwrapped !== 'string'
       && typeof unwrapped[Symbol.iterator] === 'function') {
       try {
-        return Array.from(unwrapped);
+        const items = [];
+        for (const item of unwrapped) {
+          items.push(item);
+          if (items.length >= cap) break;
+        }
+        return items;
       } catch {
         return [];
       }
@@ -157,13 +177,33 @@ function extractPageData(nodeGoodsId) {
     const valuesByDim = new Map();
     const keyIdsByDim = new Map();
     const valueIdsByDim = new Map();
-    for (const rawSku of rawSkus) {
-      const rawSpecs = toList(readValue(rawSku, ['specs', 'properties']));
+    const boundedSkus = rawSkus.length > MAX_SOURCE_SKUS
+      ? rawSkus.slice(0, MAX_SOURCE_SKUS)
+      : rawSkus;
+    for (const rawSku of boundedSkus) {
+      const rawSpecs = toList(readValue(rawSku, ['specs', 'properties']), MAX_SKU_DIMENSIONS);
       for (const spec of rawSpecs.map(projectSpec).filter(Boolean)) {
         const name = String(spec.name);
         const text = String(spec.text);
-        if (!valuesByDim.has(name)) valuesByDim.set(name, new Set());
-        valuesByDim.get(name).add(text);
+        if (!valuesByDim.has(name)) {
+          if (valuesByDim.size > MAX_SKU_DIMENSIONS) {
+            limitIssues.add('sku_dimension_limit_exceeded');
+            continue;
+          }
+          valuesByDim.set(name, new Set());
+          if (valuesByDim.size > MAX_SKU_DIMENSIONS) limitIssues.add('sku_dimension_limit_exceeded');
+        }
+        const dimValues = valuesByDim.get(name);
+        if (!dimValues.has(text)) {
+          if (dimValues.size > MAX_VALUES_PER_DIMENSION) {
+            limitIssues.add('sku_dimension_value_limit_exceeded');
+            continue;
+          }
+          dimValues.add(text);
+          if (dimValues.size > MAX_VALUES_PER_DIMENSION) {
+            limitIssues.add('sku_dimension_value_limit_exceeded');
+          }
+        }
         if (spec.specKeyId) {
           if (!keyIdsByDim.has(name)) keyIdsByDim.set(name, new Set());
           keyIdsByDim.get(name).add(spec.specKeyId);
@@ -225,13 +265,18 @@ function extractPageData(nodeGoodsId) {
       readValue(goods, ['options']),
     ];
     for (const candidate of candidates) {
-      const rawDimensions = toList(candidate);
+      const rawDimensions = toList(candidate, MAX_FLAT_OPTIONS);
       if (rawDimensions.length === 0) continue;
-      const nested = rawDimensions.map((rawDimension) => {
-        if (!rawDimension || typeof rawDimension !== 'object' || Array.isArray(rawDimension)) return null;
+      const candidateLimitIssues = new Set();
+      const nested = [];
+      for (const rawDimension of rawDimensions.slice(0, MAX_SKU_DIMENSIONS + 1)) {
+        if (!rawDimension || typeof rawDimension !== 'object' || Array.isArray(rawDimension)) continue;
         const rawValues = toList(readValue(rawDimension, [
           'values', 'options', 'children', 'valueList', 'value_list', 'specValues', 'spec_values',
-        ]));
+        ]), MAX_VALUES_PER_DIMENSION);
+        if (rawValues.length > MAX_VALUES_PER_DIMENSION) {
+          candidateLimitIssues.add('sku_dimension_value_limit_exceeded');
+        }
         const specKeyId = readId(rawDimension, [
           'specKeyId', 'spec_key_id', 'specKeyID', 'keyId', 'key_id', 'parentSpecId', 'parent_spec_id', 'specId', 'spec_id', 'id',
         ]);
@@ -239,12 +284,23 @@ function extractPageData(nodeGoodsId) {
         const name = readValue(rawDimension, [
           'name', 'key', 'specName', 'spec_name', 'specKey', 'spec_key',
         ]);
-        return specKeyId ? { name, specKeyId, values } : { name, values };
-      }).filter((dimension) => dimension?.name && dimension.values.length > 0);
-      if (nested.length > 0) return enrichDimensionsWithSkuSpecIds(nested, rawSkus);
+        if (!name || values.length === 0) continue;
+        nested.push(specKeyId ? { name, specKeyId, values } : { name, values });
+      }
+      if (nested.length > 0) {
+        if (rawDimensions.length > MAX_SKU_DIMENSIONS) {
+          candidateLimitIssues.add('sku_dimension_limit_exceeded');
+        }
+        for (const issue of candidateLimitIssues) limitIssues.add(issue);
+        return enrichDimensionsWithSkuSpecIds(nested, rawSkus);
+      }
 
       const grouped = new Map();
       const groupedKeyIds = new Map();
+      const groupedLimitIssues = new Set();
+      if (rawDimensions.length > MAX_FLAT_OPTIONS) {
+        groupedLimitIssues.add('sku_dimension_value_limit_exceeded');
+      }
       for (const rawOption of rawDimensions) {
         if (!rawOption || typeof rawOption !== 'object' || Array.isArray(rawOption)) continue;
         const name = readValue(rawOption, [
@@ -253,8 +309,25 @@ function extractPageData(nodeGoodsId) {
         const value = projectDimensionValue(rawOption);
         if (!name || !value?.text) continue;
         const dimName = String(name);
-        if (!grouped.has(dimName)) grouped.set(dimName, []);
-        grouped.get(dimName).push(value);
+        if (!grouped.has(dimName)) {
+          if (grouped.size > MAX_SKU_DIMENSIONS) {
+            groupedLimitIssues.add('sku_dimension_limit_exceeded');
+            continue;
+          }
+          grouped.set(dimName, []);
+          if (grouped.size > MAX_SKU_DIMENSIONS) {
+            groupedLimitIssues.add('sku_dimension_limit_exceeded');
+          }
+        }
+        const values = grouped.get(dimName);
+        if (values.length > MAX_VALUES_PER_DIMENSION) {
+          groupedLimitIssues.add('sku_dimension_value_limit_exceeded');
+          continue;
+        }
+        values.push(value);
+        if (values.length > MAX_VALUES_PER_DIMENSION) {
+          groupedLimitIssues.add('sku_dimension_value_limit_exceeded');
+        }
         const specKeyId = readId(rawOption, [
           'specKeyId', 'spec_key_id', 'specKeyID', 'keyId', 'key_id', 'parentSpecId', 'parent_spec_id',
         ]);
@@ -264,6 +337,7 @@ function extractPageData(nodeGoodsId) {
         }
       }
       if (grouped.size > 0) {
+        for (const issue of groupedLimitIssues) limitIssues.add(issue);
         const flatDimensions = [...grouped.entries()].map(([name, values]) => {
           const keyIds = groupedKeyIds.get(name);
           const specKeyId = keyIds && keyIds.size === 1 ? [...keyIds][0] : undefined;
@@ -276,8 +350,8 @@ function extractPageData(nodeGoodsId) {
   }
 
   function projectSku(rawSku) {
-    const specs = toList(readValue(rawSku, ['specs'])).map(projectSpec).filter(Boolean);
-    const properties = toList(readValue(rawSku, ['properties'])).map(projectSpec).filter(Boolean);
+    const specs = toList(readValue(rawSku, ['specs']), MAX_SKU_DIMENSIONS).map(projectSpec).filter(Boolean);
+    const properties = toList(readValue(rawSku, ['properties']), MAX_SKU_DIMENSIONS).map(projectSpec).filter(Boolean);
     return {
       skuID: readValue(rawSku, ['skuID', 'skuId']),
       groupPrice: readValue(rawSku, ['groupPrice', 'group_price']),
@@ -293,12 +367,12 @@ function extractPageData(nodeGoodsId) {
   function projectGoodsProperties(goods) {
     const rawProperties = toList(readValue(goods, [
       'goodsProperty', 'goods_property', 'goodsProperties', 'goods_properties',
-    ])).slice(0, 100);
+    ]), MAX_SOURCE_PROPERTIES).slice(0, MAX_SOURCE_PROPERTIES);
     return rawProperties.map((rawProperty) => {
       if (!rawProperty || typeof rawProperty !== 'object' || Array.isArray(rawProperty)) return null;
       return {
         name: readValue(rawProperty, ['name', 'key', 'propertyName', 'property_name']),
-        values: toList(readValue(rawProperty, ['values', 'valueList', 'value_list'])).slice(0, 20),
+        values: toList(readValue(rawProperty, ['values', 'valueList', 'value_list']), MAX_VALUES_PER_PROPERTY).slice(0, MAX_VALUES_PER_PROPERTY),
         refPid: readValue(rawProperty, ['refPid', 'ref_pid']),
         referenceId: readValue(rawProperty, ['referenceId', 'reference_id']),
       };
@@ -351,14 +425,17 @@ function extractPageData(nodeGoodsId) {
       visited += 1;
       const candidateGoodsId = readValue(value, ['goodsID', 'goodsId', 'goods_id']);
       if (String(candidateGoodsId ?? '') === String(targetGoodsId)) {
-        const candidateSkus = toList(readValue(value, ['skus']));
+        const candidateSkus = toList(readValue(value, ['skus']), MAX_SOURCE_SKUS);
         if (candidateSkus.length > bestSkuCount) {
           bestGoods = value;
           bestSkuCount = candidateSkus.length;
         }
         const skuId = readValue(value, ['skuID', 'skuId']);
         if (skuId != null && readValue(value, ['groupPrice', 'group_price']) != null) {
-          looseSkus.set(String(skuId), value);
+          const skuKey = String(skuId);
+          if (looseSkus.size <= MAX_SOURCE_SKUS || looseSkus.has(skuKey)) {
+            looseSkus.set(skuKey, value);
+          }
         }
         fallback ??= value;
       }
@@ -382,7 +459,7 @@ function extractPageData(nodeGoodsId) {
   const decodedGoods = String(decodedGoodsId ?? '') === String(nodeGoodsId)
     ? decodedGoodsCandidate
     : null;
-  const goodsSkus = toList(readValue(decodedGoods, ['skus']));
+  const goodsSkus = toList(readValue(decodedGoods, ['skus']), MAX_SOURCE_SKUS);
   const rawSkuQuality = (rawSkus) => rawSkus.reduce((score, rawSku) => {
     const projected = projectSku(rawSku);
     const specCount = (projected.specs?.length ?? 0) + (projected.properties?.length ?? 0);
@@ -396,6 +473,7 @@ function extractPageData(nodeGoodsId) {
     && rawSkuQuality(decodedSearch.looseSkus) > rawSkuQuality(goodsSkus)
     ? decodedSearch.looseSkus
     : goodsSkus;
+  if (rawSkus.length > MAX_SOURCE_SKUS) limitIssues.add('source_sku_limit_exceeded');
 
   function extractFromFiber() {
     const roots = [document.getElementById('main'), document.getElementById('app'), document.getElementById('root')];
@@ -480,14 +558,20 @@ function extractPageData(nodeGoodsId) {
     _bodyLen: body.length,
     _roots: ['main', 'app', 'root'].filter((id) => document.getElementById(id)).join(',') || 'none',
     _appWall: /打开(拼多多)?APP|在APP(内|中)?(打开|查看)|下载拼多多|立即打开/i.test(body),
-    _decodedSkuSource: decodedGoods ? {
-      goodsID: decodedGoodsId,
-      linePrice: readValue(decodedGoods, ['linePrice', 'line_price']),
-      skuDimensions: projectDimensions(decodedGoods, rawSkus),
-      skus: rawSkus.map(projectSku),
-      goodsProperties: projectGoodsProperties(decodedGoods),
-      visitedObjects: decodedSearch.visited,
-    } : null,
+    _decodedSkuSource: decodedGoods ? (() => {
+      const skuDimensions = projectDimensions(decodedGoods, rawSkus);
+      const skus = rawSkus.map(projectSku);
+      const goodsProperties = projectGoodsProperties(decodedGoods);
+      return {
+        goodsID: decodedGoodsId,
+        linePrice: readValue(decodedGoods, ['linePrice', 'line_price']),
+        skuDimensions,
+        skus,
+        goodsProperties,
+        visitedObjects: decodedSearch.visited,
+        ...(limitIssues.size > 0 ? { limitIssues: [...limitIssues] } : {}),
+      };
+    })() : null,
   };
 }
 

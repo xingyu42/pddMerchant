@@ -5,6 +5,7 @@ import {
   parseSkuText,
   splitProductImages,
 } from '../../src/adapter/goods-publish/source-scraper.js';
+import { classifySourceObservation } from '../../src/services/goods-publish/source-normalizer.js';
 
 const PAGE_FIXTURE = [
   { url: 'https://img.pddpic.com/mms-goods-image/2026-09-16/6a391bea.jpeg.a.jpeg?imageMogr2/quality/90', lazy: false, width: 768, height: 768, top: 300 },
@@ -216,5 +217,174 @@ describe('source-scraper spec ID preservation & parseSkuText', () => {
       { name: '颜色分类', values: ['黄色'] },
       { name: '参考分类', values: ['90', '100', '110'] },
     ]);
+  });
+});
+
+describe('source-scraper bounded extraction & overflow markers', () => {
+  it('stops iterating oversized SKU iterables at MAX_SOURCE_SKUS + 1 and marks overflow', async () => {
+    const passCounts = [];
+    const skuIterable = {
+      [Symbol.iterator]() {
+        let yielded = 0;
+        const idx = passCounts.length;
+        passCounts.push(0);
+        return {
+          next() {
+            if (yielded >= 1000) return { done: true };
+            yielded += 1;
+            passCounts[idx] = yielded;
+            return {
+              done: false,
+              value: {
+                skuID: String(yielded),
+                groupPrice: '10.00',
+                normalPrice: '15.00',
+                quantity: 10,
+                specs: [{ spec_key: '颜色', spec_value: '白色' }],
+              },
+            };
+          },
+        };
+      },
+    };
+    const rawData = {
+      goods: {
+        goodsID: '1005333809171',
+        goodsName: '女童睡衣套装',
+        catID: 15021,
+        linePrice: '20.00',
+        skus: skuIterable,
+      },
+    };
+
+    const result = await runWithMockDom(rawData, () =>
+      observeSourceGoodsPage(makeMockSourcePage(), '1005333809171', { simulate: false }),
+    );
+    const decoded = result.observation._decodedSkuSource;
+    assert.equal(decoded.skus.length, 501);
+    assert.ok(passCounts.length > 0);
+    assert.ok(passCounts.every((count) => count === 501), `expected bounded pass counts of 501, got ${passCounts.join(',')}`);
+    assert.ok(decoded.limitIssues.includes('source_sku_limit_exceeded'));
+
+    const classified = classifySourceObservation({
+      ...result.observation,
+      carousel: ['https://img.pddpic.com/mms-goods-image/a.jpeg'],
+    });
+    assert.equal(classified.kind, 'invalid');
+    assert.equal(classified.error.code, 'E_SOURCE_SKU_UNAVAILABLE');
+    assert.ok(classified.error.detail.issues.includes('source_sku_limit_exceeded'));
+  });
+
+  it('bounds dimensions and values per dimension and records limitIssues without silent truncation', async () => {
+    const rawData = {
+      goods: {
+        goodsID: '1005333809171',
+        goodsName: '女童睡衣套装',
+        catID: 15021,
+        linePrice: '20.00',
+        skuDimensions: Array.from({ length: 12 }, (_, idx) => ({
+          name: `dim-${idx}`,
+          values: Array.from({ length: idx === 0 ? 220 : 1 }, (_, vIdx) => ({ text: `v-${vIdx}` })),
+        })),
+        skus: [
+          { skuID: '1', groupPrice: '10.00', normalPrice: '15.00', quantity: 10 },
+        ],
+      },
+    };
+
+    const result = await runWithMockDom(rawData, () =>
+      observeSourceGoodsPage(makeMockSourcePage(), '1005333809171', { simulate: false }),
+    );
+    const decoded = result.observation._decodedSkuSource;
+    assert.equal(decoded.skuDimensions.length, 11);
+    assert.equal(decoded.skuDimensions[0].values.length, 201);
+    assert.ok(decoded.limitIssues.includes('sku_dimension_limit_exceeded'));
+    assert.ok(decoded.limitIssues.includes('sku_dimension_value_limit_exceeded'));
+
+    const classified = classifySourceObservation({
+      ...result.observation,
+      carousel: ['https://img.pddpic.com/mms-goods-image/a.jpeg'],
+    });
+    assert.equal(classified.kind, 'invalid');
+    assert.equal(classified.error.code, 'E_SOURCE_SKU_UNAVAILABLE');
+    assert.ok(classified.error.detail.issues.includes('sku_dimension_limit_exceeded'));
+    assert.ok(classified.error.detail.issues.includes('sku_dimension_value_limit_exceeded'));
+  });
+
+  it('bounds oversized SKU-derived dimensions and values when skuDimensions is absent', async () => {
+    const rawData = {
+      goods: {
+        goodsID: '1005333809171',
+        goodsName: '女童睡衣套装',
+        catID: 15021,
+        linePrice: '20.00',
+        skus: Array.from({ length: 210 }, (_, idx) => ({
+          skuID: String(idx + 1),
+          groupPrice: '10.00',
+          normalPrice: '15.00',
+          quantity: 10,
+          specs: [
+            { spec_key: '颜色', spec_value: `色${idx}` },
+            ...(idx === 0
+              ? Array.from({ length: 11 }, (__, dIdx) => ({ spec_key: `extra-${dIdx}`, spec_value: 'A' }))
+              : []),
+          ],
+        })),
+      },
+    };
+
+    const result = await runWithMockDom(rawData, () =>
+      observeSourceGoodsPage(makeMockSourcePage(), '1005333809171', { simulate: false }),
+    );
+    const decoded = result.observation._decodedSkuSource;
+    assert.equal(decoded.skuDimensions.length, 11);
+    assert.equal(decoded.skuDimensions[0].values.length, 201);
+    assert.ok(decoded.limitIssues.includes('sku_dimension_limit_exceeded'));
+    assert.ok(decoded.limitIssues.includes('sku_dimension_value_limit_exceeded'));
+  });
+
+  it('handles legitimate flat options lists larger than MAX_SKU_DIMENSIONS without false overflow', async () => {
+    const rawData = {
+      goods: {
+        goodsID: '1005333809171',
+        goodsName: '女童睡衣套装',
+        catID: 15021,
+        linePrice: '20.00',
+        options: [
+          ...Array.from({ length: 8 }, (_, idx) => ({ name: '颜色', value: `色${idx}` })),
+          ...Array.from({ length: 8 }, (_, idx) => ({ name: '尺码', value: `码${idx}` })),
+        ],
+        skus: [],
+      },
+    };
+
+    const result = await runWithMockDom(rawData, () =>
+      observeSourceGoodsPage(makeMockSourcePage(), '1005333809171', { simulate: false }),
+    );
+    const decoded = result.observation._decodedSkuSource;
+    assert.equal(decoded.skuDimensions.length, 2);
+    assert.equal(decoded.skuDimensions[0].values.length, 8);
+    assert.equal(decoded.skuDimensions[1].values.length, 8);
+    assert.equal(decoded.limitIssues, undefined);
+  });
+
+  it('maps consumer-side captcha/slider/risk-modal to E_RATE_LIMIT', async () => {
+    const captchaPage = {
+      url: () => 'https://mobile.yangkeduo.com/goods.html?goods_id=1005333809171',
+      goto: async () => {},
+      waitForResponse: async () => null,
+      waitForSelector: async () => null,
+      waitForTimeout: async () => {},
+      locator: (selector) => ({
+        count: async () => (selector === '#captcha' ? 1 : 0),
+        nth: () => ({ isVisible: async () => true }),
+      }),
+      evaluate: async (pageFn, arg) => pageFn(arg),
+    };
+
+    await assert.rejects(
+      () => observeSourceGoodsPage(captchaPage, '1005333809171', { simulate: false }),
+      (err) => err.code === 'E_RATE_LIMIT' && err.detail?.type === 'captcha',
+    );
   });
 });
