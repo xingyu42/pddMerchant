@@ -315,14 +315,6 @@ async function makePublishCtx({
   deleteConsumerAuthState,
   openBrowserSession = true,
   editorHarnessOptions = {},
-  categoryResult = {
-    root: '服饰',
-    cates: ['服饰', '女装', 'T恤'],
-    cat_id: 1003,
-    cat_ids: [1001, 1002, 1003, null],
-    cats: ['服饰', '女装', 'T恤', null],
-    searchText: '服饰 > 女装 > T恤',
-  },
 } = {}) {
   const parsedEnv = parseRuntimeEnv({ PDD_SCRAPE_SIMULATE: '0', ...env }, { mode: 'live' });
   const browserPort = createInMemoryBrowserRuntime({
@@ -388,13 +380,10 @@ async function makePublishCtx({
     runtimeConfig: {
       fullCountDiscountRate,
       writeRateTokensPerMinute: 12,
-      categoryApiBase: 'https://category.invalid',
       scrapeSoftBlockThreshold: 2,
       scrapeSoftBlockCooldownMs: 60_000,
     },
   });
-
-  const categoryResolver = { resolve: vi.fn(async () => categoryResult) };
 
   const sourceFetcher = createSourceProductFetcher({
     sourceCache: sourceGoodsCache,
@@ -427,7 +416,7 @@ async function makePublishCtx({
     log,
   });
 
-  const port = Object.freeze({ sourceFetcher, categoryResolver, draftEditor });
+  const port = Object.freeze({ sourceFetcher, draftEditor });
   baseCtx.runtime = {
     mode: 'live',
     env: parsedEnv,
@@ -442,7 +431,6 @@ async function makePublishCtx({
     spies: {
       acquireProxyLease: effectiveAcquireLease,
       observePage: effectiveObserve,
-      categoryResolve: categoryResolver.resolve,
       editor: editorHarness.spies,
     },
   };
@@ -475,7 +463,6 @@ async function assertPublishRejectedBeforeUpload(harness, {
     assert.equal(harness.spies.editor.editDraft.mock.calls.length, 0);
   } else {
     if (before === 'cost_template') assert.equal(harness.transport.calls.length, 0);
-    assert.equal(harness.spies.categoryResolve.mock.calls.length, 0);
     assert.equal(harness.spies.editor.createDraft.mock.calls.length, 0);
   }
   if (sourceCache) assert.notEqual(sourceCache.peek(url), null);
@@ -562,7 +549,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       ['E_RATE_LIMIT', ExitCodes.RATE_LIMIT],
       ['E_RISK_CONTROL_SOFT', ExitCodes.RATE_LIMIT],
       ['E_PROXY_NETWORK', ExitCodes.NETWORK],
-    ])('stops publishGoodsFromLink before categoryResolve/cost_template/createDraft on sourceFetcher %s', async (code, exitCode) => {
+    ])('stops publishGoodsFromLink before cost_template/createDraft on sourceFetcher %s', async (code, exitCode) => {
       const harness = await makePublishCtx({ openBrowserSession: false });
       harness.ctx.runtime.ports.goodsPublish = Object.freeze({
         ...harness.port,
@@ -1154,7 +1141,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
         assert.equal(JSON.stringify(caught).includes('secret-carousel-url'), false, fileName);
         assert.equal(JSON.stringify(caught).includes('secret-detail-url'), false, fileName);
         assert.equal(harness.transport.calls.length, 0, fileName);
-        assert.equal(harness.spies.categoryResolve.mock.calls.length, 0, fileName);
         assert.equal(harness.spies.editor.createDraft.mock.calls.length, 0, fileName);
         assert.equal(harness.browserPort.launches.length, 0, fileName);
         assert.equal(harness.browserPort.derivedContexts.length, 0, fileName);

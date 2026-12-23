@@ -44,7 +44,6 @@ const CONFIG_FIELD_DEFINITIONS = Object.freeze({
   writeRateTokensPerMinute: { schema: z.number().int().positive(), env: 'PDD_WRITE_RATE_TPM', kind: 'number', required: true },
   scrapeSoftBlockThreshold: { schema: z.number().int().positive(), env: 'PDD_SCRAPE_SOFTBLOCK_THRESHOLD', kind: 'number', required: true },
   scrapeSoftBlockCooldownMs: { schema: z.number().int().positive(), env: 'PDD_SCRAPE_SOFTBLOCK_COOLDOWN_MS', kind: 'number', required: true },
-  categoryApiBase: { schema: z.string().url(), env: 'PDD_CATEGORY_API_BASE', kind: 'string', required: true },
   consumerLoginUrl: { schema: z.string().url(), env: 'PDD_CONSUMER_LOGIN_URL', kind: 'string', required: true },
   mallIdStrictParse: { schema: z.boolean(), env: 'PDD_MALL_ID_STRICT_PARSE', kind: 'boolean', required: true },
   fullCountDiscountRate: { schema: fullCountDiscountRateSchema, env: 'PDD_FULL_COUNT_DISCOUNT_RATE', kind: 'number', required: true },
@@ -67,9 +66,15 @@ const runtimeShape = Object.fromEntries(
 const ConfigSchema = z.object(optionalShape).strict();
 const RuntimeConfigSchema = z.object(runtimeShape).strict();
 
-function withoutRetiredAuthSchedule(value) {
+function withoutRetiredConfigFields(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const { refreshIntervalMs, refreshJitterMs, authStatePath, ...current } = value;
+  const {
+    refreshIntervalMs,
+    refreshJitterMs,
+    authStatePath,
+    categoryApiBase,
+    ...current
+  } = value;
   return current;
 }
 
@@ -137,7 +142,7 @@ async function readJsonLayer(path, { required, source, schema }) {
     throw invalidConfigError({ source, path, reason: 'json_invalid' });
   }
 
-  return validateLayer(source === 'local' ? withoutRetiredAuthSchedule(value) : value, schema, { source, path });
+  return validateLayer(source === 'local' ? withoutRetiredConfigFields(value) : value, schema, { source, path });
 }
 
 function coerceEnvValue(raw, kind) {
@@ -192,7 +197,7 @@ export function parseWritableConfigField(key, rawValue) {
 }
 
 export function validateLocalConfigCandidate(value) {
-  return validateLayer(withoutRetiredAuthSchedule(value), ConfigSchema, { source: 'local' });
+  return validateLayer(withoutRetiredConfigFields(value), ConfigSchema, { source: 'local' });
 }
 
 function inspectionIssue(error, fallbackLayer) {

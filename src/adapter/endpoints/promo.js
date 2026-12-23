@@ -94,8 +94,8 @@ function flattenEntity(e, money = moneyToNumber) {
     adDeleted: e.adDeleted ?? r.adDeleted,
     thumbUrl: e.thumbUrl ?? r.thumbUrl,
     groupName: e.groupName ?? r.groupName,
-    impression: Number(e.impression ?? r.impression),
-    click: Number(e.click ?? r.click),
+    impression: metricToNumber(e.impression ?? r.impression),
+    click: metricToNumber(e.click ?? r.click),
     gmv: money(e.gmv ?? r.gmv),
     spend: money(pickSpendField(e, r)),
     netGmv: money(e.netGmv ?? r.netGmv),
@@ -106,8 +106,8 @@ function flattenTotals(totals, money = moneyToNumber) {
   if (totals == null) return {};
   const nested = totals.reportInfo ?? {};
   return {
-    impression: Number(totals.impression ?? nested.impression),
-    click: Number(totals.click ?? nested.click),
+    impression: metricToNumber(totals.impression ?? nested.impression),
+    click: metricToNumber(totals.click ?? nested.click),
     gmv: money(totals.gmv ?? nested.gmv),
     spend: money(pickSpendField(totals, nested)),
     netGmv: money(totals.netGmv ?? nested.netGmv),
@@ -118,10 +118,18 @@ function flattenTotals(totals, money = moneyToNumber) {
   };
 }
 
+function metricToNumber(value) {
+  const candidate = value && typeof value === 'object' && !Array.isArray(value) ? value.value : value;
+  if (typeof candidate === 'number') return Number.isFinite(candidate) ? candidate : null;
+  if (typeof candidate === 'string' && candidate.trim() !== '') {
+    const n = Number(candidate);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 function isMetric(value) {
-  const candidate = value && typeof value === 'object' ? value.value : value;
-  return (typeof candidate === 'number' || (typeof candidate === 'string' && candidate.trim() !== ''))
-    && Number.isFinite(Number(candidate));
+  return metricToNumber(value) !== null;
 }
 
 function requireMetrics(row, endpoint, field) {

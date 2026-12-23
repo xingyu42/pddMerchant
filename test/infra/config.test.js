@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { join, dirname } from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { it } from 'vitest';
 import { getDatabasePath } from '../../src/infra/db.js';
 import { CONFIG_FIELD_DEFINITIONS, loadRuntimeConfig, inspectConfig, parseWritableConfigField } from '../../src/infra/config.js';
@@ -132,4 +132,24 @@ it.each([
 ])('rejects invalid daemon environment and config set input %#', async (key, envKey, raw) => {
   await assert.rejects(loadRuntimeConfig(options({ [envKey]: raw })), { code: 'E_CONFIG_INVALID' });
   assert.throws(() => parseWritableConfigField(key, raw), { code: 'E_CONFIG_INVALID' });
+});
+
+it('retires categoryApiBase gracefully from local config and rejects writing it', async () => {
+  const configOptions = options({ PDD_CATEGORY_API_BASE: 'not-a-url' });
+  const original = JSON.stringify({ categoryApiBase: 'https://api.gj.dangxun.com', logLevel: 'info' });
+  writeFileSync(configOptions.configPath, original);
+
+  const config = await loadRuntimeConfig(configOptions);
+  assert.equal(config.logLevel, 'info');
+  assert.equal(Object.hasOwn(config, 'categoryApiBase'), false);
+  assert.equal(readFileSync(configOptions.configPath, 'utf8'), original);
+
+  const inspection = await inspectConfig(configOptions);
+  assert.equal(inspection.valid, true);
+  assert.equal(Object.hasOwn(inspection.localOverrides, 'categoryApiBase'), false);
+
+  assert.throws(() => parseWritableConfigField('categoryApiBase', 'https://category.example'), { code: 'E_CONFIG_INVALID' });
+
+  writeFileSync(configOptions.configPath, JSON.stringify({ categoryApiBase: 'https://api.gj.dangxun.com', unexpected: true }));
+  await assert.rejects(loadRuntimeConfig(configOptions), { code: 'E_CONFIG_INVALID' });
 });

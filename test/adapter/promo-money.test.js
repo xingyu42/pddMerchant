@@ -91,6 +91,41 @@ describe('MoneyVO unit handling', () => {
     assert.equal(hourlyReport.totals.spend, 40);
   });
 
+  it('extracts wrapped { value } count metrics consistently in totals and entities instead of emitting null/NaN', () => {
+    const wrappedRow = {
+      impression: { value: 100 },
+      click: { value: '25' },
+      gmv: { unit: 'YUAN', value: '50' },
+      spend: { unit: 'FEN', value: '1000' },
+    };
+    const entityReport = PROMO_ENTITY_REPORT.normalize({
+      result: {
+        totalSumReport: wrappedRow,
+        entityReportList: [wrappedRow],
+      },
+    });
+    assert.equal(entityReport.totals.impression, 100);
+    assert.equal(entityReport.totals.click, 25);
+    assert.equal(entityReport.entities[0].impression, 100);
+    assert.equal(entityReport.entities[0].click, 25);
+
+    const hourlyReport = PROMO_HOURLY_REPORT.normalize({
+      result: {
+        sumReport: wrappedRow,
+        hourlyReportList: [wrappedRow],
+      },
+    });
+    assert.equal(hourlyReport.totals.impression, 100);
+    assert.equal(hourlyReport.totals.click, 25);
+
+    assert.throws(() => PROMO_ENTITY_REPORT.normalize({
+      result: {
+        totalSumReport: { ...wrappedRow, impression: { value: 'not-a-number' } },
+        entityReportList: [],
+      },
+    }), { code: 'E_NETWORK' });
+  });
+
   it('defaults entity report dates to the Asia/Shanghai calendar day', async () => {
     vi.useFakeTimers();
     try {

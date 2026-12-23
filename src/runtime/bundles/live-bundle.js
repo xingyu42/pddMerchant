@@ -79,14 +79,6 @@ export async function createLiveBundle({ seal, clock, env, overrides = {}, inclu
         now: clock.now,
       });
     });
-    const categoryResolver = createLazyAsyncPort(['resolve'], async () => {
-      const { createCategoryResolver } = await import('../../adapter/goods-publish/category-resolver.js');
-      return createCategoryResolver({
-        apiBase: runtimeConfig?.categoryApiBase,
-        sleep: clock.sleep,
-        now: clock.now,
-      });
-    });
     const draftEditor = createLazyAsyncPort(['openDraft', 'populateAndSaveDraft', 'submitDraft'], async () => {
       const [
         { createLiveMerchantDraftEditor },
@@ -107,7 +99,7 @@ export async function createLiveBundle({ seal, clock, env, overrides = {}, inclu
         verifyDetail: verifyDraftDetail,
       });
     });
-    return Object.freeze({ sourceFetcher, categoryResolver, draftEditor });
+    return Object.freeze({ sourceFetcher, draftEditor });
   }
 
   return Object.freeze({

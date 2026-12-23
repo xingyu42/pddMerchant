@@ -6,6 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { describe, it, vi } from 'vitest';
 import sharp from 'sharp';
 import {
+  CAROUSEL_MAX_COUNT,
+  DETAIL_MAX_COUNT,
+  truncateImageUrls,
   uploadImageBatch,
   uploadCarouselViaApi,
   uploadDetailViaApi,
@@ -492,6 +495,35 @@ describe('api-media-uploader', () => {
       (err) => err instanceof PddCliError && err.code === 'E_TIMEOUT' && err.exitCode === ExitCodes.NETWORK,
     );
     assert.equal(fake.cleanup.mock.calls.length, 1);
+  });
+
+  it('truncateImageUrls slices at shared carousel/detail limits and emits matching warnings', () => {
+    assert.equal(CAROUSEL_MAX_COUNT, 10);
+    assert.equal(DETAIL_MAX_COUNT, 100);
+
+    const carouselExact = Array.from({ length: CAROUSEL_MAX_COUNT }, (_, idx) => `https://img.pddpic.com/c-${idx}.jpg`);
+    assert.deepEqual(
+      truncateImageUrls(carouselExact, { maxCount: CAROUSEL_MAX_COUNT, warning: 'carousel_image_truncated' }),
+      { urls: carouselExact, truncatedCount: 0, warnings: [] },
+    );
+
+    const carouselOver = Array.from({ length: CAROUSEL_MAX_COUNT + 2 }, (_, idx) => `https://img.pddpic.com/c-${idx}.jpg`);
+    assert.deepEqual(
+      truncateImageUrls(carouselOver, { maxCount: CAROUSEL_MAX_COUNT, warning: 'carousel_image_truncated' }),
+      { urls: carouselOver.slice(0, CAROUSEL_MAX_COUNT), truncatedCount: 2, warnings: ['carousel_image_truncated'] },
+    );
+
+    const detailOver = Array.from({ length: DETAIL_MAX_COUNT + 2 }, (_, idx) => `https://img.pddpic.com/d-${idx}.jpg`);
+    assert.deepEqual(
+      truncateImageUrls(detailOver, { maxCount: DETAIL_MAX_COUNT, warning: 'detail_image_truncated' }),
+      { urls: detailOver.slice(0, DETAIL_MAX_COUNT), truncatedCount: 2, warnings: ['detail_image_truncated'] },
+    );
+
+    assert.deepEqual(truncateImageUrls(null, { maxCount: CAROUSEL_MAX_COUNT, warning: 'carousel_image_truncated' }), {
+      urls: [],
+      truncatedCount: 0,
+      warnings: [],
+    });
   });
 
   it('rejects abort errors during upload with E_TIMEOUT when the signal is aborted', async () => {

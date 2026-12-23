@@ -171,10 +171,6 @@ export async function createFixtureBundle({ seal, clock, parsedEnv, env, overrid
         throwIfAborted,
       });
     });
-    const categoryResolver = createLazyAsyncPort(['resolve'], async () => {
-      const { createFixtureCategoryResolver } = await import('../../adapter/fixtures/goods-publish.js');
-      return createFixtureCategoryResolver({ fixtureStore });
-    });
     const draftEditor = createLazyAsyncPort(['openDraft', 'populateAndSaveDraft', 'submitDraft'], async () => {
       const [
         { createFixtureMerchantDraftEditor },
@@ -194,7 +190,7 @@ export async function createFixtureBundle({ seal, clock, parsedEnv, env, overrid
         verifyDetail: verifyDraftDetail,
       });
     });
-    return Object.freeze({ sourceFetcher, categoryResolver, draftEditor });
+    return Object.freeze({ sourceFetcher, draftEditor });
   }
 
   return Object.freeze({

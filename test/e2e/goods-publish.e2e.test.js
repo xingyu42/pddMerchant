@@ -128,6 +128,26 @@ describe('goods templates and goods publish fixture E2E', () => {
     );
   });
 
+  it('truncates carousel to 10 and detail to 100 in fixture mode with parity warnings', () => {
+    const result = runCli(['goods', 'publish', '--url', '123456'], {
+      fixtures: {
+        ...createFactFixtures(),
+        ...createPublishFixtures({
+          'goods-publish/source.json': createSyntheticPublishSource({
+            carousel: Array.from({ length: 12 }, (_, idx) => `https://img.pddpic.com/c-${idx}.jpg`),
+            detailImgs: Array.from({ length: 102 }, (_, idx) => `https://img.pddpic.com/d-${idx}.jpg`),
+          }),
+        }),
+      },
+    });
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.envelope.meta.warnings, [
+      'carousel_image_truncated',
+      'detail_image_truncated',
+    ]);
+  });
+
   it('enforces pre-draft planning, outbound payload guard, and usage validation in fixture mode', () => {
     const badUrl = runCli(['goods', 'publish', '--url', 'not-a-valid-url']);
     assert.equal(badUrl.status, 2);

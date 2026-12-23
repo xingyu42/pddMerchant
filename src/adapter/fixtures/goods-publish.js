@@ -1,4 +1,3 @@
-import { throwIfAborted } from '../../infra/abort.js';
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
 import {
   GOODS_PUBLISH_CATEGORY_DETAIL,
@@ -15,7 +14,11 @@ import {
   GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY,
   GOODS_PUBLISH_UPLOAD_SIGNATURE,
 } from '../endpoints/goods-publish.js';
-import { buildCategorySearchText } from '../goods-publish/category-resolver.js';
+import {
+  CAROUSEL_MAX_COUNT,
+  DETAIL_MAX_COUNT,
+  truncateImageUrls,
+} from '../goods-publish/api-media-uploader.js';
 import { createLiveMerchantDraftEditor } from '../goods-publish/merchant-draft-editor.js';
 import { readApiDynamicPropertyTemplate } from '../goods-publish/api-dynamic-properties.js';
 import { mergeDynamicPropertyTemplate } from '../goods-publish/property-template.js';
@@ -176,33 +179,6 @@ export function createFixtureObserveSourcePage({ fixtureStore } = {}) {
       ?? `https://mobile.yangkeduo.com/goods.html?goods_id=${goodsId}`;
     return { earlyObservation: null, observation, pageUrl };
   };
-}
-
-export function createFixtureCategoryResolver({ fixtureStore } = {}) {
-  return Object.freeze({
-    async resolve(catIds, { signal } = {}) {
-      throwIfAborted(signal);
-      const raw = tryLoadFixture(fixtureStore, 'goods-publish/category.json');
-      if (raw) throwFixtureError(raw, 'goods-publish/category.json');
-
-      const catId1 = Number(catIds?.catId1 ?? catIds?.catID1 ?? 1001);
-      const catId2 = Number(catIds?.catId2 ?? catIds?.catID2 ?? 1002);
-      const catId3 = Number(catIds?.catId3 ?? catIds?.catID3 ?? catIds?.catID ?? 1003);
-      const resolved = raw
-        ? structuredClone(raw)
-        : {
-          root: '服饰',
-          cates: ['服饰', '女装', 'T恤'],
-          cat_id: catId3,
-          cat_ids: [catId1, catId2, catId3, null],
-          cats: ['服饰', '女装', 'T恤', null],
-        };
-      return {
-        ...resolved,
-        searchText: buildCategorySearchText(resolved),
-      };
-    },
-  });
 }
 
 function defaultFixtureSpecNames() {
@@ -407,20 +383,32 @@ export function createFixtureMerchantDraftEditor({
       }
       return args.currentTemplate;
     },
-    uploadCarousel: async (urls) => ({
-      uploaded: (urls ?? []).map((url, idx) => ({ sourceIndex: idx, url, width: 800, height: 800 })),
-      warnings: [],
-    }),
+    uploadCarousel: async (urls) => {
+      const { urls: targetUrls, warnings } = truncateImageUrls(urls, {
+        maxCount: CAROUSEL_MAX_COUNT,
+        warning: 'carousel_image_truncated',
+      });
+      return {
+        uploaded: targetUrls.map((url, idx) => ({ sourceIndex: idx, url, width: 800, height: 800 })),
+        warnings,
+      };
+    },
     uploadSkuPreviews: async (previewPlan) => (previewPlan ?? []).map((item, idx) => ({
       merchantColor: item.merchantColor,
       uploadedImageUrl: `https://img.pddpic.com/fixture-uploaded-${idx + 1}.jpg`,
       width: 500,
       height: 500,
     })),
-    uploadDetail: async (urls) => ({
-      uploaded: (urls ?? []).map((url, idx) => ({ sourceIndex: idx, url, width: 750, height: 1000 })),
-      warnings: [],
-    }),
+    uploadDetail: async (urls) => {
+      const { urls: targetUrls, warnings } = truncateImageUrls(urls, {
+        maxCount: DETAIL_MAX_COUNT,
+        warning: 'detail_image_truncated',
+      });
+      return {
+        uploaded: targetUrls.map((url, idx) => ({ sourceIndex: idx, url, width: 750, height: 1000 })),
+        warnings,
+      };
+    },
   });
 
   return Object.freeze({

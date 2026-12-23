@@ -73,20 +73,9 @@ function makeInMemoryGoodsPublishPort({ cacheHit = false, overrides = {} } = {})
         })),
         ...overrides.sourceFetcher,
       },
-      categoryResolver: {
-        resolve: vi.fn(async () => ({
-          root: '服饰',
-          cates: ['服饰', '女装', 'T恤'],
-          cat_id: 1003,
-          cat_ids: [1001, 1002, 1003, null],
-          cats: ['服饰', '女装', 'T恤', null],
-          searchText: '服饰 > 女装 > T恤',
-        })),
-        ...overrides.categoryResolver,
-      },
       draftEditor: {
         openDraft: vi.fn(async () => ({
-          draft: { goodsCommitId: '7001', goodsId: '5001' },
+          draft: { goodsCommitId: '7001', goodsId: '5001', categoryPath: '服饰 > 女装 > T恤' },
           initialTemplate: makeTemplate(),
         })),
         populateAndSaveDraft: vi.fn(async ({ initialPropertyPlan, warnings }) => {
@@ -117,7 +106,7 @@ describe('publishGoodsFromLink via GoodsPublishPort seam', () => {
       transport,
       page: opaquePage,
       mallId: '900001',
-      runtimeConfig: { fullCountDiscountRate: 0.95, categoryApiBase: 'https://category.invalid' },
+      runtimeConfig: { fullCountDiscountRate: 0.95 },
       runtime: {
         mode: 'live',
         env: { imageTransform: false },
@@ -128,7 +117,10 @@ describe('publishGoodsFromLink via GoodsPublishPort seam', () => {
     const draftResult = await publishGoodsFromLink(ctx, '123456', { draftOnly: true });
     assert.deepEqual(Object.keys(draftResult.data).sort(), [...PUBLISH_VIEW_FIELDS].sort());
     assert.equal(draftResult.data.status, '草稿');
+    assert.equal(draftResult.data.category_path, '服饰 > 女装 > T恤');
     assert.deepEqual(draftResult.warnings, ['draft_verification_unavailable']);
+    assert.equal(Object.hasOwn(port.draftEditor.openDraft.mock.calls[0][0], 'categorySearchText'), false);
+    assert.equal(Object.hasOwn(port.draftEditor.openDraft.mock.calls[0][0], 'source'), false);
     assert.equal(port.draftEditor.submitDraft.mock.calls.length, 0);
     assert.equal(clearCache.mock.calls.length, 0);
     assert.equal(transport.calls[0].page, opaquePage);
@@ -138,6 +130,34 @@ describe('publishGoodsFromLink via GoodsPublishPort seam', () => {
     assert.equal(port.draftEditor.submitDraft.mock.calls.length, 1);
     assert.equal(clearCache.mock.calls.length, 0);
     assert.equal(port.draftEditor.submitDraft.mock.calls[0][1].page, opaquePage);
+  });
+
+  it('normalizes absent draft.categoryPath fallback empty string to null in v2 publish view', async () => {
+    const transport = createMemoryEndpointTransport({
+      responses: {
+        [GOODS_PUBLISH_COST_TEMPLATE_LIST.name]: { cost_template_list: [{ id: 3001, name: '包邮' }] },
+      },
+    });
+    const { port } = makeInMemoryGoodsPublishPort({
+      overrides: {
+        draftEditor: {
+          openDraft: vi.fn(async () => ({
+            draft: { goodsCommitId: '7001', goodsId: '5001' },
+            initialTemplate: makeTemplate(),
+          })),
+        },
+      },
+    });
+    const ctx = createTestCtx({
+      transport,
+      page: { opaqueToken: 'p' },
+      mallId: '900001',
+      runtimeConfig: { fullCountDiscountRate: 0.95 },
+      runtime: { mode: 'live', env: {}, ports: { goodsPublish: port } },
+    });
+
+    const result = await publishGoodsFromLink(ctx, '123456', { draftOnly: true });
+    assert.equal(result.data.category_path, null);
   });
 
   it('attaches redacted detail.stage and detail.source_cached on thrown PddCliErrors and strips sensitive fields', async () => {

@@ -10,8 +10,16 @@ import { downloadImagesToTemp } from './image-handler.js';
 
 const STORE_IMAGE_URL = 'https://file.pinduoduo.com/v3/store_image';
 const DEFAULT_BUCKET_TAG = 'mms-material-img';
-const CAROUSEL_MAX_COUNT = 10;
-const DETAIL_MAX_COUNT = 100;
+export const CAROUSEL_MAX_COUNT = 10;
+export const DETAIL_MAX_COUNT = 100;
+
+export function truncateImageUrls(urls, { maxCount = null, warning = null } = {}) {
+  const list = Array.isArray(urls) ? urls : [];
+  const targetUrls = Number.isSafeInteger(maxCount) && maxCount > 0 ? list.slice(0, maxCount) : [...list];
+  const truncatedCount = Math.max(0, list.length - targetUrls.length);
+  const warnings = truncatedCount > 0 && warning ? [warning] : [];
+  return { urls: targetUrls, truncatedCount, warnings };
+}
 
 function shouldStopUpload(err, signal) {
   return signal?.aborted || err?.name === 'AbortError'
@@ -278,9 +286,7 @@ export async function uploadImageBatch({
   log = getLogger(),
 } = {}) {
   throwIfAborted(signal);
-  const list = Array.isArray(urls) ? urls : [];
-  const targetUrls = Number.isSafeInteger(maxCount) && maxCount > 0 ? list.slice(0, maxCount) : [...list];
-  const truncatedCount = Math.max(0, list.length - targetUrls.length);
+  const { urls: targetUrls, truncatedCount } = truncateImageUrls(urls, { maxCount });
   if (targetUrls.length === 0) {
     throw mediaUploadError(
       'image_batch_empty',

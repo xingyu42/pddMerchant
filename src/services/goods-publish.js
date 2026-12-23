@@ -130,7 +130,7 @@ async function resolvePublishCostTemplate(ctx, requestedId = null) {
 
 function resolveGoodsPublishPort(ctx) {
   const port = ctx.goodsPublish ?? ctx.runtime?.ports?.goodsPublish;
-  if (port?.sourceFetcher && port?.categoryResolver && port?.draftEditor) {
+  if (port?.sourceFetcher && port?.draftEditor) {
     return port;
   }
   throw new PddCliError({
@@ -140,12 +140,6 @@ function resolveGoodsPublishPort(ctx) {
     detail: { source: 'runtime', reason: 'goods_publish_port_missing' },
     exitCode: ExitCodes.GENERAL,
   });
-}
-
-function categoryTextOf(category) {
-  if (typeof category?.searchText === 'string' && category.searchText) return category.searchText;
-  const cates = category?.cates || category?.cats || [];
-  return Array.isArray(cates) ? cates.filter(Boolean).join(' > ') : '';
 }
 
 async function prepareAcquisition(sourceFetcher, sourceSpec, ctx, { cwd, stdin } = {}) {
@@ -221,7 +215,6 @@ async function prepareAndFetchSource({
 async function createAndPopulateDraft({
   ctx,
   draftEditor,
-  categorySearchText,
   preDraftPlan,
   selectedTemplate,
   warnings,
@@ -230,9 +223,7 @@ async function createAndPopulateDraft({
   const { source } = preDraftPlan;
   const { draft, initialTemplate } = await runPublishStage('open_draft', getSourceCached, () =>
     draftEditor.openDraft({
-      categorySearchText,
       catId: source.catID3 || source.catID,
-      source,
       page: ctx.page,
       client: ctx.client,
       signal: ctx.signal,
@@ -329,7 +320,7 @@ async function runPublishFlow(ctx, sourceSpec, opts = {}) {
   const warnings = [];
   let sourceCached = false;
   const getSourceCached = () => sourceCached;
-  const { sourceFetcher, categoryResolver, draftEditor } = resolveGoodsPublishPort(ctx);
+  const { sourceFetcher, draftEditor } = resolveGoodsPublishPort(ctx);
 
   const { acquisition, selectedTemplate, source: fetchedSource } = await prepareAndFetchSource({
     ctx,
@@ -350,21 +341,9 @@ async function runPublishFlow(ctx, sourceSpec, opts = {}) {
   );
   appendUniqueWarnings(warnings, preDraftPlan.mediaWarnings);
 
-  const category = await runPublishStage('resolve_category', getSourceCached, () => {
-    const catId3 = preDraftPlan.source.catID3 || preDraftPlan.source.catID;
-    ctx.log?.info?.({ catId3 }, 'goods-publish: Phase B — resolving category');
-    return categoryResolver.resolve(
-      { catId1: preDraftPlan.source.catID1, catId2: preDraftPlan.source.catID2, catId3 },
-      { signal: ctx.signal, apiBase: ctx.runtimeConfig?.categoryApiBase, log: ctx.log },
-    );
-  });
-  const categorySearchText = categoryTextOf(category);
-  ctx.log?.info?.({ categorySearchText }, 'goods-publish: category search text');
-
   const { draft, propertyMapping, uploadedSkuPreviewPlan } = await createAndPopulateDraft({
     ctx,
     draftEditor,
-    categorySearchText,
     preDraftPlan,
     selectedTemplate,
     warnings,
@@ -400,7 +379,7 @@ async function runPublishFlow(ctx, sourceSpec, opts = {}) {
     status: draftOnly ? 'draft' : 'submitted',
     cost_template_id: selectedTemplate.id,
     source_title: preDraftPlan.source.goodsName,
-    category_path: draft?.categoryPath || categorySearchText,
+    category_path: draft?.categoryPath || '',
     property_mapping: {
       mapped_count: propertyMapping.plan.length,
       skipped_count: propertyMapping.skippedCount,
