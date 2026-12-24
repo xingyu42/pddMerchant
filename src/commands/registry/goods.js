@@ -71,6 +71,12 @@ function registerReads(goods, wireAction) {
   );
 }
 
+function skuIdArg(value) {
+  const id = String(value).trim();
+  if (!/^[1-9]\d*$/.test(id)) throw new InvalidArgumentError('需为正整数字符串形式的 SKU ID');
+  return id;
+}
+
 function registerStatusAndPrice(goodsUpdate, wireAction) {
   const statusCommand = goodsUpdate
     .command('status')
@@ -86,12 +92,18 @@ function registerStatusAndPrice(goodsUpdate, wireAction) {
   );
   const priceCommand = goodsUpdate
     .command('price')
-    .description('修改价格')
+    .description('修改价格（拼单价与单买价按元输入，默认预演；提交后可能需平台审核生效）')
     .requiredOption('--goods-id <id>', '商品 ID', goodsIdArg)
-    .requiredOption('--price-yuan <yuan>', '价格（元，最多 2 位小数，例如 29.9）')
-    .option('--sku-id <id>', 'SKU ID（可选）')
+    .requiredOption('--sku-id <id>', 'SKU ID（正整数字符串）', skuIdArg)
+    .requiredOption('--price-yuan <yuan>', '拼单价（元，最多 2 位小数，例如 29.9）')
+    .requiredOption('--single-price-yuan <yuan>', '单买价（元，须至少比拼单价高 1.00 元）')
+    .option('--market-price-yuan <yuan>', '参考价（元，可选；若传须严格高于单买价）')
     .option('--confirm', '确认执行（默认 dry-run）');
   preserveParseErrorCommand(priceCommand);
+  validateParsedOptions(priceCommand, async (options) => {
+    const { validatePriceUpdateOptions } = await import('../goods/update/handlers.js');
+    validatePriceUpdateOptions(options);
+  });
   wireAction(
     priceCommand,
     'goods.update.price',
@@ -125,12 +137,21 @@ function registerOtherUpdates(goodsUpdate, wireAction) {
     'goods.update.title',
     lazyCommand(async () => (await import('../goods/update/handlers.js')).GOODS_UPDATE_HANDLERS.title)
   );
+  const batchCommand = goodsUpdate
+    .command('batch')
+    .description('批量编辑（JSON 输入）')
+    .requiredOption(
+      '--changes <json>',
+      '变更列表 JSON: [{"goods_id":1001,"field":"price_yuan","value":29.9,"sku_id":"456","single_price_yuan":39.9,"market_price_yuan":49.9}]（field: status|price_yuan|stock|title；改价需 sku_id 与 single_price_yuan，market_price_yuan 可选，同商品多 SKU 自动合并为 1 次请求）',
+    )
+    .option('--confirm', '确认执行（默认 dry-run）');
+  preserveParseErrorCommand(batchCommand);
+  validateParsedOptions(batchCommand, async (options) => {
+    const { validateBatchUpdateOptions } = await import('../goods/update/batch.js');
+    validateBatchUpdateOptions(options);
+  });
   wireAction(
-    goodsUpdate
-      .command('batch')
-      .description('批量编辑（JSON 输入）')
-      .requiredOption('--changes <json>', '变更列表 JSON: [{"goods_id":1001,"field":"price_yuan","value":29.9}]（field: status|price_yuan|stock|title，价格单位为元）')
-      .option('--confirm', '确认执行（默认 dry-run）'),
+    batchCommand,
     'goods.update.batch',
     lazyCommand(async () => (await import('../goods/update/batch.js')).run)
   );

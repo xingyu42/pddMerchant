@@ -11,6 +11,7 @@ import {
   GOODS_UPDATE_PRICE,
   GOODS_UPDATE_STOCK,
   GOODS_UPDATE_TITLE,
+  sanitizeFailComment,
 } from '../../src/adapter/endpoints/goods.js';
 
 describe('goods list server-side filter payload contract', () => {
@@ -87,8 +88,41 @@ describe('goods update write endpoints page-api contract', () => {
   it('builds exact write payloads and reads fail_goods_num from both raw and page-api wrapped envelopes', () => {
     assert.deepEqual(GOODS_UPDATE_STATUS.buildPayload({ goods_id: 123 }), { goodsId: 123 });
     assert.deepEqual(GOODS_UPDATE_STATUS.buildPayload({ goods_id: 123, status: 'onsale' }), { goodsId: 123 });
-    assert.deepEqual(GOODS_UPDATE_PRICE.buildPayload({ goods_id: 101, sku_id: 'sku-1', price: 2990 }), {
-      goods_list: [{ goods_id: 101, sku_info_list: [{ sku_id: 'sku-1', price: 2990, multi_price: 2990 }] }],
+    assert.deepEqual(GOODS_UPDATE_PRICE.buildPayload({
+      goods_id: 101,
+      sku_info_list: [{ sku_id: '10001', price: 3990, multi_price: 2990 }],
+    }), {
+      goods_list: [{
+        goods_id: 101,
+        sku_info_list: [{ sku_id: '10001', price: 3990, multi_price: 2990 }],
+      }],
+    });
+    assert.deepEqual(GOODS_UPDATE_PRICE.buildPayload({
+      goods_id: 101,
+      market_price: null,
+      sku_info_list: [
+        { sku_id: '90071992547409999', price: 3990, multi_price: 2990 },
+        { sku_id: 10002, price: 4990, multi_price: 3590 },
+      ],
+    }), {
+      goods_list: [{
+        goods_id: 101,
+        sku_info_list: [
+          { sku_id: '90071992547409999', price: 3990, multi_price: 2990 },
+          { sku_id: '10002', price: 4990, multi_price: 3590 },
+        ],
+      }],
+    });
+    assert.deepEqual(GOODS_UPDATE_PRICE.buildPayload({
+      goods_id: 101,
+      market_price: 5990,
+      sku_info_list: [{ sku_id: '10001', price: 3990, multi_price: 2990 }],
+    }), {
+      goods_list: [{
+        goods_id: 101,
+        market_price: 5990,
+        sku_info_list: [{ sku_id: '10001', price: 3990, multi_price: 2990 }],
+      }],
     });
     assert.deepEqual(GOODS_UPDATE_STOCK.buildPayload({ goods_id: 101, quantity: 0 }), {
       goods_list: [{ goods_id: 101, sku_info_list: [{ sku_id: null, quantity: 0 }] }],
@@ -99,10 +133,168 @@ describe('goods update write endpoints page-api contract', () => {
 
     const statusSuccess = { success: true, errorCode: 0, result: {} };
     assert.deepEqual(GOODS_UPDATE_STATUS.normalize(statusSuccess), { success: true, raw: statusSuccess });
-    assert.equal(GOODS_UPDATE_PRICE.normalize({ success: true, fail_goods_num: 2 }).fail_goods_num, 2);
-    assert.equal(GOODS_UPDATE_PRICE.normalize({ success: true, errorCode: 0, result: { fail_goods_num: 1 } }).fail_goods_num, 1);
+    assert.deepEqual(GOODS_UPDATE_PRICE.normalize({ success: true, success_goods_num: 1, fail_goods_num: 0 }), {
+      success: true,
+      success_goods_num: 1,
+      fail_goods_num: 0,
+      fail_goods_list: [],
+      raw: { success: true, success_goods_num: 1, fail_goods_num: 0 },
+    });
+    assert.deepEqual(GOODS_UPDATE_PRICE.normalize({
+      success: true,
+      errorCode: 0,
+      result: { success_goods_num: 0, fail_goods_num: 1 },
+    }), {
+      success: false,
+      success_goods_num: 0,
+      fail_goods_num: 1,
+      fail_goods_list: [],
+      raw: { success: true, errorCode: 0, result: { success_goods_num: 0, fail_goods_num: 1 } },
+    });
     assert.equal(GOODS_UPDATE_STOCK.normalize({ success: true, errorCode: 0, result: { fail_goods_num: 3 } }).fail_goods_num, 3);
     assert.equal(GOODS_UPDATE_STOCK.normalize({ success: true }).fail_goods_num, 0);
+  });
+
+  it('rejects invalid GOODS_UPDATE_PRICE payloads with E_USAGE', () => {
+    const invalidPayloads = [
+      { goods_id: 101 },
+      { goods_id: 101, sku_info_list: [] },
+      { goods_id: 101, sku_info_list: [null] },
+      { goods_id: 101, sku_info_list: [{ sku_id: 'sku-1', price: 3990, multi_price: 2990 }] },
+      { goods_id: 101, sku_info_list: [{ sku_id: '0123', price: 3990, multi_price: 2990 }] },
+      { goods_id: 101, sku_info_list: [{ sku_id: null, price: 3990, multi_price: 2990 }] },
+      { goods_id: 101, sku_info_list: [{ sku_id: '10001', price: 0, multi_price: 2990 }] },
+      { goods_id: 101, sku_info_list: [{ sku_id: '10001', price: 3990, multi_price: -1 }] },
+      { goods_id: 101, sku_info_list: [{ sku_id: '10001', price: 39.9, multi_price: 2990 }] },
+      { goods_id: 101, market_price: 0, sku_info_list: [{ sku_id: '10001', price: 3990, multi_price: 2990 }] },
+      { goods_id: 101, market_price: Number.MAX_SAFE_INTEGER + 1, sku_info_list: [{ sku_id: '10001', price: 3990, multi_price: 2990 }] },
+    ];
+    for (const params of invalidPayloads) {
+      assert.throws(() => GOODS_UPDATE_PRICE.buildPayload(params), (error) => {
+        assert.ok(error instanceof PddCliError);
+        assert.equal(error.code, 'E_USAGE');
+        assert.equal(error.exitCode, ExitCodes.USAGE);
+        return true;
+      });
+    }
+  });
+
+  it('rejects bare, missing, or contradictory GOODS_UPDATE_PRICE counts with E_NETWORK', () => {
+    const invalidResponses = [
+      null,
+      'invalid',
+      { success: true },
+      { success: true, result: {} },
+      { success: true, fail_goods_num: 0 },
+      { success: true, result: { fail_goods_num: 1 } },
+      { success: true, success_goods_num: '1', fail_goods_num: 0 },
+      { success: true, success_goods_num: -1, fail_goods_num: 2 },
+      { success: true, success_goods_num: 0, fail_goods_num: 0 },
+      { success: true, success_goods_num: 1, fail_goods_num: 1 },
+      { success: true, success_goods_num: 2, fail_goods_num: 0 },
+      { success: true, success_goods_num: 0, fail_goods_num: 1, fail_goods_list: 'not-array' },
+      { success: true, success_goods_num: 1, fail_goods_num: 0, fail_goods_list: [{ goods_id: 101, fail_comment: 'err' }] },
+      { success: true, success_goods_num: 0, fail_goods_num: 1, fail_goods_list: [null] },
+    ];
+    for (const raw of invalidResponses) {
+      assert.throws(() => GOODS_UPDATE_PRICE.normalize(raw), (error) => {
+        assert.ok(error instanceof PddCliError, JSON.stringify(raw));
+        assert.equal(error.code, 'E_NETWORK', JSON.stringify(raw));
+        assert.equal(error.exitCode, ExitCodes.NETWORK, JSON.stringify(raw));
+        return true;
+      });
+    }
+  });
+
+  it('projects GOODS_UPDATE_PRICE fail_goods_list with strict allowlist and sanitizes fail_comment', () => {
+    const raw = {
+      success: true,
+      errorCode: 0,
+      result: {
+        success_goods_num: 0,
+        fail_goods_num: 1,
+        fail_goods_list: [{
+          goods_id: 101,
+          fail_comment: '商品审核中\n\tauthorization=BearerSecret auth_token=abc123 联系 13800138000 https://example.com/p',
+          price: 3990,
+          multi_price: 2990,
+          market_price: 5990,
+          sku_info_list: [{ sku_id: '10001', price: 3990 }],
+        }],
+      },
+    };
+    const normalized = GOODS_UPDATE_PRICE.normalize(raw);
+    assert.equal(normalized.success, false);
+    assert.equal(normalized.fail_goods_list.length, 1);
+    const [entry] = normalized.fail_goods_list;
+    assert.deepEqual(Object.keys(entry).sort(), ['fail_comment', 'goods_id']);
+    assert.equal(entry.goods_id, '101');
+    assert.match(entry.fail_comment, /商品审核中/);
+    assert.match(entry.fail_comment, /authorization=fp:[a-f0-9]{8}/);
+    assert.match(entry.fail_comment, /auth_token=fp:[a-f0-9]{8}/);
+    assert.match(entry.fail_comment, /联系 fp:[a-f0-9]{8} fp:[a-f0-9]{8}/);
+    for (const secret of ['BearerSecret', 'abc123', '13800138000', 'https://example.com/p', '3990', '2990', '5990', '\n', '\t']) {
+      assert.equal(entry.fail_comment.includes(secret), false, `must not contain ${secret}`);
+    }
+
+    const withInvalidId = GOODS_UPDATE_PRICE.normalize({
+      success: true,
+      success_goods_num: 0,
+      fail_goods_num: 1,
+      fail_goods_list: [{ goods_id: 'bad-id', fail_comment: 12345 }],
+    });
+    assert.deepEqual(withInvalidId.fail_goods_list, [{ goods_id: null, fail_comment: '' }]);
+
+    const overlong = sanitizeFailComment(`错误${'甲'.repeat(250)}`);
+    assert.equal(overlong.length, 200);
+    assert.equal(overlong.endsWith('…'), true);
+    assert.equal(sanitizeFailComment(null), '');
+
+    const redactedCases = [
+      ['Authorization: Bearer MY_REAL_SECRET_JWT', ['MY_REAL_SECRET_JWT']],
+      ['authorization=Bearer MY_REAL_SECRET_JWT', ['MY_REAL_SECRET_JWT']],
+      ['Authorization: Basic SECRET_BASIC', ['SECRET_BASIC']],
+      ['anti_content=SECRET_AC', ['SECRET_AC']],
+      ['token=SECRET_TOK', ['SECRET_TOK']],
+      ['Cookie: sid=SECRET1; tk=SECRET2', ['SECRET1', 'SECRET2']],
+      ['Set-Cookie: sid=SECRET3; tk=SECRET4; Path=/', ['SECRET3', 'SECRET4']],
+      ['Bearer STANDALONE_JWT', ['STANDALONE_JWT']],
+      ['Basic STANDALONE_BASIC', ['STANDALONE_BASIC']],
+    ];
+    for (const [input, secrets] of redactedCases) {
+      const out = sanitizeFailComment(input);
+      assert.match(out, /fp:[a-f0-9]{8}/, input);
+      for (const secret of secrets) {
+        assert.equal(out.includes(secret), false, `${input} must not leak ${secret}`);
+      }
+    }
+    assert.equal(sanitizeFailComment('商品正在编辑或正在审核或审核失败，请单独操作'), '商品正在编辑或正在审核或审核失败，请单独操作');
+
+    const idempotentSample = 'cookie=RAW_COOKIE authorization=AUTH_RAW auth_token=AT_RAW token=TOK_RAW phone=13800138000';
+    const firstPass = sanitizeFailComment(idempotentSample);
+    assert.equal(sanitizeFailComment(firstPass), firstPass);
+    for (const secret of ['RAW_COOKIE', 'AUTH_RAW', 'AT_RAW', 'TOK_RAW', '13800138000']) {
+      assert.equal(firstPass.includes(secret), false, `must not leak ${secret}`);
+    }
+    const cookieEdgeCases = [
+      ['Cookie: fp:12345678; tk=SECRET', ['SECRET']],
+      ['Cookie: fp:12345678 ; tk=SECRET', ['SECRET']],
+      ['Cookie: sid=EXAMPLE; other=; ci=SYNTHETIC', ['EXAMPLE', 'SYNTHETIC']],
+      ['Set-Cookie: sid=RAW; HttpOnly; session=SECRET', ['RAW', 'SECRET']],
+      ['错误 {"Cookie":"sid=SYNTHETIC","Anti-Content":"SYNTHETIC"}', ['sid=SYNTHETIC', 'SYNTHETIC']],
+      ['手机:+8613800138000', ['13800138000', '+8613800138000']],
+      ['联系人 receiver=ExamplePerson address=ExampleRoad', ['ExamplePerson', 'ExampleRoad']],
+    ];
+    for (const [input, secrets] of cookieEdgeCases) {
+      const sanitized = sanitizeFailComment(input);
+      for (const secret of secrets) {
+        assert.equal(sanitized.includes(secret), false, `${input} must not leak ${secret}`);
+      }
+      assert.match(sanitized, /fp:[a-f0-9]{8}/, input);
+      assert.equal(sanitizeFailComment(sanitized), sanitized, input);
+    }
+    assert.equal(sanitizeFailComment('cookie=fp:12345678'), 'cookie=fp:12345678');
+    assert.equal(sanitizeFailComment('Cookie: fp:12345678; note'), 'Cookie: fp:12345678; note');
   });
 
   it('interprets GOODS_UPDATE_STATUS success envelopes and maps upstream business error codes', () => {

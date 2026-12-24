@@ -72,10 +72,12 @@ export function finalizeSuccess(spec, runtime, result) {
 
 export function finalizeError(spec, runtime, err) {
   const commandName = resolveCommandName(spec, runtime.opts);
+  const xhrCount = Number.isSafeInteger(err?.xhrCount) && err.xhrCount >= 0 ? err.xhrCount : undefined;
   const envelope = errorToEnvelope(commandName, err, {
     latency_ms: Math.max(0, nowMs(runtime) - runtime.startedAt),
     warnings: runtime.warnings,
     correlation_id: runtime.correlationId,
+    ...(xhrCount !== undefined ? { xhr_count: xhrCount } : {}),
   });
   return emitOnce(envelope, runtime);
 }

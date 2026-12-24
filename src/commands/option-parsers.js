@@ -1,5 +1,6 @@
 // 在 Commander 解析阶段校验选项（invalidArgument → E_USAGE），不启动浏览器。
 import { InvalidArgumentError } from 'commander';
+import { PddCliError } from '../infra/errors.js';
 import { isCalendarDate } from '../infra/units.js';
 import { acceptsReportDays } from '../services/operating-report.js';
 
@@ -26,13 +27,29 @@ export function preserveParseErrorCommand(command) {
   });
 }
 
+function normalizeValidationError(error, command) {
+  if (error instanceof PddCliError) {
+    const invalid = new InvalidArgumentError(error.message);
+    invalid.commandName = resolveCommandPath(command);
+    if (typeof error.hint === 'string') invalid.hint = error.hint;
+    return invalid;
+  }
+  if (error instanceof InvalidArgumentError) error.commandName = resolveCommandPath(command);
+  return error;
+}
+
 export function validateParsedOptions(command, validator) {
   command.hook('preAction', (_command, actionCommand) => {
     try {
-      validator(actionCommand.opts());
+      const result = validator(actionCommand.opts(), actionCommand);
+      if (result && typeof result.then === 'function') {
+        return result.catch((error) => {
+          throw normalizeValidationError(error, command);
+        });
+      }
+      return result;
     } catch (error) {
-      if (error instanceof InvalidArgumentError) error.commandName = resolveCommandPath(command);
-      throw error;
+      throw normalizeValidationError(error, command);
     }
   });
 }

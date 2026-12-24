@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
-import { runCli } from '../helpers/isolated-cli.js';
+import { runCli, runCliAsync } from '../helpers/isolated-cli.js';
 import { assertRedacted } from '../helpers/envelope-assertions.js';
 import { ORDER_DETAIL_VIEW_FIELDS } from '../../src/services/views/order.js';
 import {
@@ -280,52 +280,116 @@ describe('offline CLI envelopes and process exits', () => {
     assert.equal(item.updated_at, null);
   });
 
-  it('rejects the removed cents price option and malformed yuan prices with usage exit 2', () => {
-    for (const args of [
-      ['--price', '2999'],
-      ['--price-yuan', '29.999'],
-      ['--price-yuan', '0'],
-    ]) {
-      const { status, envelope } = runCli(['goods', 'update', 'price', '--goods-id', '1', ...args, '--confirm']);
-      assert.equal(status, 2, args.join(' '));
-      assert.equal(envelope.error.code, 'E_USAGE');
-    }
+  it('rejects the removed cents price option, missing price fields, unsafe IDs, and invalid yuan prices with usage exit 2', async () => {
+    const priceCases = [
+      ['--goods-id', '1', '--sku-id', '10001', '--price', '2999', '--single-price-yuan', '39.9'],
+      ['--goods-id', '1', '--price-yuan', '29.9', '--single-price-yuan', '39.9'],
+      ['--goods-id', '1', '--sku-id', '10001', '--price-yuan', '29.9'],
+      ['--goods-id', '1', '--sku-id', '10001', '--price-yuan', '29.9', '--single-price-yuan', '30.89'],
+      ['--goods-id', '9007199254740992', '--sku-id', '10001', '--price-yuan', '29.9', '--single-price-yuan', '39.9'],
+    ];
     const changes = JSON.stringify([{ goods_id: 1, field: 'price', value: 2999 }]);
-    const batch = runCli(['goods', 'update', 'batch', '--changes', changes, '--confirm']);
+    const [priceResults, batch, unsafeBatch, missingSkuBatch] = await Promise.all([
+      Promise.all(priceCases.map((args) => runCliAsync(['goods', 'update', 'price', ...args, '--confirm']))),
+      runCliAsync(['goods', 'update', 'batch', '--changes', changes, '--confirm']),
+      runCliAsync([
+        'goods', 'update', 'batch', '--confirm',
+        '--changes', '[{"goods_id":101,"field":"price_yuan","value":19.99,"sku_id":90071992547409999,"single_price_yuan":29.99}]',
+      ]),
+      runCliAsync([
+        '--consumer-account', '13800138000',
+        'goods', 'update', 'batch',
+        '--changes', '[{"goods_id":1,"field":"price_yuan","value":12}]',
+      ]),
+    ]);
+    for (let index = 0; index < priceCases.length; index += 1) {
+      const { status, envelope } = priceResults[index];
+      assert.equal(status, 2, priceCases[index].join(' '));
+      assert.equal(envelope.error.code, 'E_USAGE');
+      assert.equal(envelope.meta.xhr_count, 0);
+    }
     assert.equal(batch.status, 2);
     assert.match(batch.envelope.error.hint, /price_yuan/);
+
+    assert.equal(unsafeBatch.status, 2);
+    assert.equal(unsafeBatch.envelope.error.code, 'E_USAGE');
+    assert.equal(unsafeBatch.envelope.meta.xhr_count, 0);
+
+    assert.equal(missingSkuBatch.status, 2);
+    assert.equal(missingSkuBatch.envelope.command, 'goods.update.batch');
+    assert.equal(missingSkuBatch.envelope.error.code, 'E_USAGE');
+    assert.equal(missingSkuBatch.envelope.error.detail.commander_code, 'commander.invalidArgument');
+    assert.equal('argv' in missingSkuBatch.envelope.error.detail, false);
+    assert.match(missingSkuBatch.envelope.error.hint, /sku_id/);
+    assert.equal(missingSkuBatch.stdout.includes('13800138000'), false);
+    assert.equal(missingSkuBatch.stderr.includes('13800138000'), false);
   });
 
   it('plans a price change in yuan without any write fixture or confirmation', () => {
-    const { status, envelope } = runCli(['goods', 'update', 'price', '--goods-id', '101', '--price-yuan', '19.99', '--sku-id', 'sku-101']);
+    const { status, envelope } = runCli([
+      'goods', 'update', 'price', '--goods-id', '101', '--sku-id', '10001',
+      '--price-yuan', '19.99', '--single-price-yuan', '29.99', '--market-price-yuan', '49.99',
+    ]);
     assert.equal(status, 0);
     assert.deepEqual(envelope.data, {
-      headline: ['预演：商品 101（SKU sku-101） 价格将改为 19.99 元，未提交'],
-      goods_id: '101', field: 'price_yuan', value: 19.99, sku_id: 'sku-101', dry_run: true, mall_id: '900001',
+      headline: ['预演：商品 101（SKU 10001） 价格将改为拼单 19.99 元 / 单买 29.99 元（参考价 49.99 元），未提交'],
+      goods_id: '101', field: 'price_yuan', value: 19.99,
+      price_yuan: 19.99, single_price_yuan: 29.99, market_price_yuan: 49.99,
+      sku_id: '10001', dry_run: true, mall_id: '900001',
     });
     assert.equal(envelope.meta.xhr_count, 0);
   });
 
   it('routes --confirm through the write service and normalizes its receipt', () => {
-    const { status, envelope } = runCli(['goods', 'update', 'price', '--goods-id', '101', '--price-yuan', '29.9', '--confirm'], { fixtures: {
-      'endpoints/goods.update.price.json': { success: true, fail_goods_num: 0 },
+    const { status, envelope } = runCli([
+      'goods', 'update', 'price', '--goods-id', '101', '--sku-id', '10001',
+      '--price-yuan', '29.9', '--single-price-yuan', '39.9', '--confirm',
+    ], { fixtures: {
+      'endpoints/goods.update.price.json': { success: true, success_goods_num: 1, fail_goods_num: 0 },
     } });
     assert.equal(status, 0);
     assert.equal(envelope.data.dry_run, false);
     assert.equal(envelope.data.value, 29.9);
+    assert.equal(envelope.data.single_price_yuan, 39.9);
     assert.deepEqual(envelope.data.result, { success: true, failed_count: 0 });
-    assert.deepEqual(envelope.data.headline, ['已提交：商品 101 价格改为 29.90 元']);
+    assert.deepEqual(envelope.data.headline, [
+      '已提交：商品 101（SKU 10001） 价格改为拼单 29.90 元 / 单买 39.90 元',
+      '提交已受理，价格变更可能需要平台审核后生效；审核期间同一商品暂不能重复改价',
+    ]);
     assert.equal(envelope.meta.xhr_count, 1);
+  });
+
+  it('exits 6 with E_BUSINESS and xhr_count 1 when a single price write returns fail_goods_num', () => {
+    const { status, stdout, envelope } = runCli([
+      'goods', 'update', 'price', '--goods-id', '101', '--sku-id', '10001',
+      '--price-yuan', '29.9', '--single-price-yuan', '39.9', '--confirm',
+    ], { fixtures: {
+      'endpoints/goods.update.price.json': {
+        success: true,
+        errorCode: 0,
+        result: {
+          success_goods_num: 0,
+          fail_goods_num: 1,
+          fail_goods_list: [{ goods_id: 101, fail_comment: '审核中 13800138000', price: 3990, multi_price: 2990 }],
+        },
+      },
+    } });
+    assert.equal(status, 6);
+    assert.equal(envelope.ok, false);
+    assert.equal(envelope.error.code, 'E_BUSINESS');
+    assert.equal(envelope.meta.xhr_count, 1);
+    assert.match(envelope.error.message, /审核中/);
+    assertRedacted(stdout, ['13800138000', '3990', '2990']);
   });
 
   it('counts a nonzero stock failure receipt and continues with the next batch item', () => {
     const changes = [
       { goods_id: 102, field: 'stock', value: 17 },
-      { goods_id: 101, field: 'price_yuan', value: 19.99 },
+      { goods_id: 101, field: 'price_yuan', value: 19.99, sku_id: '10001', single_price_yuan: 29.99 },
     ];
     const { status, envelope } = runCli(['goods', 'update', 'batch', '--changes', JSON.stringify(changes), '--confirm'], { fixtures: {
       'endpoints/goods.update.stock.json': { success: true, errorCode: 0, result: { fail_goods_num: 1 } },
-      'endpoints/goods.update.price.json': { success: true, fail_goods_num: 0 },
+      'endpoints/goods.update.price.json': { success: true, success_goods_num: 1, fail_goods_num: 0 },
     } });
     assert.equal(status, 7);
     assert.equal(envelope.data.succeeded, 1);
@@ -334,28 +398,35 @@ describe('offline CLI envelopes and process exits', () => {
       { goods_id: '102', field: 'stock', ok: false, error_code: 'E_BUSINESS', message: '平台返回 1 个商品修改失败' },
       { goods_id: '101', field: 'price_yuan', ok: true },
     ]);
-    assert.deepEqual(envelope.data.headline, ['已提交 2 项商品修改：成功 1 项，失败 1 项']);
+    assert.deepEqual(envelope.data.headline, [
+      '已提交 2 项商品修改：成功 1 项，失败 1 项',
+      '提交已受理，价格变更可能需要平台审核后生效；审核期间同一商品暂不能重复改价',
+    ]);
+    assert.equal(envelope.meta.xhr_count, 2);
   });
 
-  it('returns actual process exit 7 while preserving per-item partial batch results', () => {
+  it('returns actual process exit 7 while preserving per-item partial batch results and merged xhr_count', () => {
     const changes = [
-      { goods_id: 101, field: 'price_yuan', value: 19.99 },
+      { goods_id: 101, field: 'price_yuan', value: 19.99, sku_id: '10001', single_price_yuan: 29.99 },
       { goods_id: 102, field: 'stock', value: 0 },
+      { goods_id: 101, field: 'price_yuan', value: 21.99, sku_id: '10002', single_price_yuan: 31.99 },
       { goods_id: 103, field: 'title', value: 'Synthetic Cup' },
     ];
     const { status, envelope } = runCli(['goods', 'update', 'batch', '--changes', JSON.stringify(changes), '--confirm'], { fixtures: {
-      'endpoints/goods.update.price.json': { success: true },
+      'endpoints/goods.update.price.json': { success: true, success_goods_num: 1, fail_goods_num: 0 },
       'endpoints/goods.update.stock.json': { __throws: true, __error: { code: 'E_BUSINESS', exitCode: 6, message: 'Synthetic stock rejection' } },
       'endpoints/goods.update.title.json': { success: true },
     } });
     assert.equal(status, 7);
     assert.equal(envelope.ok, true);
     assert.equal(envelope.command, 'goods.update.batch');
-    assert.equal(envelope.data.succeeded, 2);
+    assert.equal(envelope.meta.xhr_count, 3);
+    assert.equal(envelope.data.succeeded, 3);
     assert.equal(envelope.data.failed, 1);
     assert.deepEqual(envelope.data.results, [
       { goods_id: '101', field: 'price_yuan', ok: true },
       { goods_id: '102', field: 'stock', ok: false, error_code: 'E_BUSINESS', message: 'Synthetic stock rejection' },
+      { goods_id: '101', field: 'price_yuan', ok: true },
       { goods_id: '103', field: 'title', ok: true },
     ]);
   });

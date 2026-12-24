@@ -366,11 +366,11 @@ const V2_CASES = [
     },
   },
   { command: 'goods.update.status', args: ['goods', 'update', 'status', '--goods-id', '101', '--status', 'offline'] },
-  { command: 'goods.update.price', args: ['goods', 'update', 'price', '--goods-id', '101', '--price-yuan', '29.9'] },
+  { command: 'goods.update.price', args: ['goods', 'update', 'price', '--goods-id', '101', '--sku-id', '10001', '--price-yuan', '29.9', '--single-price-yuan', '39.9'] },
   {
     command: 'goods.update.price',
-    args: ['goods', 'update', 'price', '--goods-id', '101', '--price-yuan', '29.9', '--confirm'],
-    fixtures: { 'endpoints/goods.update.price.json': { success: true, fail_goods_num: 0 } },
+    args: ['goods', 'update', 'price', '--goods-id', '101', '--sku-id', '10001', '--price-yuan', '29.9', '--single-price-yuan', '39.9', '--market-price-yuan', '49.9', '--confirm'],
+    fixtures: { 'endpoints/goods.update.price.json': { success: true, success_goods_num: 1, fail_goods_num: 0 } },
   },
   { command: 'goods.update.stock', args: ['goods', 'update', 'stock', '--goods-id', '101', '--quantity', '5'] },
   { command: 'goods.update.title', args: ['goods', 'update', 'title', '--goods-id', '101', '--title', 'Synthetic'] },
@@ -396,15 +396,15 @@ const V2_CASES = [
   },
   {
     command: 'goods.update.batch',
-    args: ['goods', 'update', 'batch', '--changes', JSON.stringify([{ goods_id: 101, field: 'price_yuan', value: 29.9 }])],
+    args: ['goods', 'update', 'batch', '--changes', JSON.stringify([{ goods_id: 101, field: 'price_yuan', value: 29.9, sku_id: '10001', single_price_yuan: 39.9 }])],
   },
   {
     command: 'goods.update.batch',
     args: [
       'goods', 'update', 'batch', '--confirm',
-      '--changes', JSON.stringify([{ goods_id: 101, field: 'price_yuan', value: 29.9 }]),
+      '--changes', JSON.stringify([{ goods_id: 101, field: 'price_yuan', value: 29.9, sku_id: '10001', single_price_yuan: 39.9, market_price_yuan: 49.9 }]),
     ],
-    fixtures: { 'endpoints/goods.update.price.json': { success: true, fail_goods_num: 0 } },
+    fixtures: { 'endpoints/goods.update.price.json': { success: true, success_goods_num: 1, fail_goods_num: 0 } },
   },
   {
     command: 'orders.detail',

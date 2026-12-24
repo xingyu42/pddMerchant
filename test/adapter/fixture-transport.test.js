@@ -96,9 +96,13 @@ it('shares the raw wrapper with live when a spec has no normalizer', async () =>
 
 it('applies endpoint-specific success rules and business error mappers', async () => {
   useFixtures({ 'endpoints/goods.update.price.json': { success: false, error_code: 1000, error_msg: 'Synthetic invalid price' } });
-  await assert.rejects(runEndpoint(null, GOODS_UPDATE_PRICE, {}, ctx), {
-    code: 'E_USAGE', message: 'Synthetic invalid price', exitCode: ExitCodes.USAGE,
-  });
+  await assert.rejects(
+    runEndpoint(null, GOODS_UPDATE_PRICE, {
+      goods_id: 101,
+      sku_info_list: [{ sku_id: '10001', price: 3990, multi_price: 2990 }],
+    }, ctx),
+    { code: 'E_USAGE', message: 'Synthetic invalid price', exitCode: ExitCodes.USAGE },
+  );
 });
 
 it('runs the success rule before normalize and rejects malformed successful bodies', async () => {

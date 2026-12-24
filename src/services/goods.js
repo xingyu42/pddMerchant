@@ -71,7 +71,6 @@ export function summarizeStockCounts(goods) {
   };
 }
 
-// 上游 isOnsale 形态未经真实样本确认（布尔或 0/1），其余取值记为未知
 function toOnSale(value) {
   if (value === true || value === 1 || value === '1') return true;
   if (value === false || value === 0 || value === '0') return false;
@@ -120,25 +119,56 @@ export async function listGoods(page, params = {}, ctx = {}) {
   };
 }
 
+const POSITIVE_INT_TEXT = /^[1-9]\d*$/;
+const YUAN_HINT = '单位为元，例如 29.9';
+
+function invalidGoodsId(goodsId) {
+  return usageError(`goods_id 必须为正整数，收到: ${goodsId}`, '可用 pdd goods list 获取有效 goods_id');
+}
+
+function unsafeGoodsId(goodsId) {
+  return usageError(`goods_id 超出安全整数范围，收到: ${goodsId}`, '请确认商品 ID 未超出 JS 安全整数上限');
+}
+
 export function validateGoodsId(goodsId) {
   if (goodsId == null || goodsId === '') {
-    throw new PddCliError({
-      code: 'E_USAGE',
-      message: 'goods_id 不能为空',
-      hint: '请通过 --goods-id 指定商品 ID，可用 pdd goods list 查看',
-      exitCode: ExitCodes.USAGE,
-    });
+    throw usageError('goods_id 不能为空', '请通过 --goods-id 指定商品 ID，可用 pdd goods list 查看');
   }
-  const n = Number(goodsId);
-  if (!Number.isFinite(n) || n <= 0 || Math.floor(n) !== n) {
-    throw new PddCliError({
-      code: 'E_USAGE',
-      message: `goods_id 必须为正整数，收到: ${goodsId}`,
-      hint: '可用 pdd goods list 获取有效 goods_id',
-      exitCode: ExitCodes.USAGE,
-    });
+  if (typeof goodsId === 'number') {
+    if (Number.isSafeInteger(goodsId) && goodsId > 0) return goodsId;
+    throw Number.isInteger(goodsId) && goodsId > Number.MAX_SAFE_INTEGER
+      ? unsafeGoodsId(goodsId)
+      : invalidGoodsId(goodsId);
   }
-  return n;
+  if (typeof goodsId !== 'string') throw invalidGoodsId(goodsId);
+  const text = goodsId.trim();
+  if (!POSITIVE_INT_TEXT.test(text)) throw invalidGoodsId(goodsId);
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) throw unsafeGoodsId(goodsId);
+  return parsed;
+}
+
+export function validateSkuId(skuId, { allowNumber = false } = {}) {
+  if (typeof skuId === 'string') {
+    const text = skuId.trim();
+    if (!POSITIVE_INT_TEXT.test(text)) {
+      throw usageError(`sku_id 必须为正整数字符串，收到: ${skuId}`, '请传入正整数字符串形式的 sku_id（大整数请加引号）');
+    }
+    return text;
+  }
+  if (allowNumber && typeof skuId === 'number') {
+    if (!Number.isInteger(skuId) || skuId <= 0) {
+      throw usageError(`sku_id 必须为正整数，收到: ${skuId}`, '请传入正整数字符串形式的 sku_id（大整数请加引号）');
+    }
+    if (!Number.isSafeInteger(skuId)) {
+      throw usageError(
+        `sku_id 超出安全整数范围，收到: ${skuId}`,
+        '请以字符串形式传入 sku_id（例如 "123456789012345678"）',
+      );
+    }
+    return String(skuId);
+  }
+  throw usageError(`sku_id 必须为正整数字符串，收到: ${skuId}`, '请传入正整数字符串形式的 sku_id（大整数请加引号）');
 }
 
 export function usageError(message, hint) {
@@ -152,12 +182,57 @@ function validateStatus(value) {
   return value;
 }
 
-function validatePriceYuan(value) {
+export function validatePositiveYuanField(fieldName, value) {
   const fen = parseYuanToFen(value);
   if (fen === null || fen <= 0) {
-    throw usageError(`price_yuan 必须为大于 0、最多 2 位小数的金额（元），收到: ${value}`, '单位为元，例如 29.9');
+    throw usageError(`${fieldName} 必须为大于 0、最多 2 位小数的金额（元），收到: ${value}`, YUAN_HINT);
   }
   return fen;
+}
+
+function validatePriceYuan(value) {
+  return validatePositiveYuanField('price_yuan', value);
+}
+
+export function validatePriceUpdateInput({ goodsId, skus, marketPriceYuan } = {}) {
+  const id = validateGoodsId(goodsId);
+  if (!Array.isArray(skus) || skus.length === 0) {
+    throw usageError('改价至少需要 1 个 SKU');
+  }
+  const seenSkuIds = new Set();
+  const normalizedSkus = [];
+  let maxSingleFen = 0;
+
+  for (const entry of skus) {
+    const skuId = validateSkuId(entry?.sku_id);
+    if (seenSkuIds.has(skuId)) {
+      throw usageError(`商品 ${id} 存在重复的 sku_id: ${skuId}`, '同一商品下每个 sku_id 只能提交一次');
+    }
+    seenSkuIds.add(skuId);
+    const groupFen = validatePositiveYuanField('price_yuan', entry?.price_yuan);
+    const singleFen = validatePositiveYuanField('single_price_yuan', entry?.single_price_yuan);
+    if (singleFen - groupFen < 100) {
+      throw usageError(
+        `商品 ${id}（SKU ${skuId}）的 single_price_yuan 必须至少比 price_yuan 高 1.00 元`,
+        '请确认拼单价（price_yuan）与单买价（single_price_yuan）满足 single >= group + 1.00',
+      );
+    }
+    if (singleFen > maxSingleFen) maxSingleFen = singleFen;
+    normalizedSkus.push({ sku_id: skuId, group_fen: groupFen, single_fen: singleFen });
+  }
+
+  let marketFen = null;
+  if (marketPriceYuan !== undefined && marketPriceYuan !== null) {
+    marketFen = validatePositiveYuanField('market_price_yuan', marketPriceYuan);
+    if (marketFen <= maxSingleFen) {
+      throw usageError(
+        `商品 ${id} 的 market_price_yuan 必须严格高于该商品最高 single_price_yuan`,
+        '请手动调高 market_price_yuan，或省略该字段（仅当新单买价低于原参考价时可用）',
+      );
+    }
+  }
+
+  return { goods_id: id, skus: normalizedSkus, market_fen: marketFen };
 }
 
 function validateStock(value) {
@@ -195,10 +270,26 @@ export async function updateGoodsStatus(page, goodsId, status, ctx = {}) {
   return runEndpoint(page, GOODS_UPDATE_STATUS, { goods_id: id, status }, ctx);
 }
 
-export async function updateGoodsPrice(page, goodsId, priceYuan, ctx = {}) {
-  const id = validateGoodsId(goodsId);
-  const fen = validateWriteValue('price_yuan', priceYuan);
-  return runEndpoint(page, GOODS_UPDATE_PRICE, { goods_id: id, price: fen, sku_id: ctx.config?.skuId ?? null }, ctx);
+export async function submitGoodsPricePlan(page, plan, ctx = {}) {
+  const params = {
+    goods_id: plan.goods_id,
+    sku_info_list: plan.skus.map((sku) => ({
+      sku_id: sku.sku_id,
+      price: sku.single_fen,
+      multi_price: sku.group_fen,
+    })),
+    ...(plan.market_fen !== null ? { market_price: plan.market_fen } : {}),
+  };
+  return runEndpoint(page, GOODS_UPDATE_PRICE, params, ctx);
+}
+
+export async function updateGoodsPrice(page, goodsId, priceSpec, ctx = {}) {
+  const plan = validatePriceUpdateInput({
+    goodsId,
+    skus: priceSpec?.skus,
+    marketPriceYuan: priceSpec?.market_price_yuan,
+  });
+  return submitGoodsPricePlan(page, plan, ctx);
 }
 
 export async function updateGoodsStock(page, goodsId, quantity, ctx = {}) {

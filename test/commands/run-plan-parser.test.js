@@ -379,7 +379,7 @@ describe('eligibility rejection and scheduling policy classification', () => {
 
     const writeEntries = [
       { command: 'goods.update.status', args: ['--goods-id', '101', '--status', 'onsale'] },
-      { command: 'goods.update.price', args: ['--goods-id', '101', '--price-yuan', '19.9'] },
+      { command: 'goods.update.price', args: ['--goods-id', '101', '--sku-id', '10001', '--price-yuan', '19.9', '--single-price-yuan', '29.9'] },
       { command: 'goods.update.stock', args: ['--goods-id', '101', '--quantity', '10'] },
       { command: 'goods.update.title', args: ['--goods-id', '101', '--title', 'New Title'] },
       { command: 'goods.update.batch', args: ['--changes', '[{"goods_id":101,"field":"stock","value":5}]'] },
@@ -419,7 +419,7 @@ describe('eligibility rejection and scheduling policy classification', () => {
       { command: 'goods.segment' },
       { command: 'shops.list' },
       { command: 'goods.update.status', args: ['--goods-id', '101', '--status', 'onsale'] },
-      { command: 'goods.update.price', args: ['--goods-id', '101', '--price-yuan', '19.9'] },
+      { command: 'goods.update.price', args: ['--goods-id', '101', '--sku-id', '10001', '--price-yuan', '19.9', '--single-price-yuan', '29.9'] },
       { command: 'goods.update.stock', args: ['--goods-id', '101', '--quantity', '10'] },
       { command: 'goods.update.title', args: ['--goods-id', '101', '--title', 'Title'] },
       { command: 'goods.update.batch', args: ['--changes', '[{"goods_id":101,"field":"stock","value":5}]'] },
@@ -464,6 +464,31 @@ describe('eligibility rejection and scheduling policy classification', () => {
         mutating: true,
         sharedPage: false,
       }, cmd);
+    }
+  });
+
+  it('rejects invalid goods.update.price and goods.update.batch payloads during plan preflight', async () => {
+    const invalidEntries = [
+      { command: 'goods.update.price', args: ['--goods-id', '101', '--sku-id', '10001', '--price-yuan', '29.9', '--single-price-yuan', '30.8'] },
+      { command: 'goods.update.price', args: ['--goods-id', '101', '--sku-id', '10001', '--price-yuan', '29.9', '--single-price-yuan', '39.9', '--market-price-yuan', '39.9'] },
+      { command: 'goods.update.price', args: ['--goods-id', '101', '--sku-id', '10001', '--price-yuan', '29.999', '--single-price-yuan', '39.9'] },
+      { command: 'goods.update.batch', args: ['--changes', '[{"goods_id":101,"field":"price_yuan","value":29.9,"sku_id":"10001","single_price_yuan":30.8}]'] },
+      { command: 'goods.update.batch', args: ['--changes', '[{"goods_id":101,"field":"price_yuan","value":29.9,"sku_id":"10001","single_price_yuan":39.9},{"goods_id":101,"field":"price_yuan","value":30,"sku_id":"10001","single_price_yuan":40}]'] },
+      { command: 'goods.update.batch', args: ['--changes', '[{"goods_id":101,"field":"price_yuan","value":29.9,"sku_id":"10001","single_price_yuan":39.9,"market_price_yuan":50},{"goods_id":101,"field":"price_yuan","value":30,"sku_id":"10002","single_price_yuan":40}]'] },
+    ];
+
+    for (const invalidEntry of invalidEntries) {
+      await assert.rejects(
+        loadExecutionPlan(
+          { plan: '-' },
+          { stdin: Readable.from([JSON.stringify([
+            { command: 'goods.update.status', args: ['--goods-id', '102', '--status', 'offline', '--confirm'] },
+            invalidEntry,
+          ])]) },
+        ),
+        (err) => err.code === 'E_USAGE' && err.exitCode === ExitCodes.USAGE,
+        `expected preflight E_USAGE for ${invalidEntry.command} ${invalidEntry.args.join(' ')}`,
+      );
     }
   });
 });

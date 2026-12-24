@@ -152,9 +152,8 @@ async function main() {
       const envelope = errorToEnvelope(err.commandName ?? 'pdd', new PddCliError({
         code: 'E_USAGE',
         message: err?.message ?? 'unknown command or argument',
-        hint: '',
+        hint: typeof err.hint === 'string' ? err.hint : '',
         detail: {
-          argv: process.argv.slice(2),
           commander_code: err.code,
         },
         exitCode: ExitCodes.USAGE,

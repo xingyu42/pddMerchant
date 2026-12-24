@@ -90,10 +90,10 @@ src/services/<domain>.js           业务逻辑（被 handler 调用）
 - Required options MUST fail before service execution and map to `ExitCodes.USAGE`。
 - Goods write commands (`status`、`price`、`stock`、`title`、`batch`、`draft submit`、`draft delete`、`draft update`) MUST require `--confirm` for real writes；without it return dry-run data。
 - `pdd goods draft { list | get | update | submit | delete }` (`src/commands/goods/draft/register.js`, `src/commands/goods/draft/*.js`, `src/services/goods-draft.js`, `src/services/views/goods-draft.js`) manages existing commit drafts via `goods_commit_id` separately from `goods update` and sets `allowInRun: false` on all 5 commands. `list` and `get` allow `--all-accounts`; `submit`, `delete`, and `update` reject `--all-accounts`. `--goods-id`, `--commit-id`, and `--cost-template` parse via `positiveIdArg` (`/^[1-9]\d*$/`, supporting `> Number.MAX_SAFE_INTEGER` strings). Omitting `--commit-id` resolves uniquely from `goods.draft.list` (0 → `E_NOT_FOUND`, `> 1` → `E_BUSINESS` listing `commit_ids`). `submit` (both dry-run and `--confirm`) and `update --title` pre-flight block empty or overlong titles (`measureDraftTitleWidth`, ASCII=1 / non-ASCII=2, max `60`, `E_BUSINESS` `detail.issue = 'title_too_long'`). `update` requires at least one of `--title` or `--cost-template`, validates `--cost-template` against `goods.publish.cost_template_list`, reconstructs full `action/edit` payloads from `query/commit/detail` + `template/mall` (failing closed if required round-trip fields are missing), and re-reads `query/commit/detail` after saving.
-- Price input is yuan: `goods update price --price-yuan <元>` (required, string kept as-is — no `Number` coercion in the registrar), `> 0`, at most 2 decimals, parsed exactly by `parseYuanToFen`; invalid → `E_USAGE` exit 2 with hint `单位为元，例如 29.9`. The removed cents option `--price` is rejected by commander (exit 2). Upstream still receives fen。
-- `goods update batch` price changes use `field: "price_yuan"` with `value` in yuan (number or string); `field: "price"` → `E_USAGE` exit 2 whose hint shows the new format. All items are validated before the first write; writes run sequentially。
-- A positive `fail_goods_num` in a price or stock receipt counts as one failed batch item (`E_BUSINESS`), including receipts with `success: true`. Continue in order and exit 7 for mixed results or 6 when all items fail.
-- Write echo (dry-run and confirmed) shape: `{ headline, goods_id(string), field, value, [sku_id], dry_run, [result: { success, failed_count }], mall_id }`. `field` equals the batch field name (`status|price_yuan|stock|title`); price `value` is yuan; status `value` is the Chinese action (`上架|下架`) while the upstream payload keeps `onsale|offline`. Batch: dry-run `{ headline, planned[], count, dry_run, mall_id }`, confirmed `{ headline, succeeded, failed, results[{ goods_id, field, ok, error_code?, message? }], dry_run, mall_id }`; partial exit 7 via `meta.exit_code`。
+- Price input is yuan: `goods update price` requires `--goods-id <id>` (safe positive int `<= Number.MAX_SAFE_INTEGER`), `--sku-id <id>` (`/^[1-9]\d*$/` string via local `skuIdArg`), `--price-yuan <元>` (group price, raw string — no `Number` coercion), and `--single-price-yuan <元>` (single price, raw string), with optional `--market-price-yuan <元>` (raw string) and `--confirm` (default dry-run); `preserveParseErrorCommand` preserves `commandName` on parse failures. Amounts are parsed exactly by `parseYuanToFen` (`> 0`, at most 2 decimals, hint `单位为元，例如 29.9`) and must satisfy `single_fen >= group_fen + 100`; when `market_price_yuan` is provided, it must be strictly `> maxSingleFen` (otherwise omitted from payload, never auto-raised). The removed cents option `--price` is rejected by commander (exit 2). Upstream receives fen (`multi_price`, `price`, optional `market_price`) and string `sku_id`.
+- `goods update batch` price changes keep `{ goods_id, field: "price_yuan", value }` (`value` = group yuan, number or string) and require `sku_id` (`/^[1-9]\d*$/` string or safe positive int converted to string; unsafe integers rejected with string hint) and `single_price_yuan`, with optional `market_price_yuan` (`null`/`undefined` treated as omitted); `field: "price"` → `E_USAGE` exit 2 whose hint shows the new format. `parseChangesJson` uses a `JSON.parse` reviver (`context.source`) to reject unsafe bare integer literals for `goods_id`/`sku_id` with `E_USAGE` before rounding, and forwards `sku_id`/`single_price_yuan`/`market_price_yuan` only when `Object.hasOwn`. All items are validated before the first write: same-`goods_id` `price_yuan` items merge into one `sku_info_list` request (serial across different goods; `market_price_yuan > maxSingleFen` checked over the merged group). Pre-write `E_USAGE` rejections (0 requests): duplicate `(goods_id, sku_id)`, conflicting `market_price_yuan` within the same `goods_id` (present vs omitted or differing fen), or same-`goods_id` `price_yuan` interleaved with another write field (`firstIndex < otherIdx < lastIndex`). `planned[]` and `results[]` preserve input order; `meta.xhr_count` uses real logical `requestCount` (`0` on dry-run).
+- A positive `fail_goods_num` receipt behaves by command boundary: single `goods.update.price` throws `PddCliError` (`E_BUSINESS`, exit 6, sanitized `fail_comment` or fallback count message, `error.xhrCount = 1` forwarded by `finalizeError` in `src/commands/runner/envelope-finalizer.js` so `meta.xhr_count` stays `1`; other errors remain `0`); on confirmed success its `headline` adds the audit-lock hint (`提交已受理，价格变更可能需要平台审核后生效；审核期间同一商品暂不能重复改价`). In `goods.update.batch`, a goods-level failure (`fail_goods_num > 0` or thrown error) marks all indices in that merged `price_yuan` group `ok: false` with the sanitized goods-level message (no fake SKU attribution), adds the audit hint when any `price_yuan` group succeeded, and preserves exit `0` (all ok), `7` (mixed, via `meta.exit_code`), or `6` (all failed) with top-level `ok: true`. For `stock` / non-price items, `fail_goods_num > 0` continues to count as a failed batch item (`E_BUSINESS`) even when `success: true`.
+- Write echo (dry-run and confirmed) shape: `{ headline, goods_id(string), field, value, [sku_id], dry_run, [result: { success, failed_count }], mall_id }`; for `price_yuan`, echo also includes `price_yuan`, `single_price_yuan`, and optional `market_price_yuan` (omitted when unset, all numeric yuan). `field` equals the batch field name (`status|price_yuan|stock|title`); price `value` is yuan; status `value` is the Chinese action (`上架|下架`) while the upstream payload keeps `onsale|offline`. Batch: dry-run `{ headline, planned[], count, dry_run, mall_id }` (headline notes merged request count when `operations.length < planned.length`), confirmed `{ headline, succeeded, failed, results[{ goods_id, field, ok, error_code?, message? }], dry_run, mall_id }`; partial exit 7 via `meta.exit_code`.
 - Command handlers stay thin: call one service function that returns the full v2 `data` (or `{ data, warnings }`). Option values are parsed and validated in the registrar at commander parse time (`src/commands/option-parsers.js` helpers, `Option.choices`), so usage errors exit 2 before any browser starts; usage checks of CLI options inside services are legacy (`src/services/goods.js`), never a precedent. Projection, unit conversion, labels and headline live in `src/services/` + `src/services/views/`, never in commands。
 - Every success `data` MUST include a factual Chinese `headline: string[]` (默认 1–3 句；包含独立附加区块或异常补充行时允许最多 4 句). Headlines state counts, states and data availability only — no advice, scores, rankings or good/bad wording.
 - Config `set/unset` MUST NOT require `--confirm`; they only edit the reversible project-local sparse override after strict Schema validation and atomic-write checks。
@@ -164,8 +164,9 @@ src/services/<domain>.js           业务逻辑（被 handler 调用）
 | invalid enum such as goods status outside `onsale/offline` | usage/business error by boundary，no platform write   |
 | write command without `--confirm`                          | dry-run response，exit code 0 unless validation fails |
 | malformed JSON for `--changes`                             | usage error，message names the bad flag               |
-| removed `--price` option / `--price-yuan` invalid (0, 负数, >2 位小数) | usage error，exit code 2，no platform write          |
-| batch item `field: "price"`                                | usage error，exit code 2，hint shows `price_yuan` format |
+| removed `--price` / missing `--sku-id` or `--single-price-yuan` / invalid yuan (`<=0`, >2 decimals) / `single < group + 1.00` / `market_price <= maxSingle` / unsafe ID | usage error (`E_USAGE`), exit code 2, `xhr_count` 0, no platform write |
+| batch item `field: "price"` / unsafe bare int literal for `goods_id` or `sku_id` / duplicate `(goods_id, sku_id)` / conflicting `market_price_yuan` / interleaved same-goods writes | usage error (`E_USAGE`), exit code 2, `xhr_count` 0, no platform write |
+| single `goods.update.price` confirmed receipt has `fail_goods_num > 0` | `E_BUSINESS`, exit code 6, `ok: false`, sanitized `fail_comment`, `meta.xhr_count: 1` |
 | service throws `PddCliError`                               | runner finalizes mapped envelope                      |
 | runtime config layer invalid                               | ordinary command fails `E_CONFIG_INVALID`; config maintenance command remains reachable |
 | config local JSON damaged                                  | `set/unset` refuse overwrite; `validate` reports safe layer issue |
@@ -181,7 +182,7 @@ src/services/<domain>.js           业务逻辑（被 handler 调用）
 - Command registration/flags: smoke or e2e invoking `node bin/pdd.js ... --json`。
 - Usage validation: assert exit code 2 and envelope error shape。
 - Write dry-run/confirm: assert no submit endpoint in dry-run and correct write path with confirm fixture。
-- Price unit: assert the upstream payload (mock dispatcher call boundary) receives fen, e.g. `--price-yuan 29.9` → `price: 2990`。
+- Price unit & receipt: assert the upstream payload (mock dispatcher call boundary) receives fen and string `sku_id`, e.g. `--price-yuan 29.9 --single-price-yuan 39.9` → `multi_price: 2990, price: 3990` (optional `market_price` omitted when unset), dry-run has `xhr_count: 0`, confirmed `fail_goods_num > 0` exits 6 with `meta.xhr_count: 1`, and batch merges same-`goods_id` SKUs with accurate `meta.xhr_count`.
 - Every registered command MUST be covered by `test/contract/data-contract-v2.test.js` (see `standards/testing.md`)。
 - JSON purity: stdout parses as one JSON object; diagnostics stay out of stdout。
 
@@ -200,15 +201,26 @@ program.command('price').action(async (options) => {
 ### Correct
 
 ```js
-// ✅ withCommand 封装，返回纯数据由 runner 包装 envelope
-export const run = withCommand({
-  name: 'goods.update.price',
-  needsAuth: true,
-  needsMall: 'switch',
-  async run(ctx) {
-    const { goodsId, priceYuan, confirm, skuId } = ctx.config;
-    const data = await executeGoodsWrite(ctx, { field: 'price_yuan', goodsId, value: priceYuan, skuId, confirm });
-    return { data, meta: { xhr_count: data.dry_run ? 0 : 1 } };
-  },
+// ✅ withCommand 封装（src/commands/goods/update/handlers.js），返回纯数据由 runner 包装 envelope
+export const GOODS_UPDATE_HANDLERS = Object.freeze({
+  price: withCommand({
+    name: 'goods.update.price',
+    needsAuth: true,
+    needsMall: 'switch',
+    allowAllAccounts: false,
+    async run(ctx) {
+      const { goodsId, priceYuan, skuId, singlePriceYuan, marketPriceYuan, confirm } = ctx.config;
+      const data = await executeGoodsWrite(ctx, {
+        field: 'price_yuan',
+        goodsId,
+        value: priceYuan,
+        skuId,
+        singlePriceYuan,
+        marketPriceYuan,
+        confirm,
+      });
+      return { data, meta: { xhr_count: data.dry_run ? 0 : 1 } };
+    },
+  }),
 });
 ```

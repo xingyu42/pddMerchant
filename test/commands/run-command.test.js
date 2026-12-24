@@ -65,7 +65,7 @@ describe('pdd run command: pre-auth validation, live session execution, and --al
         json: true,
         _stdin: Readable.from([JSON.stringify([
           { command: 'orders.list' },
-          { command: 'goods.update.price', args: ['--goods-id', '101', '--price-yuan', '19.9'] },
+          { command: 'goods.update.price', args: ['--goods-id', '101', '--sku-id', '10001', '--price-yuan', '19.9', '--single-price-yuan', '29.9'] },
         ])]),
       },
     ];
@@ -196,7 +196,7 @@ describe('pdd run command: pre-auth validation, live session execution, and --al
       const plan = kind === 'read-only' ? { commands: ['orders.list'] } : {
         plan: '-',
         _stdin: Readable.from([JSON.stringify([
-          { command: 'goods.update.price', args: ['--goods-id', '101', '--price-yuan', '19.9'] },
+          { command: 'goods.update.price', args: ['--goods-id', '101', '--sku-id', '10001', '--price-yuan', '19.9', '--single-price-yuan', '29.9'] },
         ])]),
       };
       const envelope = await runCommand({ ...plan, timeoutMs: 90_000, json: true }, { runtime });
@@ -295,9 +295,9 @@ describe('pdd run command: pre-auth validation, live session execution, and --al
         assert.equal(entry.data.results[1].data.total, 1);
       }
       assert.equal(envelope.data.accounts['shop-b'].data.results[0].error.detail.cooldown_triggered, true);
-      // orders.list ran 4 attempts on shop-a only (cooldown short-circuited shop-b); goods.list ran twice (once per account)
       const orderCalls = transport.calls.filter((call) => call.name === 'orders.list');
       assert.equal(orderCalls.length, 4);
+      assert.equal(transport.calls.filter((call) => call.name === 'goods.list').length, 2);
     } finally {
       await runtime.closeAll();
     }

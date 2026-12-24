@@ -106,7 +106,7 @@ describe('pdd run subprocess Fixture E2E', () => {
         args: ['run', '--all-accounts', '--plan', '-'],
         input: JSON.stringify([
           { command: 'orders.list' },
-          { command: 'goods.update.price', args: ['--goods-id', '101', '--price-yuan', '19.9'] },
+          { command: 'goods.update.price', args: ['--goods-id', '101', '--sku-id', '10001', '--price-yuan', '19.9', '--single-price-yuan', '29.9'] },
         ]),
       },
     ];
@@ -146,7 +146,7 @@ describe('pdd run subprocess Fixture E2E', () => {
     assert.equal(partialMixed.envelope.data.results[1].error.code, 'E_NETWORK');
 
     const batchChanges = JSON.stringify([
-      { goods_id: 101, field: 'price_yuan', value: 19.99 },
+      { goods_id: 101, field: 'price_yuan', value: 19.99, sku_id: '10001', single_price_yuan: 29.99 },
       { goods_id: 102, field: 'stock', value: 0 },
     ]);
     const batchPartial = runCli(['run', '--plan', '-'], {
@@ -154,7 +154,7 @@ describe('pdd run subprocess Fixture E2E', () => {
         { command: 'goods.update.batch', args: ['--changes', batchChanges, '--confirm'] },
       ]),
       fixtures: {
-        'endpoints/goods.update.price.json': { success: true },
+        'endpoints/goods.update.price.json': { success: true, success_goods_num: 1, fail_goods_num: 0 },
         'endpoints/goods.update.stock.json': {
           __throws: true,
           __error: { code: 'E_BUSINESS', exitCode: 6, message: 'Stock rejected' },
@@ -193,14 +193,25 @@ describe('pdd run subprocess Fixture E2E', () => {
     { includeSuccess: true, exit: 7, code: 'E_PARTIAL' },
     { includeSuccess: false, exit: 6, code: 'E_RUN_ALL_FAILED' },
   ])('propagates a nonzero price failure receipt through run with exit $exit', ({ includeSuccess, exit, code }) => {
-    const changes = [{ goods_id: 101, field: 'price_yuan', value: 19.99 }];
+    const changes = [
+      { goods_id: 101, field: 'price_yuan', value: 19.99, sku_id: '10001', single_price_yuan: 29.99 },
+      { goods_id: 101, field: 'price_yuan', value: 21.99, sku_id: '10002', single_price_yuan: 31.99 },
+    ];
     if (includeSuccess) changes.push({ goods_id: 102, field: 'stock', value: 17 });
     const { status, envelope } = runCli(['run', '--plan', '-'], {
       input: JSON.stringify([
         { command: 'goods.update.batch', args: ['--changes', JSON.stringify(changes), '--confirm'] },
       ]),
       fixtures: {
-        'endpoints/goods.update.price.json': { success: true, fail_goods_num: 1 },
+        'endpoints/goods.update.price.json': {
+          success: true,
+          errorCode: 0,
+          result: {
+            success_goods_num: 0,
+            fail_goods_num: 1,
+            fail_goods_list: [{ goods_id: 101, fail_comment: '审核中' }],
+          },
+        },
         'endpoints/goods.update.stock.json': { success: true, fail_goods_num: 0 },
       },
     });
@@ -209,9 +220,44 @@ describe('pdd run subprocess Fixture E2E', () => {
     const [batch] = envelope.data.results;
     assert.equal(batch.ok, false);
     assert.equal(batch.exit_code, exit);
-    assert.equal(batch.data.failed, 1);
+    assert.equal(batch.xhr_count, includeSuccess ? 2 : 1);
+    assert.equal(envelope.meta.xhr_count, includeSuccess ? 2 : 1);
+    assert.equal(batch.data.failed, 2);
     assert.equal(batch.data.succeeded, includeSuccess ? 1 : 0);
     assert.equal(batch.data.results[0].error_code, 'E_BUSINESS');
+    assert.equal(batch.data.results[1].error_code, 'E_BUSINESS');
+    assert.equal(batch.data.results[0].message, '审核中');
+  });
+
+  it('propagates a single goods.update.price business failure through run with exit 6 and xhr_count 1', () => {
+    const { status, envelope } = runCli(['run', '--plan', '-'], {
+      input: JSON.stringify([
+        {
+          command: 'goods.update.price',
+          args: ['--goods-id', '101', '--sku-id', '10001', '--price-yuan', '19.99', '--single-price-yuan', '29.99', '--confirm'],
+        },
+      ]),
+      fixtures: {
+        'endpoints/goods.update.price.json': {
+          success: true,
+          result: {
+            success_goods_num: 0,
+            fail_goods_num: 1,
+            fail_goods_list: [{ goods_id: 101, fail_comment: '审核中', price: 2999 }],
+          },
+        },
+      },
+    });
+    assert.equal(status, 6);
+    assert.equal(envelope.ok, false);
+    assert.equal(envelope.error.code, 'E_RUN_ALL_FAILED');
+    assert.equal(envelope.meta.xhr_count, 1);
+    const [child] = envelope.data.results;
+    assert.equal(child.ok, false);
+    assert.equal(child.exit_code, 6);
+    assert.equal(child.error.code, 'E_BUSINESS');
+    assert.equal(child.error.message, '审核中');
+    assert.equal(child.xhr_count, 1);
   });
 
   it('returns the highest-severity exit code (E_RUN_ALL_FAILED) when every query in the plan fails', () => {
