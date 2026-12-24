@@ -74,7 +74,7 @@ pdd run --plan <plan.json|-> [--concurrency 3] --json                  # 从文�
 
 - **调度方式**：全部常规只读查询（含 `diagnose.shop`、`goods.segment`）按 `--concurrency 1..4`（默认 `3`，CLI 参数优先于计划内 `concurrency`）有界并发并共享主标签页，同会话内重叠的只读请求自动 singleflight 去重缓存；`shops.list`、写命令（`goods.update.*`）与跨店 `--mall` 切换经独占串行屏障执行并清空读缓存。
 - **计划写法与前置校验**：`--plan <file|->` 与位置命令互斥（文件按当前工作目录解析，`-` 从 stdin 读取）；每条子查询支持 `command + args?` 或 `argv`，可选 `id`（省略时唯一取命令名、重复取 `<command>#<序号>`）与 `mall`（与 `args` 内 `--mall` 互斥）。全部子查询在启动浏览器前完成参数校验，非法计划直接返回 `E_USAGE`（退出码 `2`、`xhr_count: 0`）。
-- **适用范围**：支持常规商家命令；排除 `goods.publish`、嵌套 `run`、顶层 `--headed`、子查询内全局标志（`--account`/`--all-accounts`/`--headed`/`--json`/`--timeout`）以及本地/维护命令（`login`、`doctor`、`account.*`、`config.*`、`daemon.*`、`goods.cost.*`）。配合 `--all-accounts` 时仅允许只读计划。
+- **适用范围**：支持常规商家命令；排除 `goods.publish`、`goods.draft.{update,submit,delete}`、嵌套 `run`、顶层 `--headed`、子查询内全局标志（`--account`/`--all-accounts`/`--headed`/`--json`/`--timeout`）以及本地/维护命令（`login`、`doctor`、`account.*`、`config.*`、`daemon.*`、`goods.cost.*`）。配合 `--all-accounts` 时仅允许只读计划。
 
 ### 鉴权与环境
 
@@ -118,10 +118,10 @@ pdd goods receipt [--goods-id <id>] [--caliber regular|all]
 pdd goods reviews [--days 30] [--goods-id <id>] [--stars 4,5] [--all|--min-length <n>]
 pdd goods templates                                      # 运费模板 ID
 pdd goods update status --goods-id <id> --status onsale|offline [--confirm]
-pdd goods update price  --goods-id <id> --price-yuan <元> [--sku-id <id>] [--confirm]
+pdd goods update price  --goods-id <id> --sku-id <id> --price-yuan <元> --single-price-yuan <元> [--market-price-yuan <元>] [--confirm]
 pdd goods update stock  --goods-id <id> --quantity <n> [--sku-id <id>] [--confirm]
 pdd goods update title  --goods-id <id> --title "<新标题>" [--confirm]
-pdd goods update batch  --changes '[{"goods_id":1001,"field":"price_yuan","value":29.9}]' [--confirm]
+pdd goods update batch  --changes '[{"goods_id":1001,"field":"price_yuan","value":29.9,"sku_id":"456","single_price_yuan":39.9,"market_price_yuan":49.9}]' [--confirm]
 pdd goods publish <--url <链接或goods_id>|--source-file <file.json|->> [--cost-template <id>] [--confirm]
 pdd goods draft list [--goods-id <id>] [--page 1] [--size 20]
 pdd goods draft get --goods-id <id> [--commit-id <id>]
@@ -130,17 +130,18 @@ pdd goods draft submit --goods-id <id> [--commit-id <id>] [--confirm]
 pdd goods draft delete --goods-id <id> [--commit-id <id>] [--confirm]
 ```
 
-- `goods draft` 管理已有草稿箱记录（`list` / `get` 支持 `--all-accounts`，`update` / `submit` / `delete` 拒绝 `--all-accounts` 且默认预演、需 `--confirm` 执行；全部写命令已声明 `allowInRun: false`）。`--commit-id` 缺省时经 `goods.draft.list` 按 `--goods-id` 唯一解析（0 条或多条报错）。`submit` 与 `update` 均按 ASCII=1、非 ASCII=2 前置校验标题宽度上限 `60`（超限报 `E_BUSINESS`）。
+- `goods draft` 管理已有草稿箱记录（`list` / `get` 支持 `--all-accounts`，`update` / `submit` / `delete` 拒绝 `--all-accounts` 且默认预演、需 `--confirm` 执行；全部写命令已声明 `allowInRun: false`）。`--commit-id` 缺省时经 `goods.draft.list` 按 `--goods-id` 唯一解析（0 条或多条报错）。`submit` 与 `update` 均按 ASCII=1、非 ASCII=2 前置校验标题宽度上限 `60`（超限报 `E_BUSINESS`）。`update --confirm` 完整回写已有画廊（`type: 1` 轮播图 + `type: 2` 详情图）、常规属性与材质比例、`spec_module` 规格属性及 SKU，写入后执行双回查（`commit_detail` + `template/mall`）并返回 `result.verified` 与 `result.sku_count`；含独立 `custom_goods_properties`、未知媒体类型或非空 `file_id` 的草稿会在写前拦截（`draft_custom_properties_unsupported`、`draft_gallery_unsupported`）。`submit` 仅检查商家后台页 URL 登录重定向（`submit:before` / `submit:after`），`--confirm` 发包后遇登录重定向会返回 `submit_request_sent: true` 提示核查后再操作。
 
 - `goods list` 默认省略 `skus`（适合 `--size 50` 扫目录），支持 `--goods-id <id>`（可重复或逗号分隔）与 `--keyword <text>` 服务端筛选，加 `--with-skus` 单次请求展开 `skus[]`，加 `--low-stock` 筛低库存；商品字段与库存口径见 [reports.md](reports.md#goods-list)。
 - `goods segment` 与 `diagnose shop` 的 `inventory` 维度均直接读取商品列表的近 30 天销量 `sold_quantity_30d`（不扫描订单）。
-- `goods update batch` 按输入顺序返回 `results[]`。平台回执中价格或库存修改失败数大于 0 时，该项记为失败并继续下一项。部分失败退出 7，全部失败退出 6。
+- `goods update price` 必传 `--sku-id`（正整数字符串）、`--price-yuan`（拼单价）与 `--single-price-yuan`（单买价，须至少比拼单价高 `1.00` 元）；`--market-price-yuan` 可选，传入时须严格高于单买价。提交后可能需要平台审核生效，审核期间同商品暂不可重复改价；平台返回失败（`fail_goods_num > 0`）时报 `E_BUSINESS` 并透出脱敏原因。
+- `goods update batch` 中 `price_yuan` 项须提供 `sku_id`（大整数须加引号写成 JSON 字符串）与 `single_price_yuan`，`market_price_yuan` 可选；同一 `goods_id` 下多条改价 SKU 自动合并为单次请求（同商品重复 `sku_id`、冲突 `market_price_yuan` 或与非改价项穿插在解析期报 `E_USAGE`）。结果按输入顺序返回 `results[]`，平台回执失败数大于 0 时记为失败并继续下一项；部分失败退出 7，全部失败退出 6。
 - **线上写操作确认顺序**（每一步完成才进入下一步）：
-  1. 与用户核对商品 ID、元单位价格（最多两位小数）与目标值。
+  1. 与用户核对商品 ID、SKU ID（改价必核对）、元单位价格（拼单价/单买价与可选参考价，最多两位小数）与目标值。
   2. 不带 `--confirm` 预演，确认返回 `dry_run:true`，把预演 `headline` 发给用户。
   3. 用户明确同意后再带 `--confirm` 执行。
   4. 完成标准：`ok:true` 且 `dry_run:false`；`batch` 逐项检查 `results[].ok`。
-- `goods publish` 走纯 API-first 链路（页内 `page-api` 直调，不打开商品编辑页）；不带 `--confirm` 创建草稿、带 `--confirm` 提交发布，先用 `pdd goods templates` 查运费模板。`--url` 与 `--source-file` 二选一互斥（`--source-file` 支持按当前工作目录读取 `.json` 文件或传 `-` 从 stdin 管道读取 ≤1 MiB 纯结构化货源 JSON，跳过抓取与缓存）。源缓存 TTL 与代理配置见 [operations.md](operations.md)「环境、数据与代理」。
+- `goods publish` 走纯 API-first 链路（页内 `page-api` 直调，不打开商品编辑页）；不带 `--confirm` 创建草稿、带 `--confirm` 提交发布，先用 `pdd goods templates` 查运费模板。`--url` 与 `--source-file` 二选一互斥（`--source-file` 支持按当前工作目录读取 `.json` 文件或传 `-` 从 stdin 管道读取 ≤1 MiB 纯结构化货源 JSON，跳过抓取与缓存）。轮播图上限 `10`、详情图上限 `100`（超限截断并记 `meta.warnings`）；源主图与详情图顺序倒置时写前拦截（`source_media_lists_reversed`）；类目资质失效或店铺未开通类目在建草稿前拦截；保存草稿后校验 `type: 1/2` 画廊、详情装修楼层、常规与 `spec_module` 属性及 SKU 价格/库存，未通过则阻止 `--confirm` 提交；未映射的非必填 `important` 属性跳过并记 warning。源缓存 TTL 与代理配置见 [operations.md](operations.md)「环境、数据与代理」。
 
 ### 商品成本
 
