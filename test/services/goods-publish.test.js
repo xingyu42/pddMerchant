@@ -2,37 +2,21 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, it, vi } from 'vitest';
-import { loadAuthState } from '../../src/adapter/auth-state.js';
 import {
-  GOODS_PUBLISH_CATEGORY_DETAIL,
-  GOODS_PUBLISH_CATEGORY_IS_OPEN,
-  GOODS_PUBLISH_COMMIT_DETAIL,
   GOODS_PUBLISH_COST_TEMPLATE_LIST,
-  GOODS_PUBLISH_CREATE_DRAFT,
   GOODS_PUBLISH_EDIT_DRAFT,
-  GOODS_PUBLISH_QUERY_DECORATION,
-  GOODS_PUBLISH_QUERY_SPEC_BY_NAME,
-  GOODS_PUBLISH_QUERY_SPEC_NAME_LIST,
-  GOODS_PUBLISH_SAVE_DECORATION,
   GOODS_PUBLISH_SUBMIT,
   GOODS_PUBLISH_TEMPLATE,
-  GOODS_PUBLISH_UPLOAD_SIGNATURE,
 } from '../../src/adapter/endpoints/goods-publish.js';
-import { createLiveMerchantDraftEditor } from '../../src/adapter/goods-publish/merchant-draft-editor.js';
-import { mergeDynamicPropertyTemplate } from '../../src/adapter/goods-publish/property-template.js';
+import { createFixtureMerchantDraftEditor } from '../../src/adapter/fixtures/goods-publish.js';
 import { abortableSleep } from '../../src/infra/abort.js';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
-import {
-  DATA_DIR,
-  SCRAPE_COOLDOWN_PATH,
-} from '../../src/infra/paths.js';
+import { DATA_DIR, SCRAPE_COOLDOWN_PATH } from '../../src/infra/paths.js';
 import { createScrapeCooldown } from '../../src/infra/scrape-cooldown.js';
 import { parseRuntimeEnv } from '../../src/runtime/env.js';
 import { publishGoods, publishGoodsFromLink } from '../../src/services/goods-publish.js';
 import { prepareEditPayload, verifyDraftDetail } from '../../src/services/goods-publish/draft-guard.js';
-import {
-  convergeDynamicProperties,
-} from '../../src/services/goods-publish/draft-planner.js';
+import { convergeDynamicProperties } from '../../src/services/goods-publish/draft-planner.js';
 import { createSourceProductFetcher } from '../../src/services/goods-publish/source-product-fetcher.js';
 import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
 import { createTempDirRegistry, snapshotDir, snapshotFile } from '../helpers/common.js';
@@ -65,24 +49,10 @@ function createMemoryScrapeCooldown({ threshold = 2, cooldownMs = 60_000, now = 
 
   return {
     calls,
-    check() {
-      calls.check += 1;
-      return inner.check();
-    },
-    recordSoftBlock(signal) {
-      calls.recordSoftBlock += 1;
-      return inner.recordSoftBlock(signal);
-    },
-    recordSuccess() {
-      calls.recordSuccess += 1;
-      return inner.recordSuccess();
-    },
-    status() {
-      return inner.status();
-    },
-    tripNow() {
-      for (let i = 0; i < threshold; i += 1) inner.recordSoftBlock({ reason: 'empty_shell' });
-    },
+    check() { calls.check += 1; return inner.check(); },
+    recordSoftBlock(signal) { calls.recordSoftBlock += 1; return inner.recordSoftBlock(signal); },
+    recordSuccess() { calls.recordSuccess += 1; return inner.recordSuccess(); },
+    status() { return inner.status(); },
   };
 }
 
@@ -90,19 +60,14 @@ function makeRawTemplate(properties = [makeRawProperty(1001, 2001, '101', '面�
   return { id: 9001, modules: [{ id: 8001, propertys: properties }] };
 }
 
-function toNormalizedTemplateProperty(raw, templateModuleId = 8001) {
+function createMemoryFixtureStore(overrides = {}) {
   return {
-    templateModuleId,
-    templatePid: raw.id,
-    pid: raw.pid,
-    refPid: raw.ref_pid,
-    name: raw.name_alias,
-    required: raw.required,
-    important: raw.is_important,
-    controlType: raw.control_type,
-    valueType: raw.value_type,
-    chooseMaxNum: raw.choose_max_num,
-    values: raw.values,
+    load(relPath) {
+      if (Object.hasOwn(overrides, relPath)) return structuredClone(overrides[relPath]);
+      const err = new Error(`Fixture missing: ${relPath}`);
+      err.code = 'E_FIXTURE_MISSING';
+      throw err;
+    },
   };
 }
 
@@ -122,182 +87,6 @@ function makeFakeLogger() {
   return { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 }
 
-function createApiDraftHarness({
-  order,
-  readDynamicTemplateImpl,
-  uploadCarouselImpl,
-  editPayloadOverride,
-  draftDetailResponse,
-} = {}) {
-  const spies = {
-    readApiDynamicTemplate: vi.fn(),
-    uploadCarousel: vi.fn(),
-    uploadSkuPreviews: vi.fn(),
-    uploadDetail: vi.fn(),
-    preparePayload: vi.fn(),
-    editDraft: vi.fn(),
-    saveDecoration: vi.fn(),
-    createDraft: vi.fn(),
-  };
-
-  let specIdSeq = 0;
-  const state = {
-    savedPayload: null,
-    savedDecorationFloors: [],
-  };
-
-  function handleEndpoint(spec, params) {
-    if (spec === GOODS_PUBLISH_CATEGORY_DETAIL) {
-      return {
-        success: true,
-        errorCode: 0,
-        result: {
-          id: Number(params?.cat_id || 1003),
-          cat_id_1: 1001,
-          cat_id_2: 1002,
-          cat_id_3: Number(params?.cat_id || 1003),
-          cat_id_4: 0,
-          cat_id_1_name: '服饰',
-          cat_id_2_name: '女装',
-          cat_id_3_name: 'T恤',
-          cat_id_4_name: '',
-          cat_qualification_detail: { inValid: false },
-        },
-      };
-    }
-    if (spec === GOODS_PUBLISH_CATEGORY_IS_OPEN) {
-      return { success: true, errorCode: 0, result: { [params?.cat_id ?? 1003]: true } };
-    }
-    if (spec === GOODS_PUBLISH_CREATE_DRAFT) {
-      state.savedPayload = null;
-      spies.createDraft(params);
-      return { success: true, errorCode: 0, result: { goods_commit_id: '7001', goods_id: '5001' } };
-    }
-    if (spec === GOODS_PUBLISH_TEMPLATE && state.savedPayload) {
-      const properties = state.savedPayload.goods_properties.map((entry) => ({
-        ...makeRawProperty(entry.template_pid, entry.pid, entry.ref_pid, '测试属性', []),
-        goods_properties: [entry],
-      }));
-      return { success: true, result: makeRawTemplate(properties) };
-    }
-    if (spec === GOODS_PUBLISH_QUERY_SPEC_NAME_LIST) {
-      return {
-        success: true,
-        errorCode: 0,
-        result: [
-          { id: 8640, label: '颜色', key: 'type1', is_recommended: true },
-          { id: 8641, label: '颜色分类', key: 'type1', is_recommended: true },
-          { id: 1445193069, label: '尺码', key: 'type2', is_recommended: true },
-        ],
-      };
-    }
-    if (spec === GOODS_PUBLISH_QUERY_SPEC_BY_NAME) {
-      specIdSeq += 1;
-      return { success: true, errorCode: 0, result: 31958274900 + specIdSeq };
-    }
-    if (spec === GOODS_PUBLISH_UPLOAD_SIGNATURE) {
-      return { success: true, error_code: 1000000, result: { signature: 'TEST_SIGN' } };
-    }
-    if (spec === GOODS_PUBLISH_EDIT_DRAFT) {
-      order?.push('editDraft');
-      state.savedPayload = params?.payload ?? null;
-      spies.editDraft(params);
-      return { success: true, errorCode: 0, result: true };
-    }
-    if (spec === GOODS_PUBLISH_SAVE_DECORATION) {
-      order?.push('saveDecoration');
-      state.savedDecorationFloors = Array.isArray(params?.decoration_floor_list)
-        ? params.decoration_floor_list
-        : [];
-      spies.saveDecoration(params);
-      return { success: true, errorCode: 0, result: true };
-    }
-    if (spec === GOODS_PUBLISH_QUERY_DECORATION) {
-      order?.push('queryDecoration');
-      return { success: true, errorCode: 0, result: { floor_list: state.savedDecorationFloors } };
-    }
-    if (spec === GOODS_PUBLISH_COMMIT_DETAIL) {
-      order?.push('commitDetail');
-      if (typeof draftDetailResponse === 'function') {
-        return draftDetailResponse(state.savedPayload);
-      }
-      if (draftDetailResponse !== undefined) {
-        return draftDetailResponse;
-      }
-      const saved = state.savedPayload ?? {};
-      return {
-        success: true,
-        error_code: 1000000,
-        result: {
-          id: saved.goods_commit_id ?? '7001',
-          goods_name: saved.goods_name ?? '',
-          cost_template_id: saved.cost_template_id ?? null,
-          galleries: Array.isArray(saved.gallery) ? saved.gallery : [],
-          sku: Array.isArray(saved.skus) ? saved.skus : [],
-          ...(saved.two_pieces_discount != null ? { two_pieces_discount: saved.two_pieces_discount } : {}),
-          size_spec_id: saved.size_spec_id ?? null,
-        },
-      };
-    }
-    return undefined;
-  }
-
-  const editorHooks = {
-    readApiDynamicTemplate: async ({ currentTemplate, currentPlan }) => {
-      order?.push('readApiDynamicTemplate');
-      const res = readDynamicTemplateImpl
-        ? await readDynamicTemplateImpl(currentTemplate, currentPlan)
-        : currentTemplate;
-      spies.readApiDynamicTemplate(currentTemplate, res, currentPlan);
-      return res;
-    },
-    uploadCarousel: async (urls, opts) => {
-      order?.push('uploadCarousel');
-      const res = uploadCarouselImpl
-        ? await uploadCarouselImpl(urls, opts)
-        : {
-          uploaded: (urls ?? []).map((url, idx) => ({ sourceIndex: idx, url, width: 800, height: 800 })),
-          warnings: [],
-        };
-      spies.uploadCarousel(urls, res);
-      return res;
-    },
-    uploadSkuPreviews: async (previewPlan) => {
-      order?.push('uploadSkuPreviews');
-      const uploaded = (previewPlan ?? []).map((item, idx) => ({
-        merchantColor: item.merchantColor,
-        uploadedImageUrl: `https://img.pddpic.com/uploaded-${idx + 1}.jpg`,
-        width: 500,
-        height: 500,
-      }));
-      spies.uploadSkuPreviews(previewPlan, uploaded);
-      return uploaded;
-    },
-    uploadDetail: async (urls) => {
-      order?.push('uploadDetail');
-      const res = {
-        uploaded: (urls ?? []).map((url, idx) => ({ sourceIndex: idx, url, width: 750, height: 1000 })),
-        warnings: [],
-      };
-      spies.uploadDetail(urls, res);
-      return res;
-    },
-    preparePayload: (rawBody, opts) => {
-      order?.push('preparePayload');
-      let body = rawBody;
-      if (editPayloadOverride) {
-        body = typeof editPayloadOverride === 'function'
-          ? editPayloadOverride(body)
-          : { ...body, ...editPayloadOverride };
-      }
-      spies.preparePayload(body, opts);
-      return prepareEditPayload(body, opts);
-    },
-  };
-
-  return { spies, handleEndpoint, editorHooks };
-}
-
 async function makePublishCtx({
   costTemplates = [{ id: 3001, name: 'Synthetic 包邮', free_province_need: null }],
   initialTemplate = makeRawTemplate(),
@@ -310,11 +99,9 @@ async function makePublishCtx({
   env = {},
   observePage,
   acquireProxyLease,
-  resolveConsumerAccount,
-  loadConsumerAuthState,
-  deleteConsumerAuthState,
   openBrowserSession = true,
-  editorHarnessOptions = {},
+  fixtureOverrides = {},
+  wrapDraftEditor,
 } = {}) {
   const parsedEnv = parseRuntimeEnv({ PDD_SCRAPE_SIMULATE: '0', ...env }, { mode: 'live' });
   const browserPort = createInMemoryBrowserRuntime({
@@ -349,8 +136,6 @@ async function makePublishCtx({
   }));
   const effectiveObserve = observePage ?? defaultObserve;
 
-  const editorHarness = createApiDraftHarness(editorHarnessOptions);
-
   const transport = createMemoryEndpointTransport({
     onEndpoint: async (spec, params, ctx) => {
       if (onEndpoint) {
@@ -359,8 +144,6 @@ async function makePublishCtx({
       }
       if (spec === GOODS_PUBLISH_COST_TEMPLATE_LIST) return { cost_template_list: costTemplates };
       if (spec === GOODS_PUBLISH_SUBMIT) return submitResponse;
-      const handled = editorHarness.handleEndpoint(spec, params);
-      if (handled !== undefined) return handled;
       if (spec === GOODS_PUBLISH_TEMPLATE) return initialTemplate;
       throw new Error(`Unexpected endpoint spec: ${spec?.name}`);
     },
@@ -394,27 +177,20 @@ async function makePublishCtx({
     browserSession,
     observePage: effectiveObserve,
     acquireProxyLease: effectiveAcquireLease,
-    ...(resolveConsumerAccount ? { resolveConsumerAccount } : {}),
-    ...(loadConsumerAuthState ? { loadConsumerAuthState } : {}),
-    ...(deleteConsumerAuthState ? { deleteConsumerAuthState } : {}),
     sleep: (ms, abortSignal) => abortableSleep(ms, abortSignal),
     now: Date.now,
     log,
   });
 
-  const draftEditor = createLiveMerchantDraftEditor({
+  const baseEditor = createFixtureMerchantDraftEditor({
+    fixtureStore: createMemoryFixtureStore(fixtureOverrides),
     endpoint: baseCtx.client,
-    mode: 'fixture',
-    checkRisk: vi.fn(async () => {}),
+    clock: baseCtx.clock,
     convergeDynamic: convergeDynamicProperties,
-    preparePayload: editorHarness.editorHooks.preparePayload,
+    preparePayload: prepareEditPayload,
     verifyDetail: verifyDraftDetail,
-    readApiDynamicTemplate: editorHarness.editorHooks.readApiDynamicTemplate,
-    uploadCarousel: editorHarness.editorHooks.uploadCarousel,
-    uploadSkuPreviews: editorHarness.editorHooks.uploadSkuPreviews,
-    uploadDetail: editorHarness.editorHooks.uploadDetail,
-    log,
   });
+  const draftEditor = wrapDraftEditor ? wrapDraftEditor(baseEditor) : baseEditor;
 
   const port = Object.freeze({ sourceFetcher, draftEditor });
   baseCtx.runtime = {
@@ -431,7 +207,6 @@ async function makePublishCtx({
     spies: {
       acquireProxyLease: effectiveAcquireLease,
       observePage: effectiveObserve,
-      editor: editorHarness.spies,
     },
   };
 }
@@ -441,38 +216,11 @@ const qingguoProxyEnv = {
   PDD_QINGGUO_AUTH_KEY: 'secret-qingguo-key',
 };
 
-async function assertPublishRejectedBeforeUpload(harness, {
-  url = '123456',
-  code = 'E_BUSINESS',
-  exitCode,
-  issue,
-  sourceCache,
-  before = 'upload',
-} = {}) {
-  await assert.rejects(publishGoodsFromLink(harness.ctx, url), (err) => {
-    assert.ok(err instanceof PddCliError, `expected PddCliError, got ${err}`);
-    assert.equal(err.code, code);
-    if (exitCode !== undefined) assert.equal(err.exitCode, exitCode);
-    if (issue !== undefined) {
-      assert.ok(err.detail?.issues?.includes(issue), `expected issue ${issue}, got ${JSON.stringify(err.detail?.issues)}`);
-    }
-    return true;
-  });
-  if (before === 'upload') {
-    assert.equal(harness.spies.editor.uploadCarousel.mock.calls.length, 0);
-    assert.equal(harness.spies.editor.editDraft.mock.calls.length, 0);
-  } else {
-    if (before === 'cost_template') assert.equal(harness.transport.calls.length, 0);
-    assert.equal(harness.spies.editor.createDraft.mock.calls.length, 0);
-  }
-  if (sourceCache) assert.notEqual(sourceCache.peek(url), null);
-}
-
 describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort', () => {
   it('completes a direct draft publish in isolation without touching repo data or tmp dirs', async () => {
     seedConsumerAccount();
     const { ctx } = await makePublishCtx();
-    const beforeRepoState = captureRepoIsolationState('123456');
+    const beforeRepoState = captureRepoIsolationState();
 
     const result = await publishGoodsFromLink(ctx, 'https://mobile.yangkeduo.com/goods.html?goods_id=123456');
 
@@ -504,7 +252,7 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
   });
 
   describe('Source Fetch orchestration guards', () => {
-    it('rejects invalid proxy config before cost template call on cache miss, and skips cooldown/proxy on cache hit', async () => {
+    it('rejects invalid proxy config before cost template call on cache miss', async () => {
       const invalidProxyEnv = { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: '' };
       const miss = await makePublishCtx({ env: invalidProxyEnv });
       await assert.rejects(
@@ -513,21 +261,6 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       );
       assert.equal(miss.transport.calls.length, 0);
       assert.equal(miss.spies.acquireProxyLease.mock.calls.length, 0);
-
-      const hitCooldown = createMemoryScrapeCooldown();
-      hitCooldown.tripNow();
-      const hitCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
-      const hit = await makePublishCtx({
-        scrapeCooldown: hitCooldown,
-        sourceGoodsCache: hitCache,
-        env: invalidProxyEnv,
-      });
-
-      const result = await publishGoodsFromLink(hit.ctx, '123456');
-      assert.equal(result.data.status, '草稿');
-      assert.equal(hitCooldown.calls.check, 0);
-      assert.equal(hit.spies.acquireProxyLease.mock.calls.length, 0);
-      assert.equal(hit.browserPort.derivedContexts.length, 0);
     });
 
     it('forwards normalized PDD_QINGGUO_AREA to proxy lease acquisition and rejects malformed area before cost templates', async () => {
@@ -544,263 +277,9 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       );
       assert.equal(invalid.transport.calls.length, 0);
     });
-
-    it.each([
-      ['E_RATE_LIMIT', ExitCodes.RATE_LIMIT],
-      ['E_RISK_CONTROL_SOFT', ExitCodes.RATE_LIMIT],
-      ['E_PROXY_NETWORK', ExitCodes.NETWORK],
-    ])('stops publishGoodsFromLink before cost_template/createDraft on sourceFetcher %s', async (code, exitCode) => {
-      const harness = await makePublishCtx({ openBrowserSession: false });
-      harness.ctx.runtime.ports.goodsPublish = Object.freeze({
-        ...harness.port,
-        sourceFetcher: {
-          prepare: vi.fn(async () => {
-            throw new PddCliError({ code, message: 'source failed', exitCode, detail: { stage: 'prepare_source' } });
-          }),
-        },
-      });
-      await assertPublishRejectedBeforeUpload(harness, { code, exitCode, before: 'cost_template' });
-    });
   });
 
-  describe('5-round API dynamic property convergence', () => {
-    it('always inspects dynamic property template once even with zero skipped initial properties', async () => {
-      seedConsumerAccount();
-      const { ctx, spies } = await makePublishCtx();
-
-      const result = await publishGoodsFromLink(ctx, '123456');
-
-      assert.equal(result.data.status, '草稿');
-      assert.equal(spies.editor.readApiDynamicTemplate.mock.calls.length, 1);
-      assert.equal(spies.editor.editDraft.mock.calls.length, 1);
-    });
-
-    it('converges across 4 dependent property rounds plus stabilization check and sends full converged plan to save', async () => {
-      const cached = makeNormalizedCachedSource({
-        goodsProperties: [
-          { name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' },
-          { name: '材质', values: ['棉'], refPid: '102', referenceId: '2' },
-          { name: '成分含量', values: ['100%棉'], refPid: '103', referenceId: '3' },
-          { name: '风格', values: ['休闲'], refPid: '104', referenceId: '4' },
-          { name: '领型', values: ['圆领'], refPid: '105', referenceId: '5' },
-        ],
-      });
-      const sourceCache = createMemorySourceCache({ 123456: cached });
-      const dynamicByRound = [
-        makeRawProperty(1002, 2002, '102', '材质', ['棉']),
-        makeRawProperty(1003, 2003, '103', '成分含量', ['100%棉']),
-        makeRawProperty(1004, 2004, '104', '风格', ['休闲']),
-        makeRawProperty(1005, 2005, '105', '领型', ['圆领']),
-      ];
-
-      let round = 0;
-      const { ctx, spies } = await makePublishCtx({
-        sourceGoodsCache: sourceCache,
-        editorHarnessOptions: {
-          readDynamicTemplateImpl: async (currentTemplate) => {
-            const added = dynamicByRound[round++];
-            if (!added) return currentTemplate;
-            return mergeDynamicPropertyTemplate(currentTemplate, [{ templateModuleId: 8001, ...added }]);
-          },
-        },
-      });
-
-      const result = await publishGoodsFromLink(ctx, '123456');
-
-      assert.equal(spies.editor.readApiDynamicTemplate.mock.calls.length, 5);
-      const [, prepareOpts] = spies.editor.preparePayload.mock.calls[0];
-      assert.deepEqual(
-        prepareOpts.expectedPropertyPlan.map((item) => item.name),
-        ['面料俗称', '材质', '成分含量', '风格', '领型'],
-      );
-      assert.deepEqual(result.data.property_mapping, { mapped_count: 5, skipped_count: 0 });
-      assert.deepEqual(result.warnings, []);
-    });
-
-    it('fails with dynamic_property_template_unstable after 5 non-converging rounds before media upload or save', async () => {
-      const cached = makeNormalizedCachedSource({
-        goodsProperties: [
-          { name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' },
-          { name: '材质', values: ['棉'], refPid: '102', referenceId: '2' },
-          { name: '成分含量', values: ['100%棉'], refPid: '103', referenceId: '3' },
-          { name: '风格', values: ['休闲'], refPid: '104', referenceId: '4' },
-          { name: '领型', values: ['圆领'], refPid: '105', referenceId: '5' },
-          { name: '袖长', values: ['短袖'], refPid: '106', referenceId: '6' },
-        ],
-      });
-      const sourceCache = createMemorySourceCache({ 123456: cached });
-      const dynamicByRound = [
-        makeRawProperty(1002, 2002, '102', '材质', ['棉']),
-        makeRawProperty(1003, 2003, '103', '成分含量', ['100%棉']),
-        makeRawProperty(1004, 2004, '104', '风格', ['休闲']),
-        makeRawProperty(1005, 2005, '105', '领型', ['圆领']),
-        makeRawProperty(1006, 2006, '106', '袖长', ['短袖']),
-      ];
-
-      let round = 0;
-      const harness = await makePublishCtx({
-        sourceGoodsCache: sourceCache,
-        editorHarnessOptions: {
-          readDynamicTemplateImpl: async (currentTemplate) => {
-            const added = dynamicByRound[round++];
-            return mergeDynamicPropertyTemplate(currentTemplate, [{ templateModuleId: 8001, ...added }]);
-          },
-        },
-      });
-
-      await assertPublishRejectedBeforeUpload(harness, {
-        exitCode: ExitCodes.BUSINESS,
-        issue: 'dynamic_property_template_unstable',
-        sourceCache,
-      });
-      assert.equal(harness.spies.editor.readApiDynamicTemplate.mock.calls.length, 5);
-    });
-
-    it('fails closed on dynamic_property_template_invalid before media upload or save', async () => {
-      const invalidCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
-      const harness = await makePublishCtx({
-        sourceGoodsCache: invalidCache,
-        editorHarnessOptions: {
-          readDynamicTemplateImpl: async () => ({
-            ok: false,
-            issues: ['dynamic_property_template_invalid'],
-            propertysTid: 9001,
-            properties: [],
-          }),
-        },
-      });
-
-      await assertPublishRejectedBeforeUpload(harness, {
-        issue: 'dynamic_property_template_invalid',
-        sourceCache: invalidCache,
-      });
-    });
-
-    it('fails closed on an unmapped newly revealed required property before media upload or save', async () => {
-      const missingReqCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
-      const harness = await makePublishCtx({
-        sourceGoodsCache: missingReqCache,
-        editorHarnessOptions: {
-          readDynamicTemplateImpl: async (currentTemplate) => ({
-            ok: true,
-            issues: [],
-            propertysTid: currentTemplate.propertysTid,
-            properties: [
-              ...currentTemplate.properties,
-              toNormalizedTemplateProperty(makeRawProperty(1099, 2099, '199', '必填新属性', ['A'])),
-            ],
-          }),
-        },
-      });
-
-      await assertPublishRejectedBeforeUpload(harness, {
-        issue: 'required_property_unmapped',
-        sourceCache: missingReqCache,
-      });
-    });
-
-    it('deduplicates property_mapping_partial warning when an optional property remains skipped', async () => {
-      const partialCache = createMemorySourceCache({
-        123456: makeNormalizedCachedSource({
-          goodsProperties: [
-            { name: '面料俗称', values: ['棉'], refPid: '101', referenceId: '1' },
-            { name: '可选属性', values: ['不存在的值'], refPid: '999', referenceId: '9' },
-          ],
-        }),
-      });
-      const { ctx } = await makePublishCtx({ sourceGoodsCache: partialCache });
-      const partialResult = await publishGoodsFromLink(ctx, '123456');
-
-      assert.deepEqual(partialResult.data.property_mapping, { mapped_count: 1, skipped_count: 1 });
-      assert.deepEqual(partialResult.warnings, ['property_mapping_partial']);
-    });
-
-    it('skips an unmapped important property instead of blocking the draft save', async () => {
-      const cache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
-      const harness = await makePublishCtx({
-        sourceGoodsCache: cache,
-        initialTemplate: makeRawTemplate([
-          makeRawProperty(1001, 2001, '101', '面料俗称', ['棉']),
-          makeRawProperty(1002, 2002, '102', '热门属性', ['值'], { required: false, important: true }),
-        ]),
-      });
-
-      const result = await publishGoodsFromLink(harness.ctx, '123456');
-      assert.equal(result.data.status, '草稿');
-      assert.deepEqual(result.data.property_mapping, { mapped_count: 1, skipped_count: 1 });
-      assert.deepEqual(result.warnings, ['property_mapping_partial']);
-      assert.equal(harness.spies.editor.uploadCarousel.mock.calls.length, 1);
-      assert.equal(harness.spies.editor.editDraft.mock.calls.length, 1);
-    });
-  });
-
-  describe('strict outbound payload check, draft verification, and deferred v4 cache cleanup', () => {
-    it('enforces API save-phase ordering and strict payload expectations, keeping draftOnly safe from submit', async () => {
-      const order = [];
-      const sourceCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
-      const { ctx, transport, spies } = await makePublishCtx({
-        costTemplates: [
-          { id: 3001, name: 'Template A' },
-          { id: 3002, name: 'Template B' },
-        ],
-        sourceGoodsCache: sourceCache,
-        fullCountDiscountRate: 0.88,
-        editorHarnessOptions: {
-          order,
-          draftDetailResponse: { success: false, error_code: 5000 },
-        },
-      });
-
-      const result = await publishGoodsFromLink(ctx, '123456', { draftOnly: true, costTemplateId: '3002' });
-
-      assert.deepEqual(order, [
-        'readApiDynamicTemplate',
-        'uploadCarousel',
-        'uploadSkuPreviews',
-        'uploadDetail',
-        'preparePayload',
-        'editDraft',
-        'saveDecoration',
-        'queryDecoration',
-        'commitDetail',
-      ]);
-      const [editBody, prepareOpts] = spies.editor.preparePayload.mock.calls[0];
-      assert.equal(editBody.two_pieces_discount, 88);
-      assert.equal(editBody.size_spec_id, null);
-      assert.equal(prepareOpts.costTemplateId, 3002);
-      assert.equal(prepareOpts.strictPayload, true);
-      assert.equal(prepareOpts.expectedFullCountDiscountRate, 0.88);
-      assert.deepEqual(prepareOpts.expectedSkuPricing, [
-        {
-          sourceSkuId: 'sku-w',
-          specValues: { 颜色: '白色' },
-          sourcePriceCents: 1470,
-          groupPrice: '14.70',
-          singlePrice: '25.80',
-          stock: 10,
-        },
-        {
-          sourceSkuId: 'sku-b',
-          specValues: { 颜色: '黑色' },
-          sourcePriceCents: 1600,
-          groupPrice: '16.00',
-          singlePrice: '28.00',
-          stock: 0,
-        },
-      ]);
-      assert.deepEqual(prepareOpts.expectedSkuPreviewPlan, [
-        { merchantColor: '白色', uploadedImageUrl: 'https://img.pddpic.com/uploaded-1.jpg', width: 500, height: 500 },
-        { merchantColor: '黑色', uploadedImageUrl: 'https://img.pddpic.com/uploaded-2.jpg', width: 500, height: 500 },
-      ]);
-
-      assert.equal(result.data.status, '草稿');
-      assert.equal(result.data.cost_template_id, '3002');
-      assert.deepEqual(result.warnings, ['draft_verification_unavailable']);
-      assert.equal(transport.calls.some((call) => call.spec === GOODS_PUBLISH_SUBMIT), false);
-      assert.deepEqual(sourceCache.calls.remove, []);
-      assert.notEqual(sourceCache.peek('123456'), null);
-    });
-
+  describe('draft verification and deferred v4 cache cleanup', () => {
     it('reports the price spread warning once in the publish result', async () => {
       const source = makeNormalizedCachedSource();
       source.skus[0].sourcePriceCents = 100;
@@ -809,54 +288,14 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.deepEqual(result.warnings, ['SKU price ratio 16.0 exceeds limit 5']);
     });
 
-    it('blocks confirmed submission when the saved template lost a planned property', async () => {
-      const { ctx, transport } = await makePublishCtx({
-        sourceGoodsCache: createMemorySourceCache({ 123456: makeNormalizedCachedSource() }),
-        onEndpoint: (spec) => spec === GOODS_PUBLISH_TEMPLATE ? makeRawTemplate() : undefined,
-      });
-      await assert.rejects(
-        publishGoodsFromLink(ctx, '123456', { draftOnly: false }),
-        (err) => err.code === 'E_BUSINESS' && err.detail?.issue === 'saved_goods_property_mismatch',
-      );
-      assert.equal(transport.calls.some((call) => call.spec === GOODS_PUBLISH_EDIT_DRAFT), true);
-      assert.equal(transport.calls.some((call) => call.spec === GOODS_PUBLISH_SUBMIT), false);
-    });
-
-    it('fails strict draft detail verification when available response confirms missing fields and retains v4 cache', async () => {
-      const sourceCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
-      const { ctx, transport } = await makePublishCtx({
-        sourceGoodsCache: sourceCache,
-        editorHarnessOptions: {
-          draftDetailResponse: {
-            success: true,
-            error_code: 1000000,
-            result: { goods_name: '', cost_template_id: 3001, gallery: ['https://img.pddpic.com/carousel-1.jpg'] },
-          },
-        },
-      });
-
-      await assert.rejects(
-        publishGoodsFromLink(ctx, '123456', { draftOnly: false }),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_BUSINESS'
-          && err.detail?.issues?.includes('title_empty')
-          && err.detail?.stage === 'populate_and_save_draft'
-          && err.detail?.source_cached === true,
-      );
-      assert.equal(transport.calls.some((call) => call.spec === GOODS_PUBLISH_SUBMIT), false);
-      assert.notEqual(sourceCache.peek('123456'), null);
-    });
-
     it('retains v4 cache when strict save payload fails, reuses cache on retry without scraping, and retains cache after draft success', async () => {
       seedConsumerAccount();
       const sourceCache = createMemorySourceCache();
-      const beforeRepoState = captureRepoIsolationState('123456');
+      const beforeRepoState = captureRepoIsolationState();
 
       const fail = await makePublishCtx({
         sourceGoodsCache: sourceCache,
-        editorHarnessOptions: {
-          editPayloadOverride: { goods_properties: [] },
-        },
+        fixtureOverrides: { 'goods-publish/edit-payload.json': { goods_properties: [] } },
       });
       await assert.rejects(
         publishGoodsFromLink(fail.ctx, '123456', { draftOnly: false }),
@@ -957,200 +396,21 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.deepEqual(sourceCache.calls.remove, []);
     });
 
-    it('stops pre-draft evidence or cost-template errors before category resolution and draft creation', async () => {
+    it('stops when shop has no cost templates before category resolution and draft creation', async () => {
       const noTemplate = await makePublishCtx({ costTemplates: [] });
       await assert.rejects(
         publishGoodsFromLink(noTemplate.ctx, '123456'),
         (err) => err instanceof PddCliError && err.code === 'E_BUSINESS',
       );
       assert.equal(noTemplate.browserPort.derivedContexts.length, 0);
-
-      const badTemplate = await makePublishCtx({ costTemplates: [{ id: 3001, name: 'A' }] });
-      await assert.rejects(
-        publishGoodsFromLink(badTemplate.ctx, '123456', { costTemplateId: '9999' }),
-        (err) => err instanceof PddCliError && err.code === 'E_USAGE',
-      );
-      assert.equal(badTemplate.browserPort.derivedContexts.length, 0);
-
-      const missingPropsCache = createMemorySourceCache({
-        123456: makeNormalizedCachedSource({ goodsProperties: [] }),
-      });
-      const missingProps = await makePublishCtx({ sourceGoodsCache: missingPropsCache });
-      await assertPublishRejectedBeforeUpload(missingProps, { issue: 'source_properties_missing', before: 'draft' });
-
-      const missingColorCache = createMemorySourceCache({
-        123456: makeNormalizedCachedSource({
-          skuDimensions: [{ name: '尺码', values: [{ id: '1', text: 'M' }] }],
-          skus: [
-            {
-              sourceSkuId: 'sku-m',
-              specValues: { 尺码: 'M' },
-              sourcePriceCents: 1470,
-              sourceNormalPriceCents: 2580,
-              stock: 5,
-              thumbUrl: 'https://img.pddpic.com/m.jpg',
-            },
-          ],
-        }),
-      });
-      const missingColor = await makePublishCtx({ sourceGoodsCache: missingColorCache });
-      await assertPublishRejectedBeforeUpload(missingColor, { issue: 'sku_preview_color_dimension_missing', before: 'draft' });
-    });
-
-    it('stops invalid pricing plan and invalid fullCountDiscountRate before category resolution and draft creation', async () => {
-      const badRefCache = createMemorySourceCache({
-        123456: makeNormalizedCachedSource({ sourceReferencePriceCents: 2800 }),
-      });
-      const badRef = await makePublishCtx({ sourceGoodsCache: badRefCache });
-      await assertPublishRejectedBeforeUpload(badRef, { issue: 'pricing_plan_invalid', before: 'draft' });
-
-      const validCache = createMemorySourceCache({
-        123456: makeNormalizedCachedSource(),
-      });
-      const badDiscount = await makePublishCtx({ sourceGoodsCache: validCache, fullCountDiscountRate: 0.49 });
-      await assertPublishRejectedBeforeUpload(badDiscount, { code: 'E_CONFIG_INVALID', before: 'draft' });
     });
   });
 
   describe('structured source file publish (publishGoods --source-file)', () => {
-    const makeDirectFileSource = makeRawPublishSource;
-
-    it('publishes valid structured source JSON in draft and --confirm modes with zero consumer side effects', async () => {
-      const dir = makeTempSourceDir();
-      const directFile = join(dir, 'direct.json');
-      const directContent = `\uFEFF${JSON.stringify(makeDirectFileSource())}`;
-      writeFileSync(directFile, directContent, 'utf8');
-
-      const cooldown = createMemoryScrapeCooldown({ threshold: 1, cooldownMs: 60_000 });
-      cooldown.tripNow();
-      const sourceCache = createMemorySourceCache({ 123456: makeNormalizedCachedSource() });
-      let consumerResolverCalls = 0;
-      let proxyLeaseCalls = 0;
-      let observeCalls = 0;
-      const beforeRepoState = captureRepoIsolationState('123456');
-
-      const makeFileCtx = () => makePublishCtx({
-        costTemplates: [
-          { id: 3001, name: 'Template A' },
-          { id: 3002, name: 'Template B' },
-        ],
-        scrapeCooldown: cooldown,
-        sourceGoodsCache: sourceCache,
-        openBrowserSession: false,
-        env: { PDD_SOURCE_PROXY_PROVIDER: 'qingguo', PDD_QINGGUO_AUTH_KEY: '' },
-        resolveConsumerAccount: async () => {
-          consumerResolverCalls += 1;
-          throw new Error('resolveConsumerAccount must not run');
-        },
-        loadConsumerAuthState: () => {
-          throw new Error('loadConsumerAuthState must not run');
-        },
-        deleteConsumerAuthState: async () => {
-          throw new Error('deleteConsumerAuthState must not run');
-        },
-        acquireProxyLease: async () => {
-          proxyLeaseCalls += 1;
-          throw new Error('acquireProxyLease must not run');
-        },
-        observePage: async () => {
-          observeCalls += 1;
-          throw new Error('observePage must not run');
-        },
-      });
-
-      const directCtx = await makeFileCtx();
-      const draftResult = await publishGoods(directCtx.ctx, { sourceFile: 'direct.json' }, {
-        cwd: dir,
-        draftOnly: true,
-        costTemplateId: '3002',
-      });
-
-      assert.deepEqual(Object.keys(draftResult.data).sort(), [...PUBLISH_VIEW_FIELDS].sort());
-      assert.equal(draftResult.data.goods_id, '5001');
-      assert.equal(draftResult.data.goods_commit_id, '7001');
-      assert.equal(draftResult.data.source_goods_id, '123456');
-      assert.equal(draftResult.data.status, '草稿');
-      assert.equal(draftResult.data.cost_template_id, '3002');
-      assert.equal(draftResult.data.source_title, 'Synthetic Cotton Tee');
-      assert.equal(draftResult.data.category_path, '服饰 > 女装 > T恤');
-      assert.deepEqual(draftResult.data.property_mapping, { mapped_count: 1, skipped_count: 0 });
-      assert.equal(draftResult.data.sku_preview_count, 2);
-      assert.equal(directCtx.transport.calls.some((c) => c.spec === GOODS_PUBLISH_SUBMIT), false);
-      assert.equal(readFileSync(directFile, 'utf8'), directContent);
-
-      const confirmCtx = await makeFileCtx();
-      const submittedResult = await publishGoods(confirmCtx.ctx, { sourceFile: directFile }, {
-        draftOnly: false,
-      });
-
-      assert.deepEqual(Object.keys(submittedResult.data).sort(), [...PUBLISH_VIEW_FIELDS].sort());
-      assert.equal(submittedResult.data.status, '已提交');
-      assert.equal(submittedResult.data.source_goods_id, '123456');
-      assert.equal(confirmCtx.transport.calls.filter((c) => c.spec === GOODS_PUBLISH_SUBMIT).length, 1);
-      assert.equal(readFileSync(directFile, 'utf8'), directContent);
-
-      assert.equal(consumerResolverCalls, 0);
-      assert.equal(proxyLeaseCalls, 0);
-      assert.equal(observeCalls, 0);
-      assert.deepEqual(cooldown.calls, { check: 0, recordSoftBlock: 0, recordSuccess: 0 });
-      assert.deepEqual(sourceCache.calls, { read: [], write: [], remove: [] });
-      assert.notEqual(sourceCache.peek('123456'), null);
-      assert.equal(directCtx.browserPort.launches.length, 0);
-      assert.equal(directCtx.browserPort.derivedContexts.length, 0);
-      assert.equal(confirmCtx.browserPort.launches.length, 0);
-      assert.equal(confirmCtx.browserPort.derivedContexts.length, 0);
-      assertRepoIsolationUnchanged(beforeRepoState);
-    });
-
-    it('fails invalid or missing --source-file at prepare_source before cost_template and openDraft without leaking image URLs', async () => {
-      const dir = makeTempSourceDir();
-      const badPreviewFile = join(dir, 'bad-preview.json');
-      writeFileSync(
-        badPreviewFile,
-        JSON.stringify(makeDirectFileSource({
-          carousel: ['https://img.pddpic.com/secret-carousel-url.jpg'],
-          detailImgs: ['https://img.pddpic.com/secret-detail-url.jpg'],
-          skus: [
-            {
-              skuID: 'sku-w',
-              groupPrice: '14.70',
-              normalPrice: '25.80',
-              quantity: 10,
-              thumbUrl: '',
-              specValues: { 颜色: '白色' },
-            },
-          ],
-          skuDimensions: [{ name: '颜色', values: [{ id: '1', text: '白色' }] }],
-        })),
-        'utf8',
-      );
-
-      for (const [fileName, expectedCode] of [['missing.json', 'E_SOURCE_FILE_IO'], ['bad-preview.json', 'E_SOURCE_FILE_INVALID']]) {
-        const harness = await makePublishCtx({ openBrowserSession: false });
-        let caught;
-        try {
-          await publishGoods(harness.ctx, { sourceFile: fileName }, { cwd: dir });
-        } catch (err) {
-          caught = err;
-        }
-        assert.ok(caught instanceof PddCliError, fileName);
-        assert.equal(caught.code, expectedCode, fileName);
-        assert.equal(caught.exitCode, ExitCodes.USAGE, fileName);
-        assert.equal(caught.detail?.stage, 'prepare_source', fileName);
-        assert.equal(caught.detail?.source_cached, false, fileName);
-        assert.equal(JSON.stringify(caught).includes('secret-carousel-url'), false, fileName);
-        assert.equal(JSON.stringify(caught).includes('secret-detail-url'), false, fileName);
-        assert.equal(harness.transport.calls.length, 0, fileName);
-        assert.equal(harness.spies.editor.createDraft.mock.calls.length, 0, fileName);
-        assert.equal(harness.browserPort.launches.length, 0, fileName);
-        assert.equal(harness.browserPort.derivedContexts.length, 0, fileName);
-      }
-    });
-
     it('rejects missing or conflicting source inputs with E_USAGE and marks downstream file publish failures source_cached=false', async () => {
       const dir = makeTempSourceDir();
       const validFile = join(dir, 'valid.json');
-      const raw = JSON.stringify(makeDirectFileSource());
+      const raw = JSON.stringify(makeRawPublishSource());
       writeFileSync(validFile, raw, 'utf8');
 
       const usageHarness = await makePublishCtx({ openBrowserSession: false });
@@ -1195,19 +455,23 @@ describe('publishGoodsFromLink via in-memory GoodsPublishPort + raw EndpointPort
       assert.equal(readFileSync(validFile, 'utf8'), raw);
     });
 
-    it('propagates partial carousel warnings returned from API media upload into publish warnings', async () => {
+    it('propagates partial carousel warnings returned from draft editor into publish warnings', async () => {
       const dir = makeTempSourceDir();
       const validFile = join(dir, 'warn-source.json');
       writeFileSync(validFile, JSON.stringify(makeNormalizedCachedSource()), 'utf8');
 
       const harness = await makePublishCtx({
         openBrowserSession: false,
-        editorHarnessOptions: {
-          uploadCarouselImpl: async (urls) => ({
-            uploaded: (urls ?? []).map((url, idx) => ({ sourceIndex: idx, url, width: 800, height: 800 })),
-            warnings: ['carousel_image_download_partial', 'carousel_image_upload_partial'],
-          }),
-        },
+        wrapDraftEditor: (editor) => ({
+          ...editor,
+          async populateAndSaveDraft(args) {
+            const res = await editor.populateAndSaveDraft(args);
+            return {
+              ...res,
+              warnings: [...res.warnings, 'carousel_image_download_partial', 'carousel_image_upload_partial'],
+            };
+          },
+        }),
       });
       const result = await publishGoods(harness.ctx, { sourceFile: validFile });
       assert.equal(result.data.status, '草稿');

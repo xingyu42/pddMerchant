@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
+import { buildMediaComparisonKey } from '../../src/adapter/goods-publish/draft-integrity.js';
+import { validateFullCountDiscountRate } from '../../src/adapter/goods-publish/draft-contract.js';
+import {
+  mergeDynamicPropertyTemplate,
+  normalizeGoodsPropertyTemplate,
+} from '../../src/adapter/goods-publish/property-template.js';
 import {
   buildPricingPlan,
-  buildMediaComparisonKey,
   validatePricingPlan,
-  validateFullCountDiscountRate,
   planPreDraftPublish,
-  normalizeGoodsPropertyTemplate,
   buildInitialPropertyPlan,
   propertyMappingError,
-  mergeDynamicPropertyTemplate,
   reconcileDynamicTemplate,
   convergeDynamicProperties,
 } from '../../src/services/goods-publish/draft-planner.js';
@@ -521,10 +523,9 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
         sourceProperties: [{ name: '面料/材质', values: ['棉'] }],
         baseTemplate: base,
         mappedTemplatePids: mappedPids,
-        candidateDefinitions: [
+        candidateTemplate: mergeDynamicPropertyTemplate(base, [
           makeRawProp(1002, 2002, '102', '材质', ['棉']),
-        ],
-        visibleLabels: ['面料俗称', '材质'],
+        ]),
       });
       assert.equal(step.ok, true);
       assert.equal(step.converged, false);
@@ -539,7 +540,6 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
           makeRawProp(1001, 2001, '101', '面料俗称', ['棉']),
         ])),
         candidateDefinitions: [makeRawProp(1001, 2001, '101', '面料俗称', ['涤纶'])],
-        visibleLabels: ['面料俗称'],
       },
       {
         label: 'missing templateModuleId when base template has multiple modules',
@@ -551,18 +551,9 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
           ],
         }),
         candidateDefinitions: [makeRawProp(1003, 2003, '103', '材质', ['棉'])],
-        visibleLabels: ['面料俗称', '风格', '材质'],
       },
-      {
-        label: 'unresolved visible label absent from merged template',
-        base: normalizeGoodsPropertyTemplate(makeTemplate([
-          makeRawProp(1001, 2001, '101', '面料俗称', ['棉']),
-        ])),
-        candidateDefinitions: [],
-        visibleLabels: ['面料俗称', '未知动态行'],
-      },
-    ])('rejects $label with dynamic_property_template_invalid', ({ base, candidateDefinitions, visibleLabels }) => {
-      const merged = mergeDynamicPropertyTemplate(base, candidateDefinitions, visibleLabels);
+    ])('rejects $label with dynamic_property_template_invalid', ({ base, candidateDefinitions }) => {
+      const merged = mergeDynamicPropertyTemplate(base, candidateDefinitions);
       assert.equal(merged.ok, false);
       assert.deepEqual(merged.issues, ['dynamic_property_template_invalid']);
     });
@@ -576,7 +567,6 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
       const drifted = mergeDynamicPropertyTemplate(
         base,
         [makeRawProp(1001, 2001, '101', '面料俗称', ['棉', '涤纶'], { required: false, controlType: 18 })],
-        ['面料俗称'],
       );
       assert.equal(drifted.ok, false);
       assert.deepEqual(drifted.issues, ['dynamic_property_template_invalid']);
@@ -635,7 +625,7 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
         readDynamicTemplate: async (currentTemplate) => {
           const next = dynamicProps.slice(0, 4)[round++];
           return next
-            ? mergeDynamicPropertyTemplate(currentTemplate, [next], currentTemplate.properties.map((p) => p.name).concat(next.name_alias))
+            ? mergeDynamicPropertyTemplate(currentTemplate, [next])
             : currentTemplate;
         },
         fillDependentProperties: async (added) => {
@@ -653,11 +643,7 @@ describe('draft-planner (post-draft property planning & dynamic convergence)', (
           initialPlan,
           readDynamicTemplate: async (currentTemplate) => {
             const next = dynamicProps[unstableRound++];
-            return mergeDynamicPropertyTemplate(
-              currentTemplate,
-              [next],
-              currentTemplate.properties.map((p) => p.name).concat(next.name_alias),
-            );
+            return mergeDynamicPropertyTemplate(currentTemplate, [next]);
           },
           fillDependentProperties: async () => {},
         }),

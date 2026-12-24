@@ -1,3 +1,21 @@
+import { isDeepStrictEqual } from 'node:util';
+import {
+  buildMediaComparisonKey,
+  encodeSpecModulePropertyEntry,
+  galleryIssues,
+  galleryType,
+  isFatalReadError,
+  matchesSpecs,
+  targetMatches,
+  validPositiveId,
+  validSpecProperty,
+} from '../adapter/goods-publish/draft-integrity.js';
+import {
+  buildEditGalleryItem,
+  buildEditPayloadEnvelope,
+  buildEditSkuEntry,
+  toEditPayloadId,
+} from '../adapter/goods-publish/api-payload-builder.js';
 import { GOODS_DRAFT_DELETE, GOODS_DRAFT_LIST } from '../adapter/endpoints/goods-draft.js';
 import {
   GOODS_PUBLISH_COMMIT_DETAIL,
@@ -6,7 +24,7 @@ import {
   GOODS_PUBLISH_QUERY_DECORATION,
   GOODS_PUBLISH_TEMPLATE,
 } from '../adapter/endpoints/goods-publish.js';
-import { createLiveMerchantDraftEditor } from '../adapter/goods-publish/merchant-draft-editor.js';
+import { submitMerchantDraft } from '../adapter/goods-publish/merchant-draft-editor.js';
 import { assertNoLoginRedirect } from '../adapter/goods-publish/risk-detector.js';
 import { createWriteThrottle } from '../adapter/goods-publish/write-throttle.js';
 import { runEndpoint } from '../adapter/run-endpoint.js';
@@ -21,14 +39,6 @@ import {
   toDraftSubmitView,
   toDraftUpdateView,
 } from './views/goods-draft.js';
-
-const FATAL_READ_ERROR_CODES = new Set(['E_AUTH_EXPIRED', 'E_RATE_LIMIT', 'E_ABORTED', 'E_TIMEOUT']);
-
-export { measureDraftTitleWidth };
-
-function isFatalReadError(err, signal) {
-  return Boolean(signal?.aborted) || err?.name === 'AbortError' || FATAL_READ_ERROR_CODES.has(err?.code);
-}
 
 function formatFenAsYuanString(fen) {
   const num = typeof fen === 'number' ? fen : Number(fen);
@@ -89,23 +99,12 @@ function createDraftWriteThrottle(ctx) {
   });
 }
 
-function createDraftEditor(ctx) {
-  return createLiveMerchantDraftEditor({
-    endpoint: ctx.client,
-    writeRateTokensPerMinute: ctx.runtimeConfig?.writeRateTokensPerMinute ?? 20,
-    mode: ctx.runtime?.mode ?? 'live',
-    clock: ctx.runtime?.clock ?? ctx.clock,
-    log: ctx.log,
-  });
-}
-
 async function resolveDraftTarget(ctx, { goodsId, commitId }) {
   const normalizedGoodsId = String(goodsId).trim();
   if (commitId != null && String(commitId).trim() !== '') {
     return {
       goodsId: normalizedGoodsId,
       goodsCommitId: String(commitId).trim(),
-      xhrCount: 0,
     };
   }
   const endpointCtx = buildEndpointCtx(ctx);
@@ -143,7 +142,6 @@ async function resolveDraftTarget(ctx, { goodsId, commitId }) {
   return {
     goodsId: normalizedGoodsId,
     goodsCommitId: matches[0].goods_commit_id,
-    xhrCount: 1,
   };
 }
 
@@ -161,10 +159,46 @@ async function readDraftDetail(ctx, { goodsId, goodsCommitId }) {
       exitCode: ExitCodes.BUSINESS,
     });
   }
-  return resp.detail;
+  const detail = resp.detail;
+  if (!targetMatches(detail, goodsId, goodsCommitId)) {
+    throw new PddCliError({
+      code: 'E_BUSINESS', message: '回查的草稿与请求目标不一致',
+      detail: { issue: 'draft_target_mismatch' }, exitCode: ExitCodes.BUSINESS,
+    });
+  }
+  return detail;
 }
 
-export async function listDraftsView(ctx, { goodsId = null, page = 1, size = 20 } = {}) {
+function countedDraftCommand(run) {
+  return async (ctx, options) => {
+    let count = 0;
+    const base = ctx.client;
+    const method = ['call', 'execute'].find(name => typeof base?.[name] === 'function');
+    const client = method ? Object.create(base, {
+      [method]: {
+        value(...args) {
+          count += 1;
+          return base[method](...args);
+        },
+      },
+    }) : base;
+    try {
+      const result = await run({ ...ctx, client }, options);
+      return { ...result, meta: { xhr_count: count } };
+    } catch (err) {
+      if (err instanceof Error) err.xhrCount = count;
+      throw err;
+    }
+  };
+}
+
+export const listDraftsView = countedDraftCommand(listDrafts);
+export const getDraftDetailView = countedDraftCommand(getDraft);
+export const submitExistingDraft = countedDraftCommand(submitDraft);
+export const deleteExistingDraft = countedDraftCommand(deleteDraft);
+export const updateExistingDraft = countedDraftCommand(updateDraft);
+
+async function listDrafts(ctx, { goodsId = null, page = 1, size = 20 } = {}) {
   const result = await runEndpoint(ctx.page, GOODS_DRAFT_LIST, {
     goods_id: goodsId,
     page,
@@ -178,24 +212,20 @@ export async function listDraftsView(ctx, { goodsId = null, page = 1, size = 20 
       mallId: mallIdOf(ctx),
       filteredGoodsId: goodsId,
     }),
-    meta: { xhr_count: 1 },
   };
 }
 
-export async function getDraftDetailView(ctx, { goodsId, commitId = null } = {}) {
+async function getDraft(ctx, { goodsId, commitId = null } = {}) {
   const target = await resolveDraftTarget(ctx, { goodsId, commitId });
   const detail = await readDraftDetail(ctx, target);
-  let xhrCount = target.xhrCount + 1;
   let decorationFloorCount = null;
   try {
     const deco = await runEndpoint(ctx.page, GOODS_PUBLISH_QUERY_DECORATION, {
       goods_commit_id: target.goodsCommitId,
       goods_id: target.goodsId,
     }, buildEndpointCtx(ctx));
-    xhrCount += 1;
     decorationFloorCount = Array.isArray(deco?.floorList) ? deco.floorList.length : 0;
   } catch (err) {
-    xhrCount += 1;
     if (isFatalReadError(err, ctx.signal)) throw err;
   }
   return {
@@ -206,16 +236,13 @@ export async function getDraftDetailView(ctx, { goodsId, commitId = null } = {})
       decorationFloorCount,
       mallId: mallIdOf(ctx),
     }),
-    meta: { xhr_count: xhrCount },
   };
 }
 
-export async function submitExistingDraft(ctx, { goodsId, commitId = null, confirm = false } = {}) {
+async function submitDraft(ctx, { goodsId, commitId = null, confirm = false } = {}) {
   const target = await resolveDraftTarget(ctx, { goodsId, commitId });
   const detail = await readDraftDetail(ctx, target);
-  const xhrCount = target.xhrCount + 1;
 
-  // 预演与 --confirm 均前置拦截超长标题与登录重定向。
   const { title: goodsName, width: titleWidth } = assertValidTitleWidth(detail?.goods_name);
   await assertNoLoginRedirect(ctx.page, { phase: 'submit:before' });
 
@@ -229,12 +256,10 @@ export async function submitExistingDraft(ctx, { goodsId, commitId = null, confi
         dryRun: true,
         mallId: mallIdOf(ctx),
       }),
-      meta: { xhr_count: xhrCount },
     };
   }
 
-  const editor = createDraftEditor(ctx);
-  const submit = await editor.submitDraft(
+  const submit = await submitMerchantDraft(
     { goodsCommitId: target.goodsCommitId, goodsId: target.goodsId },
     {
       page: ctx.page,
@@ -242,7 +267,10 @@ export async function submitExistingDraft(ctx, { goodsId, commitId = null, confi
       signal: ctx.signal,
       deadlineAt: ctx.deadlineAt,
       clock: ctx.runtime?.clock ?? ctx.clock,
-      log: ctx.log,
+      effectiveLog: ctx.log,
+      throttle: createDraftWriteThrottle(ctx),
+      checkRisk: assertNoLoginRedirect,
+      skipBeforeCheck: true,
     },
   );
   if (!submit || submit.success !== true) {
@@ -263,14 +291,12 @@ export async function submitExistingDraft(ctx, { goodsId, commitId = null, confi
       submit,
       mallId: mallIdOf(ctx),
     }),
-    meta: { xhr_count: xhrCount + 1 },
   };
 }
 
-export async function deleteExistingDraft(ctx, { goodsId, commitId = null, confirm = false } = {}) {
+async function deleteDraft(ctx, { goodsId, commitId = null, confirm = false } = {}) {
   const target = await resolveDraftTarget(ctx, { goodsId, commitId });
   const detail = await readDraftDetail(ctx, target);
-  const xhrCount = target.xhrCount + 1;
   const goodsName = typeof detail?.goods_name === 'string' ? detail.goods_name : '';
 
   if (!confirm) {
@@ -282,7 +308,6 @@ export async function deleteExistingDraft(ctx, { goodsId, commitId = null, confi
         dryRun: true,
         mallId: mallIdOf(ctx),
       }),
-      meta: { xhr_count: xhrCount },
     };
   }
 
@@ -310,11 +335,26 @@ export async function deleteExistingDraft(ctx, { goodsId, commitId = null, confi
       deleted,
       mallId: mallIdOf(ctx),
     }),
-    meta: { xhr_count: xhrCount + 1 },
   };
 }
 
 function encodeSavedPropertyForEdit(prop) {
+  if (prop?.source === 'spec_module') {
+    return encodeSpecModulePropertyEntry({
+      templateModuleId: prop.template_module_id,
+      templatePid: prop.template_pid,
+      pid: prop.pid,
+      refPid: prop.ref_pid,
+      vid: prop.vid,
+      value: prop.value,
+      valueUnit: prop.value_unit,
+      parentSpecId: prop.parent_spec_id,
+      specId: prop.spec_id,
+      note: prop.note,
+      imgUrl: prop.img_url,
+      groupId: prop.group_id,
+    });
+  }
   const entry = {
     template_module_id: prop.template_module_id,
     template_pid: prop.template_pid,
@@ -331,6 +371,50 @@ function encodeSavedPropertyForEdit(prop) {
   return entry;
 }
 
+function draftSkus(detail) {
+  return Array.isArray(detail?.sku)
+    ? detail.sku
+    : (Array.isArray(detail?.skus) ? detail.skus : []);
+}
+
+function skuCombination(sku) {
+  const spec = sku?.spec ?? [];
+  if (!Array.isArray(spec) || spec.some(item => !validPositiveId(item?.parent_id) || !validPositiveId(item?.spec_id))) return null;
+  return spec.map(item => `${item.parent_id}:${item.spec_id}`).sort().join('|');
+}
+
+function collectSkuSpecKeys(detail, hasSavedSpecs) {
+  const keys = new Set();
+  const rawSkus = draftSkus(detail);
+  for (const sku of rawSkus) {
+    const combination = skuCombination(sku);
+    if (combination === null || (!combination && (hasSavedSpecs || rawSkus.length > 1 || detail.size_parent_spec_id))) {
+      throw roundtripError('draft_sku_spec_invalid', '草稿 SKU 规格信息不完整');
+    }
+    for (const item of sku.spec ?? []) keys.add(`${item.parent_id}:${item.spec_id}`);
+  }
+  return keys;
+}
+
+function collectSavedSpecKeys(savedSpecList) {
+  const keys = new Set();
+  if (!Array.isArray(savedSpecList)) return keys;
+  for (const prop of savedSpecList) {
+    if (prop?.parent_spec_id != null && prop?.spec_id != null) {
+      keys.add(`${prop.parent_spec_id}:${prop.spec_id}`);
+    }
+  }
+  return keys;
+}
+
+function missingSpecKeys(expectedKeys, actualKeys) {
+  const missing = [];
+  for (const key of expectedKeys) {
+    if (!actualKeys.has(key)) missing.push(key);
+  }
+  return missing;
+}
+
 function roundtripError(issue, message, detail = {}) {
   return new PddCliError({
     code: 'E_BUSINESS',
@@ -341,58 +425,124 @@ function roundtripError(issue, message, detail = {}) {
   });
 }
 
-function toPayloadNumericOrStringId(id) {
-  const text = String(id).trim();
-  const numeric = Number(text);
-  return Number.isSafeInteger(numeric) ? numeric : text;
+function draftGallery(detail) {
+  return Array.isArray(detail?.galleries)
+    ? detail.galleries
+    : (Array.isArray(detail?.gallery) ? detail.gallery : []);
 }
 
 function rebuildGalleryForEdit(detail) {
-  const rawGalleries = Array.isArray(detail?.galleries)
-    ? detail.galleries
-    : (Array.isArray(detail?.gallery) ? detail.gallery : []);
-  const carousel = rawGalleries
-    .filter((item) => item && typeof item.url === 'string' && item.url.trim() !== '' && (item.type == null || Number(item.type) === 1))
-    .map((item) => ({
-      url: item.url,
-      type: 1,
-      width: Number.isFinite(Number(item.width)) && Number(item.width) > 0 ? Number(item.width) : 0,
-      height: Number.isFinite(Number(item.height)) && Number(item.height) > 0 ? Number(item.height) : 0,
-    }));
-  if (carousel.length === 0) {
+  const items = draftGallery(detail);
+  if (items.some(item => ![1, 2].includes(galleryType(item))
+    || (item?.file_id != null && item.file_id !== '') || !buildMediaComparisonKey(item?.url))) {
+    throw roundtripError('draft_gallery_unsupported', '草稿含未知媒体类型、文件标识或无效图片地址');
+  }
+  if (!items.some(item => galleryType(item) === 1)) {
     throw roundtripError('draft_gallery_missing', '草稿缺少可用轮播图，无法安全回写');
   }
-  return carousel;
+  return items.map(item => buildEditGalleryItem({
+    url: item.url,
+    type: galleryType(item),
+    width: item.width,
+    height: item.height,
+    includeDimensions: true,
+  }));
+}
+
+function sameBucketedMultiset(expected, actual, keyOf, matches) {
+  if (expected.length !== actual.length) return false;
+  const buckets = new Map();
+  for (const row of actual) {
+    const key = keyOf(row);
+    if (key === null) return false;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(key, bucket);
+    }
+    bucket.push(row);
+  }
+  for (const item of expected) {
+    const key = keyOf(item);
+    const bucket = key === null ? null : buckets.get(key);
+    const index = bucket ? bucket.findIndex(row => matches(item, row)) : -1;
+    if (index < 0) return false;
+    bucket.splice(index, 1);
+  }
+  return true;
+}
+
+const SKU_COMPARE_FIELDS = ['price', 'multi_price', 'quantity', 'quantity_delta', 'is_onsale'];
+const REGULAR_PROP_COMPARE_FIELDS = [
+  'template_module_id', 'template_pid', 'pid', 'ref_pid', 'vid', 'value', 'v_value', 'content', 'value_unit',
+];
+
+function sameSkus(expected, actual) {
+  return sameBucketedMultiset(
+    expected,
+    actual,
+    row => (row ? skuCombination(row) : null),
+    (sku, row) => (!validPositiveId(sku.id) || String(row.id) === String(sku.id))
+      && SKU_COMPARE_FIELDS.every(field => String(row[field] ?? '') === String(sku[field] ?? ''))
+      && buildMediaComparisonKey(sku.thumb_url) === buildMediaComparisonKey(row.thumb_url),
+  );
+}
+
+function sameRegularProperties(expected, actual) {
+  return sameBucketedMultiset(
+    expected,
+    actual,
+    row => REGULAR_PROP_COMPARE_FIELDS.map(field => String(row[field] ?? '')).join('\0'),
+    (prop, row) => isDeepStrictEqual(row.table_info_dto, prop.table_info_dto),
+  );
 }
 
 function rebuildSkusForEdit(detail) {
-  const rawSkus = Array.isArray(detail?.sku)
-    ? detail.sku
-    : (Array.isArray(detail?.skus) ? detail.skus : []);
+  const rawSkus = draftSkus(detail);
   if (rawSkus.length === 0) {
     throw roundtripError('draft_skus_missing', '草稿缺少 SKU 信息，无法安全回写');
   }
   return rawSkus.map((sku) => {
     const singleFen = sku?.price;
     const groupFen = sku?.multi_price;
-    return {
+    return buildEditSkuEntry({
       id: sku?.id ?? 0,
-      limit_quantity: sku?.limit_quantity ?? 999999,
-      out_sku_sn: sku?.out_sku_sn ?? '',
-      is_onsale: sku?.is_onsale ?? 1,
-      pre_sale_time: sku?.pre_sale_time ?? 0,
-      is_sku_group_pre_sale: sku?.is_sku_group_pre_sale ?? 0,
+      limitQuantity: sku?.limit_quantity ?? 999999,
+      outSkuSn: sku?.out_sku_sn ?? '',
+      isOnsale: sku?.is_onsale ?? 1,
+      preSaleTime: sku?.pre_sale_time ?? 0,
+      isSkuGroupPreSale: sku?.is_sku_group_pre_sale ?? 0,
       price: singleFen,
-      multi_price: groupFen,
-      price_in_yuan: formatFenAsYuanString(singleFen),
-      multi_price_in_yuan: formatFenAsYuanString(groupFen),
-      quantity_delta: sku?.quantity_delta ?? 0,
+      multiPrice: groupFen,
+      priceInYuan: formatFenAsYuanString(singleFen),
+      multiPriceInYuan: formatFenAsYuanString(groupFen),
+      quantityDelta: sku?.quantity_delta ?? 0,
       quantity: sku?.quantity ?? 0,
-      thumb_url: typeof sku?.thumb_url === 'string' ? sku.thumb_url : '',
+      thumbUrl: typeof sku?.thumb_url === 'string' ? sku.thumb_url : '',
       weight: sku?.weight ?? 0,
       spec: Array.isArray(sku?.spec) ? sku.spec : [],
-    };
+    });
   });
+}
+
+function assertDraftRoundtripIntegrity({ detail, template, savedRegular, savedSpec }) {
+  const savedProps = [...savedRegular, ...savedSpec];
+  const savedKeys = collectSavedSpecKeys(savedSpec);
+  if (!validPositiveId(template.propertysTid)
+    || savedProps.some(prop => ![prop.template_module_id, prop.template_pid, prop.pid].every(validPositiveId))
+    || !savedSpec.every(validSpecProperty) || savedKeys.size !== savedSpec.length) {
+    throw roundtripError('draft_property_identity_invalid', '草稿属性标识缺失或规格重复');
+  }
+  const expectedSkuSpecKeys = collectSkuSpecKeys(detail, savedSpec.length > 0);
+  const missingBeforeWrite = missingSpecKeys(expectedSkuSpecKeys, savedKeys);
+  if (missingBeforeWrite.length > 0) {
+    throw roundtripError(
+      'draft_spec_properties_missing',
+      `草稿已存规格属性缺少 SKU 引用的 ${missingBeforeWrite.length} 项规格，无法安全回写`,
+      { missing_spec_keys: missingBeforeWrite },
+    );
+  }
+  return savedProps;
 }
 
 function buildDraftUpdatePayload({ target, detail, template, nextTitle, nextCostTemplateId }) {
@@ -400,61 +550,58 @@ function buildDraftUpdatePayload({ target, detail, template, nextTitle, nextCost
     throw roundtripError('draft_category_missing', '草稿缺少完整类目信息，无法安全回写');
   }
   if (!template?.savedProperties?.ok) {
-    throw roundtripError('draft_properties_missing', '未能读取草稿已存属性模板，无法安全回写');
+    throw roundtripError(template?.savedProperties?.issue ?? 'draft_properties_missing', '未能完整读取草稿已存属性模板，无法安全回写');
   }
   const marketPriceFen = detail?.market_price;
   const marketPriceInYuan = formatFenAsYuanString(marketPriceFen);
   const processingCharges = Number.isSafeInteger(detail?.processing_charges) && detail.processing_charges >= 0
     ? detail.processing_charges
     : 0;
-  const savedProps = Array.isArray(template.savedProperties.all) && template.savedProperties.all.length > 0
-    ? template.savedProperties.all
-    : (template.savedProperties.regular ?? []);
+  const savedRegular = Array.isArray(template.savedProperties.regular) ? template.savedProperties.regular : [];
+  const savedSpec = Array.isArray(template.savedProperties.spec) ? template.savedProperties.spec : [];
+  const savedProps = assertDraftRoundtripIntegrity({ detail, template, savedRegular, savedSpec });
   const groups = detail?.groups && typeof detail.groups === 'object' ? { ...detail.groups } : {};
   if (groups.community_group_buying === undefined) {
     groups.community_group_buying = detail?.community_group_buying ?? 0;
   }
 
-  return {
-    goods_id: toPayloadNumericOrStringId(target.goodsId),
-    goods_commit_id: toPayloadNumericOrStringId(target.goodsCommitId),
-    check_status: detail?.check_status ?? 0,
-    goods_name: nextTitle,
-    goods_desc: typeof detail?.goods_desc === 'string' && detail.goods_desc.trim() ? detail.goods_desc : nextTitle,
-    cat_id: detail.cat_id,
-    cat_ids: detail.cat_ids,
+  return buildEditPayloadEnvelope({
+    goodsId: toEditPayloadId(target.goodsId),
+    goodsCommitId: toEditPayloadId(target.goodsCommitId),
+    checkStatus: detail?.check_status ?? 0,
+    goodsName: nextTitle,
+    goodsDesc: typeof detail?.goods_desc === 'string' && detail.goods_desc.trim() ? detail.goods_desc : nextTitle,
+    catId: detail.cat_id,
+    catIds: detail.cat_ids,
     cats: detail.cats,
     gallery: rebuildGalleryForEdit(detail),
-    goods_properties: savedProps.map(encodeSavedPropertyForEdit),
+    goodsProperties: savedProps.map(encodeSavedPropertyForEdit),
     skus: rebuildSkusForEdit(detail),
     groups,
-    market_price_in_yuan: marketPriceInYuan,
-    market_price: marketPriceFen,
-    cost_template_id: toPayloadNumericOrStringId(nextCostTemplateId),
-    ...(detail?.two_pieces_discount != null ? { two_pieces_discount: detail.two_pieces_discount } : {}),
-    shipment_limit_second: detail?.shipment_limit_second ?? 172800,
-    goods_type: detail?.goods_type ?? 1,
-    is_refundable: detail?.is_refundable ?? 1,
-    second_hand: detail?.second_hand ?? 0,
-    propertys_tid: template?.propertysTid ?? null,
-    size_spec_id: detail?.size_spec_id ?? null,
-    ...(detail?.size_spec_id != null && detail?.size_parent_spec_id != null
-      ? {
-          size_parent_spec_id: detail.size_parent_spec_id,
-          is_size_change_casually: detail?.is_size_change_casually ?? 0,
-        }
-      : {}),
-    is_size_spec_sync_detail: detail?.is_size_spec_sync_detail ?? 0,
-    is_draft: detail?.is_draft ?? false,
-    is_pre_sale: detail?.is_pre_sale ?? 0,
-    is_customs: detail?.is_customs ?? 0,
-    country_id: String(detail?.country_id ?? '0'),
-    origin_country_id: detail?.origin_country_id ?? 0,
-    processing_charges: processingCharges,
-    processing_charges_in_yuan: formatFenAsYuanString(processingCharges),
-    processing_charges_type: detail?.processing_charges_type ?? 0,
-    is_auto_save: false,
-  };
+    marketPriceInYuan,
+    marketPrice: marketPriceFen,
+    costTemplateId: toEditPayloadId(nextCostTemplateId),
+    twoPiecesDiscount: detail?.two_pieces_discount ?? null,
+    shipmentLimitSecond: detail?.shipment_limit_second ?? 172800,
+    goodsType: detail?.goods_type ?? 1,
+    isRefundable: detail?.is_refundable ?? 1,
+    secondHand: detail?.second_hand ?? 0,
+    propertysTid: template?.propertysTid ?? null,
+    sizeSpecId: detail?.size_spec_id ?? null,
+    sizeParentSpecId: detail?.size_spec_id != null && detail?.size_parent_spec_id != null
+      ? detail.size_parent_spec_id
+      : null,
+    isSizeChangeCasually: detail?.is_size_change_casually ?? 0,
+    isSizeSpecSyncDetail: detail?.is_size_spec_sync_detail ?? 0,
+    isDraft: detail?.is_draft ?? false,
+    isPreSale: detail?.is_pre_sale ?? 0,
+    isCustoms: detail?.is_customs ?? 0,
+    countryId: String(detail?.country_id ?? '0'),
+    originCountryId: detail?.origin_country_id ?? 0,
+    processingCharges,
+    processingChargesInYuan: formatFenAsYuanString(processingCharges),
+    processingChargesType: detail?.processing_charges_type ?? 0,
+  });
 }
 
 async function assertCostTemplateExists(ctx, requestedId) {
@@ -473,7 +620,41 @@ async function assertCostTemplateExists(ctx, requestedId) {
   }
 }
 
-export async function updateExistingDraft(ctx, {
+function verifyUpdatedDraft({ detail, template, afterDetail, afterTemplate, nextTitle, nextCostTemplateId }) {
+  const { regular, spec } = template.savedProperties;
+  const expectedSkus = draftSkus(detail);
+  const afterSkus = draftSkus(afterDetail);
+  const issues = [];
+  if (String(afterDetail?.goods_name ?? '') !== nextTitle) issues.push('title_mismatch');
+  if (String(afterDetail?.cost_template_id ?? '') !== nextCostTemplateId) issues.push('cost_template_mismatch');
+  if (afterSkus.length < expectedSkus.length) issues.push('sku_count_dropped');
+  else if (!sameSkus(expectedSkus, afterSkus)) issues.push('sku_content_mismatch');
+  issues.push(...galleryIssues(draftGallery(afterDetail), draftGallery(detail)));
+  if (!afterTemplate?.savedProperties?.ok) {
+    issues.push('template_readback_invalid');
+  } else {
+    const afterRegular = Array.isArray(afterTemplate.savedProperties.regular) ? afterTemplate.savedProperties.regular : [];
+    const afterSpec = Array.isArray(afterTemplate.savedProperties.spec) ? afterTemplate.savedProperties.spec : [];
+    if (afterRegular.length < regular.length) issues.push('regular_properties_dropped');
+    else if (!sameRegularProperties(regular, afterRegular)) issues.push('regular_properties_mismatch');
+    if (afterSpec.length < spec.length) issues.push('spec_properties_dropped');
+    else if (missingSpecKeys(collectSavedSpecKeys(spec), collectSavedSpecKeys(afterSpec)).length > 0) {
+      issues.push('spec_properties_missing');
+    } else if (!matchesSpecs(spec, afterSpec)) issues.push('spec_properties_mismatch');
+  }
+  if (issues.length > 0) {
+    throw new PddCliError({
+      code: 'E_BUSINESS',
+      message: `草稿更新后回查不一致: ${issues.join('; ')}`,
+      hint: '请用 pdd goods draft get 检查草稿状态后重试',
+      detail: { issue: 'draft_update_verification_failed', issues },
+      exitCode: ExitCodes.BUSINESS,
+    });
+  }
+  return afterSkus.length;
+}
+
+async function updateDraft(ctx, {
   goodsId,
   commitId = null,
   title = undefined,
@@ -494,14 +675,11 @@ export async function updateExistingDraft(ctx, {
   const validatedTitle = hasTitle ? assertValidTitleWidth(title) : null;
   const target = await resolveDraftTarget(ctx, { goodsId, commitId });
   const endpointCtx = buildEndpointCtx(ctx);
-  let xhrCount = target.xhrCount;
 
   const detail = await readDraftDetail(ctx, target);
-  xhrCount += 1;
 
   if (hasCostTemplate) {
     await assertCostTemplateExists(ctx, costTemplateId);
-    xhrCount += 1;
   }
 
   const catId = detail?.cat_id;
@@ -511,7 +689,6 @@ export async function updateExistingDraft(ctx, {
     goods_commit_id: target.goodsCommitId,
     goods_id: target.goodsId,
   }, endpointCtx);
-  xhrCount += 1;
 
   const nextTitle = validatedTitle ? validatedTitle.title : String(detail?.goods_name ?? '');
   const nextTitleWidth = validatedTitle ? validatedTitle.width : measureDraftTitleWidth(nextTitle);
@@ -544,7 +721,6 @@ export async function updateExistingDraft(ctx, {
         dryRun: true,
         mallId: mallIdOf(ctx),
       }),
-      meta: { xhr_count: xhrCount },
     };
   }
 
@@ -554,26 +730,16 @@ export async function updateExistingDraft(ctx, {
     goods_id: target.goodsId,
     payload,
   }, endpointCtx), ctx.signal);
-  xhrCount += 1;
 
   const afterDetail = await readDraftDetail(ctx, target);
-  xhrCount += 1;
-  const afterSkus = Array.isArray(afterDetail?.sku)
-    ? afterDetail.sku
-    : (Array.isArray(afterDetail?.skus) ? afterDetail.skus : []);
-  const issues = [];
-  if (String(afterDetail?.goods_name ?? '') !== nextTitle) issues.push('title_mismatch');
-  if (String(afterDetail?.cost_template_id ?? '') !== nextCostTemplateId) issues.push('cost_template_mismatch');
-  if (afterSkus.length < payload.skus.length) issues.push('sku_count_dropped');
-  if (issues.length > 0) {
-    throw new PddCliError({
-      code: 'E_BUSINESS',
-      message: `草稿更新后回查不一致: ${issues.join('; ')}`,
-      hint: '请用 pdd goods draft get 检查草稿状态后重试',
-      detail: { issue: 'draft_update_verification_failed', issues },
-      exitCode: ExitCodes.BUSINESS,
-    });
-  }
+  const afterTemplate = await runEndpoint(ctx.page, GOODS_PUBLISH_TEMPLATE, {
+    cat_id: catId,
+    goods_commit_id: target.goodsCommitId,
+    goods_id: target.goodsId,
+  }, endpointCtx);
+  const skuCount = verifyUpdatedDraft({
+    detail, template, afterDetail, afterTemplate, nextTitle, nextCostTemplateId,
+  });
 
   return {
     data: toDraftUpdateView({
@@ -584,9 +750,8 @@ export async function updateExistingDraft(ctx, {
       costTemplateId: nextCostTemplateId,
       changedFields,
       dryRun: false,
-      verified: { ok: true, skuCount: afterSkus.length },
+      verified: { ok: true, skuCount },
       mallId: mallIdOf(ctx),
     }),
-    meta: { xhr_count: xhrCount },
   };
 }

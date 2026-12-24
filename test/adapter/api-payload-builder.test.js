@@ -507,6 +507,22 @@ describe('api-payload-builder buildApiEditPayload & validateDraftEditPayload rou
       uploadedSkuPreviewPlan,
     };
     const payload = buildApiEditPayload(basePayloadArgs);
+    assert.equal(payload.gallery.length, uploadedCarousel.length);
+    assert.ok(payload.gallery.every((item) => item.type === 1));
+
+    const uploadedDetail = [
+      { url: 'https://img.pddpic.com/detail-1.jpg', width: 750, height: 1000 },
+      { url: '   ', width: 750, height: 1000 },
+      { url: 'https://img.pddpic.com/detail-2.jpg' },
+    ];
+    const payloadWithDetail = buildApiEditPayload({
+      ...basePayloadArgs,
+      uploadedDetail,
+    });
+    assert.deepEqual(payloadWithDetail.gallery.slice(uploadedCarousel.length), [
+      { url: 'https://img.pddpic.com/detail-1.jpg', type: 2, file_id: null, width: 750, height: 1000 },
+      { url: 'https://img.pddpic.com/detail-2.jpg', type: 2, file_id: null, width: 0, height: 0 },
+    ]);
 
     assert.equal(payload.market_price, 5000);
     assert.equal(payload.market_price_in_yuan, '50.00');
@@ -543,7 +559,12 @@ describe('api-payload-builder buildApiEditPayload & validateDraftEditPayload rou
     assert.equal(specSizeEntries.length, 2);
     assert.ok(specSizeEntries.every((p) => p.img_url === ''));
 
-    const validation = validateDraftEditPayload(payload, {
+    const validation = validateDraftEditPayload(payloadWithDetail, {
+      expectedGallery: [
+        ...uploadedCarousel.map(item => ({ ...item, type: 1 })),
+        { url: uploadedDetail[0].url, type: 2 },
+        { url: uploadedDetail[2].url, type: 2 },
+      ],
       expectedCostTemplateId: 545736332677433,
       expectedFullCountDiscountRate: 0.95,
       expectedPropertyPlan: propertyPlan,
@@ -552,6 +573,7 @@ describe('api-payload-builder buildApiEditPayload & validateDraftEditPayload rou
     });
     assert.equal(validation.ok, true, JSON.stringify(validation.issues));
     assert.deepEqual(validation.issues, []);
+    assert.equal(validation.summary.gallery_count, 4);
     assert.equal(validation.summary.sku_count, 4);
     assert.equal(validation.summary.sku_thumb_count, 4);
     assert.equal(validation.summary.goods_property_matched_value_count, 5);

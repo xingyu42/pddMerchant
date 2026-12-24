@@ -7,6 +7,10 @@ import {
 
 const INGREDIENT_PERCENT_PATTERN = /^(.+?)\s*(\d+(?:\.\d)?)\s*%$/;
 
+export const PROPERTY_NAME_ALIASES = new Map([
+  ['面料/材质', ['面料俗称', '材质', '材质成分']],
+]);
+
 function normalizeSourceValue(value) {
   const normalized = normalizeTemplateText(value);
   // 仅处理源站偶发的 “棉/棉” 重复写法；无斜杠或各段不一致时保留原样。
@@ -25,12 +29,14 @@ function findUniqueTemplateCandidate(templateValues, expectedText) {
 }
 
 function extractFabricMaterialSegment(sourceProperty, templateProperty, rawValue) {
-  if (normalizeTemplatePropertyName(sourceProperty?.name) !== '面料/材质') return null;
+  const sourceName = normalizeTemplatePropertyName(sourceProperty?.name);
+  const targets = PROPERTY_NAME_ALIASES.get(sourceName);
+  if (!targets) return null;
   const parts = normalizeTemplateText(rawValue).split('/').map(normalizeTemplateText).filter(Boolean);
   if (parts.length !== 2) return null;
   const targetName = normalizeTemplatePropertyName(templateProperty?.name);
-  if (targetName === '面料俗称') return parts[0];
-  if (targetName === '材质' || targetName === '材质成分') return parts[1];
+  if (targetName === targets[0]) return parts[0];
+  if (targets.slice(1).includes(targetName)) return parts[1];
   return null;
 }
 

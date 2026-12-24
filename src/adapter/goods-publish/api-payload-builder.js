@@ -13,6 +13,7 @@ import {
   resolvePreviewColorDimension,
 } from './draft-contract.js';
 import { encodePropertyPlanOutbound, encodeRefPid } from './property-handlers.js';
+import { buildPreviewUrlMap, encodeSpecModulePropertyEntry } from './draft-integrity.js';
 import {
   normalizeTemplatePropertyName,
   normalizeTemplateText,
@@ -332,17 +333,6 @@ export async function resolveApiSpecIds({
   return { dimensions: resolvedDimensions };
 }
 
-function buildPreviewUrlMap(uploadedSkuPreviewPlan) {
-  const map = new Map();
-  if (!Array.isArray(uploadedSkuPreviewPlan)) return map;
-  for (const item of uploadedSkuPreviewPlan) {
-    const key = normalizeSkuSpecValue(item?.merchantColor);
-    const url = typeof item?.uploadedImageUrl === 'string' ? item.uploadedImageUrl.trim() : '';
-    if (key && url) map.set(key, url);
-  }
-  return map;
-}
-
 function buildSpecModulePropertyEntry(dim, prop, refPid, lookupKey, entry, previewUrlMap) {
   let imgUrl = '';
   if (dim.role === SPEC_DIMENSION_ROLES.COLOR && previewUrlMap.size > 0) {
@@ -355,20 +345,20 @@ function buildSpecModulePropertyEntry(dim, prop, refPid, lookupKey, entry, previ
       );
     }
   }
-  return {
-    template_module_id: prop.templateModuleId,
-    template_pid: prop.templatePid,
+  return encodeSpecModulePropertyEntry({
+    templateModuleId: prop.templateModuleId,
+    templatePid: prop.templatePid,
     pid: prop.pid,
-    ...(refPid !== undefined ? { ref_pid: refPid } : {}),
+    refPid,
     vid: entry.vid,
     value: entry.value,
-    value_unit: '',
-    parent_spec_id: dim.parentSpecId,
-    spec_id: entry.specId,
+    valueUnit: '',
+    parentSpecId: dim.parentSpecId,
+    specId: entry.specId,
     note: '',
-    img_url: imgUrl,
-    ...(entry.groupId != null ? { group_id: entry.groupId } : {}),
-  };
+    imgUrl,
+    groupId: entry.groupId,
+  });
 }
 
 function buildSpecModuleProperties(resolvedDimensions, previewUrlMap) {
@@ -417,60 +407,215 @@ function buildCategoryNames(draft) {
   return [];
 }
 
-export function buildApiEditPayload({
-  draft,
-  source,
-  pricingPlan,
-  fullCountDiscountRate,
-  costTemplateId,
-  propertyPlan,
-  template,
-  specResolution,
-  uploadedCarousel,
-  uploadedSkuPreviewPlan,
-  sizeSpec = null,
-} = {}) {
-  const goodsId = parsePositiveInt(draft?.goodsId);
-  const goodsCommitId = String(draft?.goodsCommitId ?? '').trim();
-  const goodsName = String(source?.goodsName ?? '').trim();
-  const catId = parsePositiveInt(draft?.catId ?? source?.catID ?? source?.catID3);
-  const normalizedCostTemplateId = parsePositiveInt(costTemplateId) ?? String(costTemplateId ?? '').trim();
-  const gallery = (uploadedCarousel ?? []).map((item) => ({
-    url: String(item.url).trim(),
-    type: 1,
+export function toEditPayloadId(id) {
+  const text = String(id).trim();
+  const numeric = Number(text);
+  return Number.isSafeInteger(numeric) ? numeric : text;
+}
+
+export function buildEditGalleryItem({
+  url,
+  type = 1,
+  width,
+  height,
+  includeDimensions = type === 2,
+}) {
+  const trimmedUrl = typeof url === 'string' ? url.trim() : '';
+  if (!includeDimensions) {
+    return { url: trimmedUrl, type, file_id: null };
+  }
+  const numericWidth = Number(width);
+  const numericHeight = Number(height);
+  return {
+    url: trimmedUrl,
+    type,
     file_id: null,
-  }));
+    width: Number.isFinite(numericWidth) && numericWidth > 0 ? numericWidth : 0,
+    height: Number.isFinite(numericHeight) && numericHeight > 0 ? numericHeight : 0,
+  };
+}
 
-  const marketPriceFen = parseYuanToFen(pricingPlan?.marketPrice);
-  const marketPriceInYuan = String(pricingPlan?.marketPrice ?? '').trim();
-  const twoPiecesDiscount = fullCountDiscountRate != null
-    ? fullCountDiscountPayloadValue(fullCountDiscountRate)
-    : null;
+export function buildEditSkuEntry({
+  id = 0,
+  limitQuantity = 999999,
+  outSkuSn = '',
+  isOnsale = 1,
+  preSaleTime = 0,
+  isSkuGroupPreSale = 0,
+  multiPriceInYuan,
+  priceInYuan,
+  multiPrice,
+  price,
+  quantityDelta = 0,
+  quantity = 0,
+  thumbUrl = '',
+  weight = 0,
+  spec = [],
+}) {
+  return {
+    id,
+    limit_quantity: limitQuantity,
+    out_sku_sn: outSkuSn,
+    is_onsale: isOnsale,
+    pre_sale_time: preSaleTime,
+    is_sku_group_pre_sale: isSkuGroupPreSale,
+    multi_price_in_yuan: multiPriceInYuan,
+    price_in_yuan: priceInYuan,
+    multi_price: multiPrice,
+    price,
+    quantity_delta: quantityDelta,
+    quantity,
+    thumb_url: thumbUrl,
+    weight,
+    spec,
+  };
+}
 
-  const resolvedDimensions = Array.isArray(specResolution?.dimensions) ? specResolution.dimensions : [];
-  const previewUrlMap = buildPreviewUrlMap(uploadedSkuPreviewPlan);
-  const colorDimensionName = resolvePayloadColorDimensionName(resolvedDimensions, source);
+const DEFAULT_EDIT_GROUPS = Object.freeze({
+  single_price: 0,
+  group_price: 0,
+  carnival_price: null,
+  customer_num: 2,
+  buy_limit: 999999,
+  order_limit: 999999,
+  regular_limit: null,
+  regular_limit_duration: null,
+  min_num_of_order: null,
+  community_group_buying: 0,
+});
+
+export function buildEditPayloadEnvelope({
+  goodsId,
+  goodsCommitId,
+  checkStatus = 0,
+  goodsName,
+  goodsDesc = goodsName,
+  catId,
+  catIds,
+  cats,
+  gallery,
+  goodsProperties,
+  skus,
+  groups = DEFAULT_EDIT_GROUPS,
+  marketPriceInYuan,
+  marketPrice,
+  costTemplateId,
+  twoPiecesDiscount = null,
+  shipmentLimitSecond = 172800,
+  goodsType = 1,
+  isRefundable = 1,
+  secondHand = 0,
+  propertysTid = null,
+  sizeSpecId = null,
+  sizeParentSpecId = null,
+  isSizeChangeCasually = 0,
+  isSizeSpecSyncDetail = 0,
+  isDraft = false,
+  isPreSale = 0,
+  isCustoms = 0,
+  countryId = '0',
+  originCountryId = 0,
+  processingCharges = 0,
+  processingChargesInYuan = '0',
+  processingChargesType = 0,
+}) {
+  return {
+    goods_id: goodsId,
+    goods_commit_id: goodsCommitId,
+    check_status: checkStatus,
+    goods_name: goodsName,
+    goods_desc: goodsDesc,
+    cat_id: catId,
+    cat_ids: catIds,
+    cats,
+    gallery,
+    goods_properties: goodsProperties,
+    skus,
+    groups: groups === DEFAULT_EDIT_GROUPS ? { ...DEFAULT_EDIT_GROUPS } : groups,
+    market_price_in_yuan: marketPriceInYuan,
+    market_price: marketPrice,
+    cost_template_id: costTemplateId,
+    ...(twoPiecesDiscount != null ? { two_pieces_discount: twoPiecesDiscount } : {}),
+    shipment_limit_second: shipmentLimitSecond,
+    goods_type: goodsType,
+    is_refundable: isRefundable,
+    second_hand: secondHand,
+    propertys_tid: propertysTid,
+    size_spec_id: sizeSpecId,
+    ...(sizeParentSpecId != null
+      ? { size_parent_spec_id: sizeParentSpecId, is_size_change_casually: isSizeChangeCasually }
+      : {}),
+    is_size_spec_sync_detail: isSizeSpecSyncDetail,
+    is_draft: isDraft,
+    is_pre_sale: isPreSale,
+    is_customs: isCustoms,
+    country_id: countryId,
+    origin_country_id: originCountryId,
+    processing_charges: processingCharges,
+    processing_charges_in_yuan: processingChargesInYuan,
+    processing_charges_type: processingChargesType,
+    is_auto_save: false,
+  };
+}
+
+function buildOutboundGallery(uploadedCarousel, uploadedDetail) {
+  return [
+    ...(uploadedCarousel ?? []).map((item) => buildEditGalleryItem({
+      url: item?.url,
+      type: 1,
+      includeDimensions: false,
+    })),
+    ...(uploadedDetail ?? [])
+      .filter((item) => typeof item?.url === 'string' && item.url.trim() !== '')
+      .map((item) => buildEditGalleryItem({
+        url: item.url,
+        type: 2,
+        width: item?.width,
+        height: item?.height,
+        includeDimensions: true,
+      })),
+  ];
+}
+
+function buildSkuSpecEntries(sku, resolvedDimensions, skuIndex) {
+  return resolvedDimensions.map((dim) => {
+    const lookupKey = normalizeSkuSpecValue(sku?.specValues?.[dim.sourceName]);
+    const resolved = lookupKey ? dim.valueMap.get(lookupKey) : null;
+    if (!resolved) {
+      throw payloadBuildError(
+        'sku_spec_value_unmapped',
+        'SKU 规格值缺少已解析的商家 spec_id',
+        { sku_index: skuIndex, dimension_name: dim.sourceName },
+      );
+    }
+    return {
+      parent_id: dim.parentSpecId,
+      parent_name: dim.merchantName,
+      spec_id: resolved.specId,
+      spec_name: resolved.value,
+      is_custom: resolved.isCustom,
+    };
+  });
+}
+
+function resolveSkuThumbUrl(sku, colorDimensionName, previewUrlMap, skuIndex) {
+  if (previewUrlMap.size === 0) return '';
+  const colorKey = colorDimensionName ? normalizeSkuSpecValue(sku?.specValues?.[colorDimensionName]) : '';
+  const thumbUrl = colorKey ? (previewUrlMap.get(colorKey) ?? '') : '';
+  if (!thumbUrl) {
+    throw payloadBuildError(
+      'sku_thumb_url_missing',
+      'SKU 缺少对应颜色的已上传预览图',
+      { sku_index: skuIndex, ...(colorDimensionName ? { dimension_name: colorDimensionName } : {}) },
+    );
+  }
+  return thumbUrl;
+}
+
+function buildOutboundSkus({ skuPricing, resolvedDimensions, previewUrlMap, colorDimensionName }) {
   const seenSpecCombinations = new Set();
-
-  const skus = (pricingPlan?.skuPricing ?? []).map((sku, index) => {
-    const spec = resolvedDimensions.map((dim) => {
-      const lookupKey = normalizeSkuSpecValue(sku?.specValues?.[dim.sourceName]);
-      const resolved = lookupKey ? dim.valueMap.get(lookupKey) : null;
-      if (!resolved) {
-        throw payloadBuildError(
-          'sku_spec_value_unmapped',
-          'SKU 规格值缺少已解析的商家 spec_id',
-          { sku_index: index, dimension_name: dim.sourceName },
-        );
-      }
-      return {
-        parent_id: dim.parentSpecId,
-        parent_name: dim.merchantName,
-        spec_id: resolved.specId,
-        spec_name: resolved.value,
-        is_custom: resolved.isCustom,
-      };
-    });
+  return (skuPricing ?? []).map((sku, index) => {
+    const spec = buildSkuSpecEntries(sku, resolvedDimensions, index);
     const combinationKey = spec
       .map((entry) => `${entry.parent_id}:${entry.spec_id}`)
       .sort()
@@ -483,37 +628,53 @@ export function buildApiEditPayload({
       );
     }
     seenSpecCombinations.add(combinationKey);
-
-    let thumbUrl = '';
-    if (previewUrlMap.size > 0) {
-      const colorKey = colorDimensionName ? normalizeSkuSpecValue(sku?.specValues?.[colorDimensionName]) : '';
-      thumbUrl = colorKey ? (previewUrlMap.get(colorKey) ?? '') : '';
-      if (!thumbUrl) {
-        throw payloadBuildError(
-          'sku_thumb_url_missing',
-          'SKU 缺少对应颜色的已上传预览图',
-          { sku_index: index, ...(colorDimensionName ? { dimension_name: colorDimensionName } : {}) },
-        );
-      }
-    }
-
-    return {
-      id: 0,
-      limit_quantity: 999999,
-      out_sku_sn: '',
-      is_onsale: 1,
-      pre_sale_time: 0,
-      is_sku_group_pre_sale: 0,
-      multi_price_in_yuan: String(sku.groupPrice).trim(),
-      price_in_yuan: String(sku.singlePrice).trim(),
-      multi_price: parseYuanToFen(sku.groupPrice),
+    return buildEditSkuEntry({
+      multiPriceInYuan: String(sku.groupPrice).trim(),
+      priceInYuan: String(sku.singlePrice).trim(),
+      multiPrice: parseYuanToFen(sku.groupPrice),
       price: parseYuanToFen(sku.singlePrice),
-      quantity_delta: parseNonNegativeInt(sku.stock),
-      quantity: 0,
-      thumb_url: thumbUrl,
-      weight: 0,
+      quantityDelta: parseNonNegativeInt(sku.stock),
+      thumbUrl: resolveSkuThumbUrl(sku, colorDimensionName, previewUrlMap, index),
       spec,
-    };
+    });
+  });
+}
+
+export function buildApiEditPayload({
+  draft,
+  source,
+  pricingPlan,
+  fullCountDiscountRate,
+  costTemplateId,
+  propertyPlan,
+  template,
+  specResolution,
+  uploadedCarousel,
+  uploadedDetail = [],
+  uploadedSkuPreviewPlan,
+  sizeSpec = null,
+} = {}) {
+  const goodsId = parsePositiveInt(draft?.goodsId);
+  const goodsCommitId = String(draft?.goodsCommitId ?? '').trim();
+  const goodsName = String(source?.goodsName ?? '').trim();
+  const catId = parsePositiveInt(draft?.catId ?? source?.catID ?? source?.catID3);
+  const normalizedCostTemplateId = parsePositiveInt(costTemplateId) ?? String(costTemplateId ?? '').trim();
+  const gallery = buildOutboundGallery(uploadedCarousel, uploadedDetail);
+
+  const marketPriceFen = parseYuanToFen(pricingPlan?.marketPrice);
+  const marketPriceInYuan = String(pricingPlan?.marketPrice ?? '').trim();
+  const twoPiecesDiscount = fullCountDiscountRate != null
+    ? fullCountDiscountPayloadValue(fullCountDiscountRate)
+    : null;
+
+  const resolvedDimensions = Array.isArray(specResolution?.dimensions) ? specResolution.dimensions : [];
+  const previewUrlMap = buildPreviewUrlMap(uploadedSkuPreviewPlan);
+  const colorDimensionName = resolvePayloadColorDimensionName(resolvedDimensions, source);
+  const skus = buildOutboundSkus({
+    skuPricing: pricingPlan?.skuPricing,
+    resolvedDimensions,
+    previewUrlMap,
+    colorDimensionName,
   });
 
   const plannedList = Array.isArray(propertyPlan) ? propertyPlan : [];
@@ -525,54 +686,25 @@ export function buildApiEditPayload({
   const propertysTid = template?.propertysTid ?? null;
   const goodsDesc = String(source?.goodsDesc ?? goodsName).trim() || goodsName;
 
-  return {
-    goods_id: goodsId,
-    goods_commit_id: goodsCommitId,
-    check_status: 0,
-    goods_name: goodsName,
-    goods_desc: goodsDesc,
-    cat_id: catId,
-    cat_ids: buildCategoryTuple(draft, source, catId),
+  return buildEditPayloadEnvelope({
+    goodsId,
+    goodsCommitId,
+    goodsName,
+    goodsDesc,
+    catId,
+    catIds: buildCategoryTuple(draft, source, catId),
     cats: buildCategoryNames(draft),
     gallery,
-    goods_properties: goodsProperties,
+    goodsProperties,
     skus,
-    groups: {
-      single_price: 0,
-      group_price: 0,
-      carnival_price: null,
-      customer_num: 2,
-      buy_limit: 999999,
-      order_limit: 999999,
-      regular_limit: null,
-      regular_limit_duration: null,
-      min_num_of_order: null,
-      community_group_buying: 0,
-    },
-    market_price_in_yuan: marketPriceInYuan,
-    market_price: marketPriceFen,
-    cost_template_id: normalizedCostTemplateId,
-    ...(twoPiecesDiscount != null ? { two_pieces_discount: twoPiecesDiscount } : {}),
-    shipment_limit_second: 172800,
-    goods_type: 1,
-    is_refundable: 1,
-    second_hand: 0,
-    propertys_tid: propertysTid,
-    size_spec_id: sizeSpec?.sizeSpecId ?? null,
-    ...(sizeSpec?.sizeParentSpecId != null
-      ? { size_parent_spec_id: sizeSpec.sizeParentSpecId, is_size_change_casually: 0 }
-      : {}),
-    is_size_spec_sync_detail: 0,
-    is_draft: false,
-    is_pre_sale: 0,
-    is_customs: 0,
-    country_id: '0',
-    origin_country_id: 0,
-    processing_charges: 0,
-    processing_charges_in_yuan: '0',
-    processing_charges_type: 0,
-    is_auto_save: false,
-  };
+    marketPriceInYuan,
+    marketPrice: marketPriceFen,
+    costTemplateId: normalizedCostTemplateId,
+    twoPiecesDiscount,
+    propertysTid,
+    sizeSpecId: sizeSpec?.sizeSpecId ?? null,
+    sizeParentSpecId: sizeSpec?.sizeParentSpecId ?? null,
+  });
 }
 
 export function buildDecorationFloorList(uploadedDetailImages) {

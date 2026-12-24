@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
-import { createAccounts, createDraftFixtures } from '../fixtures/test-data.js';
-import { runCli } from '../helpers/isolated-cli.js';
+import { createAccounts, createDraftFixtures, createSevenSpecDraftFixtures } from '../fixtures/test-data.js';
+import { runCli, runCliAsync } from '../helpers/isolated-cli.js';
 
 describe('pdd goods draft fixture E2E', () => {
   it('supports list and get with --all-accounts and strips raw media URLs', () => {
@@ -69,6 +69,7 @@ describe('pdd goods draft fixture E2E', () => {
     assert.equal(overlong.status, 6);
     assert.equal(overlong.envelope.error.code, 'E_BUSINESS');
     assert.equal(overlong.envelope.error.detail.issue, 'title_too_long');
+    assert.equal(overlong.envelope.meta.xhr_count, 2);
 
     const realDelete = runCli(['goods', 'draft', 'delete', '--goods-id', '5001', '--commit-id', '7001', '--confirm'], { fixtures });
     assert.equal(realDelete.status, 0, realDelete.stderr);
@@ -76,8 +77,50 @@ describe('pdd goods draft fixture E2E', () => {
     assert.equal(realDelete.envelope.data.result.commit_deleted, 1);
   });
 
+  it.concurrent.each([
+    ['saved', 0, 5], ['rejected', 6, 3], ['lost detail', 6, 5], ['lost spec', 6, 5],
+  ])('executes draft update --confirm with independent readbacks: %s', async (scenario, status, count) => {
+    const fixtures = createSevenSpecDraftFixtures();
+    const after = createSevenSpecDraftFixtures();
+    const detail = 'endpoints/goods.publish.commit_detail.json';
+    const template = 'endpoints/goods.publish.template.json';
+    after[detail].result.goods_name = '更新标题';
+    if (scenario === 'lost detail') after[detail].result.galleries.pop();
+    if (scenario === 'lost spec') after[template].result.spec_module.properties[1].goods_properties.pop();
+    for (const key of [detail, template]) fixtures[key] = { __sequence: [fixtures[key], after[key]] };
+    if (scenario === 'rejected') {
+      fixtures['endpoints/goods.publish.edit_draft.json'] = { success: false, error_code: 600123 };
+    }
+    const result = await runCliAsync(['goods', 'draft', 'update', '--goods-id', '5001', '--commit-id', '7001',
+      '--title', '更新标题', '--confirm'], { fixtures });
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(result.envelope.meta.xhr_count, count);
+    assert.ok(!result.stdout.includes('pddpic'));
+    if (!status) {
+      assert.equal(result.envelope.data.dry_run, false);
+      assert.equal(result.envelope.data.result.verified, true);
+      assert.equal(result.envelope.data.result.sku_count, 6);
+    } else {
+      assert.equal(result.envelope.error.code, 'E_BUSINESS');
+      if (scenario === 'rejected') assert.equal(result.envelope.error.detail.errorCode, 600123);
+      else assert.deepEqual(result.envelope.error.detail.issues,
+        [scenario === 'lost detail' ? 'detail_gallery_dropped' : 'spec_properties_dropped']);
+    }
+  });
+
+  it.concurrent.each([[[], 3], [['--commit-id', '7001'], 2]])('counts submit rejected with 100143, flags %j', async (args, count) => {
+    const fixtures = createDraftFixtures({
+      'endpoints/goods.publish.submit.json': { success: false, errorCode: 100143 },
+    });
+    const result = await runCliAsync(['goods', 'draft', 'submit', '--goods-id', '5001', ...args, '--confirm'], { fixtures });
+    assert.equal(result.status, 6);
+    assert.equal(result.envelope.error.detail.errorCode, 100143);
+    assert.equal(result.envelope.meta.xhr_count, count);
+  });
+
   it('runs draft update dry-run with > MAX_SAFE_INTEGER string commit ID and rejects overlong --title', () => {
     const fixtures = createDraftFixtures();
+    fixtures['endpoints/goods.publish.commit_detail.json'].result.id = '1042058493807123456';
     const dryUpdate = runCli(
       ['goods', 'draft', 'update', '--goods-id', '5001', '--commit-id', '1042058493807123456', '--title', '新款儿童家居服'],
       { fixtures },

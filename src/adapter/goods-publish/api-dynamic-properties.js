@@ -15,7 +15,6 @@ function invalidApiDynamicTemplate(baseTemplate, reason) {
     diagnostics: {
       reason,
       drifted_properties: [],
-      unresolved_labels: [],
     },
   };
 }

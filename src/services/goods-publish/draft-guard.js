@@ -1,5 +1,5 @@
 import { PddCliError, ExitCodes, mapErrorToExit } from '../../infra/errors.js';
-import { parseYuanToFen } from '../../infra/units.js';
+import { isRecord, parseYuanToFen } from '../../infra/units.js';
 import {
   SPEC_DIMENSION_ROLES,
   classifySpecDimensionRole,
@@ -10,18 +10,9 @@ import {
   resolvePreviewColorDimension,
 } from '../../adapter/goods-publish/draft-contract.js';
 import { validateExpectedProperties } from '../../adapter/goods-publish/property-handlers.js';
+import { galleryIssues, isFatalReadError, matchesSpecs, targetMatches } from '../../adapter/goods-publish/draft-integrity.js';
 
 const DRAFT_DETAIL_SUCCESS_CODES = new Set(['0', '1000000']);
-const FATAL_VERIFICATION_ERROR_CODES = new Set([
-  'E_AUTH_EXPIRED',
-  'E_RATE_LIMIT',
-  'E_ABORTED',
-  'E_TIMEOUT',
-]);
-
-function isObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 function valueType(value) {
   if (value === null) return 'null';
@@ -33,7 +24,7 @@ function readSpecValues(spec) {
   if (Array.isArray(spec)) {
     return spec.map((item) => item?.spec_name ?? item?.spec_value ?? item);
   }
-  if (isObject(spec)) return Object.values(spec);
+  if (isRecord(spec)) return Object.values(spec);
   return String(spec ?? '').split(/[|,，;/\s]+/);
 }
 
@@ -154,18 +145,15 @@ function compareSkuPricingFields(rawSku, expectedSku, issues) {
 }
 
 function matchesExpectedSkuPricing(rawSku, expectedSku) {
-  const expectedGroup = toPriceCents(expectedSku.groupPrice);
-  const expectedSingle = toPriceCents(expectedSku.singlePrice);
-  const stock = readSkuStockValue(rawSku);
-  return rawSku?.multi_price != null && rawSku.multi_price !== '' && Number(rawSku.multi_price) === expectedGroup
-    && rawSku?.price != null && rawSku.price !== '' && Number(rawSku.price) === expectedSingle
-    && stock != null && stock === expectedSku.stock;
+  const probe = new Set();
+  compareSkuPricingFields(rawSku, expectedSku, probe);
+  return probe.size === 0;
 }
 
 function validateHeaderAndPricingFields(payload, skus, options, issues) {
   const gallery = Array.isArray(payload?.gallery) ? payload.gallery : [];
   if (!String(payload?.goods_name ?? '').trim()) issues.add('title_empty');
-  if (gallery.length === 0) issues.add('no_images');
+  for (const issue of galleryIssues(gallery, options.expectedGallery)) issues.add(issue);
 
   const templateId = payload?.cost_template_id ?? payload?.costTemplateId;
   if (!templateId) issues.add('no_cost_template');
@@ -233,6 +221,10 @@ export function validateDraftEditPayload(body, options = {}) {
 
   const expectedProperties = Array.isArray(options.expectedPropertyPlan) ? options.expectedPropertyPlan : null;
   const propSummary = validateExpectedProperties(goodsProperties, expectedProperties, issues);
+  if (options.expectedSpecs && !matchesSpecs(options.expectedSpecs,
+    goodsProperties.filter(item => item?.spec_id != null || item?.parent_spec_id != null))) {
+    issues.add('spec_properties_mismatch');
+  }
 
   const expectedSkus = Array.isArray(options.expectedSkuPricing) ? options.expectedSkuPricing : null;
   validateExpectedSkus(skus, expectedSkus, options.expectedSkuPreviewPlan, issues);
@@ -252,65 +244,47 @@ export function validateDraftEditPayload(body, options = {}) {
   };
 }
 
-function parseOutgoingBody(postData) {
-  if (postData == null || postData === '') {
-    throw costTemplateBodyError('保存草稿请求体为空，无法写入运费模板');
+function parseOutgoingBody(rawBody) {
+  if (!isRecord(rawBody)) {
+    throw costTemplateBodyError('保存草稿请求体为空或格式无效');
   }
-  if (typeof postData === 'object' && !Array.isArray(postData)) {
-    return structuredClone(postData);
-  }
-  try {
-    const parsed = JSON.parse(postData);
-    if (!isObject(parsed)) throw new Error('not object');
-    return parsed;
-  } catch {
-    throw costTemplateBodyError('保存草稿请求体不是 JSON，无法写入运费模板');
-  }
+  return structuredClone(rawBody);
 }
 
-export function prepareEditPayload(postData, options = {}) {
-  const body = parseOutgoingBody(postData);
-  const costTemplateId = options.costTemplateId;
-  const hasExistingTemplateId = body.cost_template_id != null && String(body.cost_template_id).trim() !== '';
-  if (!hasExistingTemplateId && costTemplateId != null && String(costTemplateId).trim() !== '') {
-    body.cost_template_id = costTemplateId;
-  }
-  let validation = null;
-
-  if (options.strictPayload) {
-    validation = validateDraftEditPayload(body, {
-      expectedCostTemplateId: options.expectedCostTemplateId ?? costTemplateId,
-      expectedSkuPricing: options.expectedSkuPricing,
-      expectedPropertyPlan: options.expectedPropertyPlan,
-      expectedSkuPreviewPlan: options.expectedSkuPreviewPlan,
-      expectedFullCountDiscountRate: options.expectedFullCountDiscountRate,
+export function prepareEditPayload(rawBody, options = {}) {
+  const body = parseOutgoingBody(rawBody);
+  const validation = validateDraftEditPayload(body, {
+    expectedCostTemplateId: options.expectedCostTemplateId ?? options.costTemplateId,
+    expectedSkuPricing: options.expectedSkuPricing,
+    expectedPropertyPlan: options.expectedPropertyPlan,
+    expectedSpecs: options.expectedSpecs,
+    expectedGallery: options.expectedGallery,
+    expectedSkuPreviewPlan: options.expectedSkuPreviewPlan,
+    expectedFullCountDiscountRate: options.expectedFullCountDiscountRate,
+  });
+  if (!validation.ok) {
+    throw new PddCliError({
+      code: 'E_BUSINESS',
+      message: `保存草稿请求校验失败: ${validation.issues.join('; ')}`,
+      hint: '草稿 API 请求体与源商品数据不一致，已在请求发出前停止',
+      detail: { issues: validation.issues, ...validation.summary },
+      exitCode: ExitCodes.BUSINESS,
     });
-    if (!validation.ok) {
-      throw new PddCliError({
-        code: 'E_BUSINESS',
-        message: `保存草稿请求校验失败: ${validation.issues.join('; ')}`,
-        hint: '草稿 API 请求体与源商品数据不一致，已在请求发出前停止',
-        detail: { issues: validation.issues, ...validation.summary },
-        exitCode: ExitCodes.BUSINESS,
-      });
-    }
   }
-
   return { body, validation };
 }
 
 function resolveDraftDetailCandidate(payload) {
-  if (!isObject(payload)) return { candidate: null, path: null, resultValue: undefined };
+  if (!isRecord(payload)) return { candidate: null, path: null, resultValue: undefined };
   if (Object.hasOwn(payload, 'result')) {
     const resultValue = payload.result;
-    if (!isObject(resultValue)) return { candidate: null, path: null, resultValue };
-    if (isObject(resultValue.data)) return { candidate: resultValue.data, path: 'result.data', resultValue };
+    if (!isRecord(resultValue)) return { candidate: null, path: null, resultValue };
+    if (isRecord(resultValue.data)) return { candidate: resultValue.data, path: 'result.data', resultValue };
     return { candidate: resultValue, path: 'result', resultValue };
   }
   if (Object.hasOwn(payload, 'data')) {
     const dataValue = payload.data;
-    if (!isObject(dataValue)) return { candidate: null, path: null, resultValue: dataValue };
-    if (isObject(dataValue.result)) return { candidate: dataValue.result, path: 'data.result', resultValue: dataValue };
+    if (!isRecord(dataValue)) return { candidate: null, path: null, resultValue: dataValue };
     return { candidate: dataValue, path: 'data', resultValue: dataValue };
   }
   const hasDraftField = ['goods_name', 'goodsName', 'cost_template_id', 'costTemplateId', 'gallery', 'galleries']
@@ -321,18 +295,14 @@ function resolveDraftDetailCandidate(payload) {
 }
 
 export function normalizeDraftDetailResponse(response) {
-  const wrapped = isObject(response) && Object.hasOwn(response, 'payload');
-  const payload = wrapped ? response.payload : response;
-  const httpStatus = wrapped ? response.http_status ?? null : null;
-  const httpOk = wrapped ? response.http_ok !== false : true;
-  const errorCode = isObject(payload) ? payload.error_code ?? payload.errorCode ?? null : null;
-  const successFlag = isObject(payload) && typeof payload.success === 'boolean' ? payload.success : null;
+  const payload = response;
+  const errorCode = isRecord(payload) ? payload.error_code ?? payload.errorCode ?? null : null;
+  const successFlag = isRecord(payload) && typeof payload.success === 'boolean' ? payload.success : null;
   const businessFailed = successFlag === false
     || (errorCode != null && !DRAFT_DETAIL_SUCCESS_CODES.has(String(errorCode)));
   const { candidate, path, resultValue } = resolveDraftDetailCandidate(payload);
 
   const observation = {
-    http_status: httpStatus,
     business_success: successFlag,
     error_code: errorCode,
     result_type: valueType(resultValue),
@@ -341,10 +311,8 @@ export function normalizeDraftDetailResponse(response) {
     reason: null,
   };
 
-  if (!httpOk || businessFailed || !candidate) {
-    observation.reason = !httpOk
-      ? 'http_failure'
-      : (businessFailed ? 'business_failure' : 'result_unavailable');
+  if (businessFailed || !candidate) {
+    observation.reason = businessFailed ? 'business_failure' : 'result_unavailable';
     return { available: false, data: null, observation };
   }
 
@@ -361,6 +329,9 @@ export function normalizeDraftDetailResponse(response) {
       : (Array.isArray(candidate.skus) ? candidate.skus : []);
   }
   if (Object.hasOwn(candidate, 'size_spec_id')) data.size_spec_id = candidate.size_spec_id;
+  for (const field of ['id', 'goods_commit_id', 'goods_id']) {
+    if (Object.hasOwn(candidate, field)) data[field] = candidate[field];
+  }
   return { available: true, data, observation };
 }
 
@@ -411,6 +382,7 @@ function collectDraftIssues(detail, {
   expectedCostTemplateId,
   expectedFullCountDiscountRate,
   expectedSkuPricing,
+  expectedGallery,
 } = {}) {
   const issues = [];
   if (!detail.goods_name) issues.push('title_empty');
@@ -428,7 +400,7 @@ function collectDraftIssues(detail, {
       issues.push('full_count_discount_mismatch');
     }
   }
-  if (!Array.isArray(detail.gallery) || detail.gallery.length === 0) issues.push('no_images');
+  issues.push(...galleryIssues(detail.gallery, expectedGallery));
   if (Object.hasOwn(detail, 'sku') && Array.isArray(expectedSkuPricing)) {
     const skuIssues = new Set();
     validateReadbackSkus(detail.sku, expectedSkuPricing, skuIssues);
@@ -449,7 +421,7 @@ function assertDraftVerification(verification, goodsCommitId) {
 }
 
 export function verifyDraftDetail(response, options = {}) {
-  if (options.signal?.aborted || response?.name === 'AbortError' || FATAL_VERIFICATION_ERROR_CODES.has(response?.code)) {
+  if (isFatalReadError(response, options.signal)) {
     if (response instanceof Error) throw response;
     const code = response?.code ?? 'E_ABORTED';
     throw new PddCliError({
@@ -458,14 +430,13 @@ export function verifyDraftDetail(response, options = {}) {
       exitCode: mapErrorToExit({ code }),
     });
   }
-  if (response instanceof Error || response?.transportError === true) {
+  if (response instanceof Error) {
     return {
       ok: true,
       issues: [],
       skipped: true,
       warnings: ['draft_verification_unavailable'],
       observation: {
-        http_status: null,
         business_success: null,
         error_code: response?.code ?? null,
         result_type: 'undefined',
@@ -491,7 +462,9 @@ export function verifyDraftDetail(response, options = {}) {
     expectedCostTemplateId: options.expectedCostTemplateId,
     expectedFullCountDiscountRate: options.expectedFullCountDiscountRate,
     expectedSkuPricing: options.expectedSkuPricing,
+    expectedGallery: options.expectedGallery,
   });
+  if (!targetMatches(normalized.data, options.goodsId, options.goodsCommitId)) issues.push('draft_target_mismatch');
   const result = {
     ok: issues.length === 0,
     issues,
@@ -499,6 +472,6 @@ export function verifyDraftDetail(response, options = {}) {
     warnings: [],
     observation: normalized.observation,
   };
-  if (options.strictVerify) assertDraftVerification(result, options.goodsCommitId);
+  assertDraftVerification(result, options.goodsCommitId);
   return result;
 }

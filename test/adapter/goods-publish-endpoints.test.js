@@ -23,12 +23,10 @@ import {
 import { resolveEndpointStrategy } from '../../src/adapter/endpoint-strategy-resolver.js';
 import {
   extractSavedTemplateProperties,
-  mergeDynamicPropertyTemplate,
-  normalizeGoodsPropertyTemplate,
 } from '../../src/adapter/goods-publish/property-template.js';
-import { getPropertyHandler } from '../../src/adapter/goods-publish/property-handlers.js';
 import { interpretResponse } from '../../src/adapter/response-interpreter.js';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
+import { createSampleRawPublishTemplate } from '../fixtures/test-data.js';
 
 const ALL_PUBLISH_ENDPOINTS = [
   GOODS_PUBLISH_CATEGORY_DETAIL,
@@ -51,107 +49,7 @@ const ALL_PUBLISH_ENDPOINTS = [
 ];
 
 function makeSampleRawTemplate() {
-  return {
-    success: true,
-    errorCode: 0,
-    result: {
-      id: 63525,
-      modules: [{
-        id: 92007,
-        propertys: [
-          {
-            id: 671401,
-            pid: 7,
-            ref_pid: 321,
-            name_alias: '重要 面料俗称',
-            required: true,
-            is_important: true,
-            control_type: 1,
-            value_type: 0,
-            choose_max_num: 1,
-            values: { content: [{ vid: 100, value: '棉' }] },
-            goods_properties: [{
-              template_module_id: 92007,
-              template_pid: 671401,
-              pid: 7,
-              ref_pid: 321,
-              vid: 100,
-              v_value: '棉',
-            }],
-          },
-          {
-            id: 671428,
-            pid: 16,
-            ref_pid: 3292,
-            name_alias: '材质成分',
-            required: true,
-            is_important: false,
-            control_type: 18,
-            value_type: 0,
-            choose_max_num: 7,
-            values: { content: [{ vid: 10571, value: '棉' }] },
-            goods_properties: [{
-              template_module_id: 92007,
-              template_pid: 671428,
-              pid: 16,
-              ref_pid: 3292,
-              vid: 10571,
-              v_value: '棉',
-              table_info_vo: { table_value_list: [{ value: '100', unit: '%' }] },
-            }],
-          },
-        ],
-      }],
-      spec_module: {
-        id: 92008,
-        properties: [
-          {
-            id: 671071,
-            pid: 232,
-            ref_pid: 843,
-            name_alias: '颜色分类',
-            spec_id: 8640,
-            required: true,
-            choose_max_num: 50,
-            values: [
-              { vid: 5001, value: '黑色', spec_id: 49751, group: { id: 1, name: '黑系' } },
-            ],
-            goods_properties: [{
-              template_module_id: 92008,
-              template_pid: 671071,
-              pid: 232,
-              ref_pid: 843,
-              vid: 5001,
-              v_value: '黑色',
-              spec_id: 49751,
-              img_url: 'https://img.pddpic.com/black-preview.jpg',
-            }],
-          },
-          {
-            id: 671072,
-            pid: 251,
-            ref_pid: 951,
-            name_alias: '参考分类',
-            spec_id: 1445193069,
-            required: true,
-            choose_max_num: 50,
-            values: [
-              { vid: 6001, value: '110', spec_id: 1445179317, group: { id: 15, name: '身高' } },
-            ],
-            goods_properties: [{
-              template_module_id: 92008,
-              template_pid: 671072,
-              pid: 251,
-              ref_pid: 951,
-              vid: 6001,
-              v_value: '110',
-              spec_id: 1445179317,
-            }],
-          },
-        ],
-      },
-    },
-  };
+  return createSampleRawPublishTemplate();
 }
 
 describe('goods-publish page-api endpoints & template specModule/readback', () => {
@@ -303,37 +201,17 @@ describe('goods-publish page-api endpoints & template specModule/readback', () =
     assert.equal(normalized.savedProperties.spec.length, 2);
     assert.equal(normalized.savedProperties.all.length, 4);
     assert.equal(normalized.savedProperties.spec[0].img_url, 'https://img.pddpic.com/black-preview.jpg');
-
-    // control_type=18 readback entry is directly verifiable via property-handlers.matchesOutbound
-    const ingredientSaved = normalized.savedProperties.regular[1];
-    assert.equal(
-      getPropertyHandler(18).matchesOutbound(
-        ingredientSaved,
-        { templateModuleId: 92007, templatePid: 671428, pid: 16, controlType: 18 },
-        { vid: 10571, value: '棉', tableValue: '100' },
-      ),
-      true,
-    );
-
-    const merged = mergeDynamicPropertyTemplate(normalized, [{
-      templateModuleId: 92007,
-      id: 671499,
-      pid: 99,
-      ref_pid: 999,
-      name_alias: '动态项',
-      required: false,
-      control_type: 1,
-      values: [{ vid: 991, value: 'A' }],
-    }]);
-    assert.equal(merged.ok, true);
-    assert.equal(merged.specModule?.moduleId, 92008);
-
-    const withoutSpec = normalizeGoodsPropertyTemplate({
-      id: 10,
-      modules: [{ id: 20, propertys: [{ id: 30, pid: 40, name: '面料俗称', values: [{ vid: 1, value: '棉' }] }] }],
-    });
-    assert.equal(withoutSpec.ok, true);
-    assert.equal(withoutSpec.specModule, null);
+    assert.equal(normalized.savedProperties.spec[0].parent_spec_id, 8640);
+    assert.equal(normalized.savedProperties.spec[0].group_id, 1);
+    assert.equal(normalized.savedProperties.spec[0].value_unit, '');
+    assert.equal(normalized.savedProperties.spec[0].note, '');
+    assert.equal(normalized.savedProperties.spec[1].parent_spec_id, 1445193069);
+    assert.equal(normalized.savedProperties.spec[1].value_unit, 'cm');
+    assert.equal(normalized.savedProperties.spec[1].note, '身高');
+    assert.equal(normalized.savedProperties.spec[1].group_id, 15);
+    assert.equal(normalized.savedProperties.spec[1].template_module_id, 92008);
+    assert.equal(normalized.savedProperties.spec[1].template_pid, 671072);
+    assert.equal(normalized.savedProperties.spec[1].pid, 251);
 
     assert.deepEqual(extractSavedTemplateProperties({ success: false, errorCode: 40001 }), {
       ok: false,
@@ -454,7 +332,6 @@ describe('goods-publish page-api endpoints & template specModule/readback', () =
       { id: 2087, goods_name: 'Tee' },
     );
 
-    // Decoration save uses decoration_floor_list (NOT floor_list)
     const floors = [{ type: 'image', content_list: [{ img_url: 'https://img.pddpic.com/d1.jpg', width: 500, height: 500 }] }];
     assert.deepEqual(
       GOODS_PUBLISH_SAVE_DECORATION.buildPayload({

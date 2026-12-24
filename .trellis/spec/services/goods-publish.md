@@ -340,7 +340,8 @@ verifyDraftDetail(response, options) -> {
 - `normalizeSourceSkuSnapshot` MUST preserve upstream `source.limitIssues` (`sku_dimension_limit_exceeded`, `sku_dimension_value_limit_exceeded`, `source_sku_limit_exceeded`) into `skuSnapshot.issues` even when grouped dimensions stay within per-dimension caps (such as flat `options` > 2000). In `classifySourceObservation`, SKU limit overflow MUST be classified after `empty_shell` and before `consumer_degradation` (`priceMasked` / empty `decodedSkuCount && !skuText`), returning `kind: 'invalid'` with `E_SOURCE_SKU_UNAVAILABLE` so overflowed observations never wipe consumer auth.
 - Merchant specification dimensions MAY be resolved only through verified `draft-contract.js` role classification (`color` / `size`) and `resolveApiSpecIds()` (reusing template `spec_module` and falling back to `query/spec/by/name` / `query/spec/name/list`). Specification values MUST match normalized values, including safe unit normalization such as `110cm` to `110`; index order is not a fallback and ambiguous/unsupported custom dimensions fail closed before `action/edit`. After `create_new` and template loading, `resolveApiSpecIds()` rejects collisions in normalized values (e.g. `110` and `110cm`) or merchant `spec_id` within a dimension before media upload (`sku_spec_value_unmapped`). The payload builder and strict guard reject duplicate full SKU ID combinations before `action/edit` (`sku_combination_duplicate`).
 - Outbound SKU pricing (`multi_price`, `price`, `market_price`, plus required `*_in_yuan` string fields) and stock MUST be built directly from verified `pricingPlan.skuPricing` entries in `buildApiEditPayload()`; missing or mismatched combinations fail closed before `action/edit`.
-- Detail images MUST be uploaded via pure-JS `api-media-uploader.js` (`get_signature` + `file.pinduoduo.com/v3/store_image`, `max 100` with `detail_image_truncated` warning), persisted independently via `decoration/commit/save` as one `{ type: 'image', content_list: [singleImage] }` floor per image, and read back via `decoration/commit/query/V2`. Partial upload emits a warning; 0 successful uploads or confirmed floor drop fails closed.
+- Detail images use `api-media-uploader.js` (`get_signature` + `file.pinduoduo.com/v3/store_image`, max 100 with `detail_image_truncated`). Partial upload emits a warning. Zero successes or invalid addresses in the successful upload list stop the edit. The same successful uploads feed `action/edit` type 2 entries, one single-image floor each in `decoration/commit/save`, and both readback expectations.
+- Check `gallery` before edit and `galleries` on available detail readback against uploaded URLs separately for carousel (1) and detail (2). Compare normalized URL identities with multiplicity, ignoring query, fragment and order. A missing carousel, a dropped detail (`detail_gallery_dropped`), substitutions and invalid URL types fail closed. Available decoration readback must match the detail images with one non-empty `img_url` per image floor.
 - Before calling `GOODS_PUBLISH_EDIT_DRAFT` (`action/edit`), `prepareEditPayload(..., { strictPayload: true })` / `validateDraftEditPayload` MUST verify title, non-empty `gallery`, the selected cost template, the exact SKU count/combinations, positive prices, and non-negative stock. Failure aborts before any edit request and exposes only issue codes plus counts.
 - Reject unsupported or duplicate dimension roles before any spec lookup. Match each structured SKU `spec_name` as a whole, including sizes such as `165/88A`. Forward pricing validation warnings once in `meta.warnings`.
 - Draft-detail HTTP/business failure, `result=null`, or an unavailable result produces `draft_verification_unavailable`; it MUST NOT produce `title_empty`, `no_images`, or `no_cost_template`. A successful normalized detail object with genuinely missing fields still fails strict verification.
@@ -416,7 +417,7 @@ const pricing = buildPricingPlan(source);
 // sourceReferencePriceCents came from top-level linePrice, never SKU marketPrice or a multiplier
 const rawPayload = buildApiEditPayload({
   draft, source, pricingPlan: pricing, fullCountDiscountRate, costTemplateId,
-  propertyPlan, template, specResolution, uploadedCarousel, uploadedSkuPreviewPlan,
+  propertyPlan, template, specResolution, uploadedCarousel, uploadedDetail, uploadedSkuPreviewPlan,
 });
 const prepared = prepareEditPayload(rawPayload, {
   expectedCostTemplateId,
@@ -563,7 +564,7 @@ const uploadedPreviewPlan = await uploadSkuPreviewsViaApi(previewPlan.plan, medi
 const rawEditPayload = buildApiEditPayload({
   draft, source, pricingPlan, fullCountDiscountRate, costTemplateId,
   propertyPlan: convergedPlan.plan, template: convergedTemplate,
-  specResolution, uploadedCarousel, uploadedSkuPreviewPlan: uploadedPreviewPlan,
+  specResolution, uploadedCarousel, uploadedDetail, uploadedSkuPreviewPlan: uploadedPreviewPlan,
 });
 const prepared = prepareEditPayload(rawEditPayload, {
   expectedCostTemplateId: costTemplateId,
@@ -790,6 +791,10 @@ readApiDynamicPropertyTemplate({ catId, currentTemplate, currentPlan, fetchTempl
 | dynamic template response invalid, ID mismatch, or schema drift | `dynamic_property_template_invalid`, no save |
 | mapped dynamic template errors or SKU signature auth/rate limits | preserve the original CLI error and exit code |
 | saved template lacks a planned property value or changes a material percentage | `E_BUSINESS` (`saved_goods_property_mismatch`), never submit. Compare `savedProperties.regular` against the final plan using the same handlers as the edit guard |
+| mapped specification changed before edit or after save | derive `expectedSpecs` independently from resolved template dimensions and uploaded previews. Compare template IDs, parent/child IDs, value, vid (including null for custom values), group, unit, note and image. Check the saved template even with an empty regular plan. A mismatch stops submission |
+| existing draft full edit | check returned goods and commit IDs before writing and on readback. Require complete SKU references and template identities. Compare both image types against the original detail, SKU combinations, prices, stock, sale flags, regular values, material percentages and specifications against the original reads. Report actual endpoint sends on errors via `err.xhrCount` |
+| existing draft contains unverified data | refuse unknown gallery types, non-empty file IDs and invalid URLs. Missing or null type defaults to 1. Accept non-empty `custom_goods_properties` only for unique, understood selections mirrored exactly in the same writable spec list. Other shapes require evidence before enabling full edits |
+| independent fixture readbacks | `endpoints/<spec.name>.json` may contain `__sequence` with raw pre-edit and post-edit responses consumed per transport. The saved template goes through the endpoint parser. Exercise both 600123 and 100143 regressions without deriving saved responses from outgoing fields |
 | strict pre-write `prepareEditPayload` failure | `E_BUSINESS`, zero `action/edit` call, zero URLs in error detail |
 | `decoration/commit/query/V2` confirms fewer floors than uploaded | `E_BUSINESS` (`detail_decoration_verification_failed`), never submit |
 | `query/commit/detail` returns `galleries` or `sku` | `galleries` normalized into `gallery` for strict verification; when `detail.sku` and `expectedSkuPricing` are present, `validateReadbackSkus` verifies count, `multi_price`, `price`, and `quantity_delta ?? quantity` |

@@ -206,9 +206,9 @@ Headers:
 | 端点 | 方法 | 用途与实测口径 |
 |------|------|------|
 | `/glide/v2/mms/edit/commit/create_new` | POST | **创建空草稿**：可在 `/home/` 直调，请求 `{ cat_id, cat_ids, cats }` → `{ goods_commit_id, goods_id }` |
-| `/glide/mms/goodsCommit/action/edit` | POST | **编辑草稿**：实测约 35 字段精简 payload 即可保存成功；`market_price_in_yuan`、`skus[].multi_price_in_yuan`、`skus[].price_in_yuan` 为必填字符串，`validate_message`/`validate_message_v2`/`crawlerInfo` 可省略 |
+| `/glide/mms/goodsCommit/action/edit` | POST | **编辑草稿**：实测约 35 字段精简 payload 即可保存成功；`market_price_in_yuan`、`skus[].multi_price_in_yuan`、`skus[].price_in_yuan` 为必填字符串，`validate_message`/`validate_message_v2`/`crawlerInfo` 可省略。2026-12-24 实盘验收（`1045974221952`）证实：`goods_properties` 中 `spec_module` 项须保留 `parent_spec_id`/`value_unit`/`note`/`group_id`/`img_url`（漏传会被丢弃并在提交时报 `600123`）；`gallery` 须同时保留 `type: 1` 轮播图与 `type: 2` 详情图（仅传 `type: 1` 且后续 `decoration/commit/save` 返回 `result: true` 仍不会补写 `galleries` `type: 2`，提交时报 `100143`） |
 | `/glide/v2/mms/edit/commit/update` | POST | 更新草稿 |
-| `/glide/v2/mms/edit/commit/submit` | POST | **提交发布**：`{ goods_commit_id, goods_id }` |
+| `/glide/v2/mms/edit/commit/submit` | POST | **提交发布**：`{ goods_commit_id, goods_id }`（2026-12-24 实盘验收确认会校验标题宽度 `<= 60`、`spec_module` 已存属性完整性 `600123` 及 `galleries` `type: 2` 数量 `100143`） |
 | `/glide/v2/mms/edit/commit/delete` | POST | **删除草稿**：须经 `mmsRequestClient` 同时传 `{ goods_commit_id, goods_id }`（仅传 `goods_commit_id` 返回 500），删除后 `commit_deleted: 1` |
 | `/glide/v2/mms/edit/commit/copyGoodsCommitAndSubmit` | POST | 复制发布同款 |
 | `/glide/v2/mms/query/commit/list` | POST | **查询草稿列表**：实测请求 `{ check_status: 0, start, length, goods_id? }`（也接受 `goods_id_list`；`goods_commit_id` 会被忽略），返回 `{ result: { total, list: [{ id, goods_id, goods_name, check_status, cat_id, updated_at, ... }] } }`（`id` 即 `goods_commit_id`） |
@@ -317,7 +317,10 @@ Headers:
   "cat_id": 15068,
   "cat_ids": [14966, 14994, 15068, 0],
   "cats": ["童装/婴儿装/亲子装", "套装", "套装", null],
-  "gallery": [{ "url": "<img.pddpic.com url>", "type": 1, "file_id": null }],
+  "gallery": [
+    { "url": "<轮播图 URL>", "type": 1, "file_id": null },
+    { "url": "<详情图 URL>", "type": 2, "file_id": null, "width": 750, "height": 1000 }
+  ],
   "goods_properties": [
     {
       "template_pid": 671051, "template_module_id": 92007, "ref_pid": 349, "pid": 7,
@@ -405,7 +408,7 @@ Headers:
 | `goods_commit_id` | 草稿 ID，`create_new` 返回 |
 | `goods_id` | 商品 ID，`create_new` 返回 |
 | `cat_id` / `cat_ids` / `cats` | 叶子类目 ID / 4 位 ID 路径（三级类目末位 `0`）/ 4 位名称路径（末位 `null`） |
-| `gallery` | 轮播图数组 `[{ url, type: 1, file_id: null }]` |
+| `gallery` | 轮播图 `[{ url, type: 1, file_id: null }]` 与详情图 `[{ url, type: 2, file_id: null, width, height }]` 合并数组 |
 | `goods_properties` | 常规属性（`control_type` 0/1/18，含 `table_info_dto`）与 `spec_module` 规格属性（颜色项带 `img_url`）合并数组 |
 | `market_price` / `market_price_in_yuan` | 市场参考价（分整数 + 元字符串，必填） |
 | `skus[].price` / `price_in_yuan` / `multi_price` / `multi_price_in_yuan` | 单买价 / 拼团价（分整数 + 元字符串，必填） |

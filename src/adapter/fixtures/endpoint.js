@@ -1,15 +1,14 @@
-// Endpoint fixture 保存原始上游响应；判定与归一化由共享 endpoint client 执行。
 import { join } from 'node:path';
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
 import { resolveEndpointStrategy } from '../endpoint-strategy-resolver.js';
 import { FixtureStore } from './core.js';
 
-function throwFixtureError(fixture, name) {
+export function throwFixtureError(fixture, name, defaultMessage = `mock fixture ${name} business error`) {
   if (!fixture?.__throws) return;
   const error = fixture.__error ?? {};
   throw new PddCliError({
     code: error.code ?? 'E_BUSINESS',
-    message: error.message ?? `mock fixture ${name} business error`,
+    message: error.message ?? defaultMessage,
     hint: error.hint ?? '',
     detail: error.detail ?? null,
     exitCode: error.exitCode ?? ExitCodes.BUSINESS,
@@ -33,31 +32,33 @@ function emptyPage(meta, fixture) {
   return raw;
 }
 
-// 可选 fixture：文件缺失时返回 null，其余加载错误照常抛出。
-function tryLoadFixture(store, rel) {
+export function tryLoadFixture(fixtureStore, relPath) {
+  if (!fixtureStore || typeof fixtureStore.load !== 'function') return null;
   try {
-    return store.load(join('endpoints', rel));
+    return fixtureStore.load(relPath);
   } catch (error) {
     if (error?.code !== 'E_FIXTURE_MISSING') throw error;
     return null;
   }
 }
 
-// 声明 fixtureVariantKey 的 spec 按对应请求参数读取 `<spec.name>.<变体>.json`；变体文件缺失时返回 null 交给基础加载。
+export function hasSequenceFixture(fixtureStore, spec) {
+  return Array.isArray(tryLoadFixture(fixtureStore, join('endpoints', `${spec.name}.json`))?.__sequence);
+}
+
 function loadVariantFixture(store, meta, params) {
   const variant = meta.fixtureVariantKey ? params[meta.fixtureVariantKey] : null;
-  return variant == null ? null : tryLoadFixture(store, `${meta.name}.${variant}.json`);
+  return variant == null ? null : tryLoadFixture(store, join('endpoints', `${meta.name}.${variant}.json`));
 }
 
 function loadEndpointFixture(store, meta, page) {
-  const paged = tryLoadFixture(store, `${meta.name}.page${page}.json`);
+  const paged = tryLoadFixture(store, join('endpoints', `${meta.name}.page${page}.json`));
   if (paged) return paged;
   const base = store.load(join('endpoints', `${meta.name}.json`));
   return page === 1 ? base : emptyPage(meta, base);
 }
 
-// 优先读取显式分页 fixture；缺失的后续页仅清空列表，保留上游 envelope、总数和汇总。
-export function mockRunEndpoint(meta, params = {}, fixtureStore = new FixtureStore()) {
+function readRawEndpointFixture(meta, params = {}, fixtureStore = new FixtureStore()) {
   if (!meta?.name) {
     throw new PddCliError({
       code: 'E_USAGE',
@@ -68,13 +69,18 @@ export function mockRunEndpoint(meta, params = {}, fixtureStore = new FixtureSto
   const raw = loadVariantFixture(fixtureStore, meta, params)
     ?? loadEndpointFixture(fixtureStore, meta, params.page ?? 1);
   throwFixtureError(raw, meta.name);
-  return structuredClone(raw);
+  return raw;
+}
+
+export function mockRunEndpoint(meta, params = {}, fixtureStore = new FixtureStore()) {
+  return structuredClone(readRawEndpointFixture(meta, params, fixtureStore));
 }
 
 export function createFixtureEndpointTransport({
   fixtureStore = new FixtureStore(),
   readEndpoint = mockRunEndpoint,
 } = {}) {
+  const positions = new Map();
   return {
     skipRateLimit: true,
     requiresPage: false,
@@ -88,7 +94,20 @@ export function createFixtureEndpointTransport({
           exitCode: ExitCodes.USAGE,
         });
       }
-      const raw = await readEndpoint(spec, params, fixtureStore);
+      let raw = readEndpoint === mockRunEndpoint
+        ? readRawEndpointFixture(spec, params, fixtureStore)
+        : await readEndpoint(spec, params, fixtureStore);
+      if (Array.isArray(raw?.__sequence)) {
+        const index = positions.get(spec.name) ?? 0;
+        if (index >= raw.__sequence.length) {
+          throw new PddCliError({
+            code: 'E_FIXTURE_SHAPE', message: `fixture sequence exhausted: ${spec.name}`, exitCode: ExitCodes.GENERAL,
+          });
+        }
+        positions.set(spec.name, index + 1);
+        raw = raw.__sequence[index];
+        throwFixtureError(raw, spec.name);
+      }
       return { status: 200, raw: structuredClone(raw), response: { status: () => 200 } };
     },
   };

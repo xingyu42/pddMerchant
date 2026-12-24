@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { describe, it, vi } from 'vitest';
 import {
   createLiveMerchantDraftEditor,
@@ -26,6 +27,7 @@ import {
 } from '../../src/services/goods-publish/draft-planner.js';
 import { prepareEditPayload, verifyDraftDetail } from '../../src/services/goods-publish/draft-guard.js';
 import { createMemoryEndpointTransport, createTestCtx } from '../helpers/test-ctx.js';
+import { createSampleRawPublishTemplate } from '../fixtures/test-data.js';
 import { makeRawPublishProperty } from '../helpers/goods-publish.js';
 import { captchaDetected, ExitCodes, PddCliError } from '../../src/infra/errors.js';
 
@@ -137,7 +139,6 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     assert.equal(transport.calls.length, 1);
     assert.deepEqual(transport.calls[0].params, { goods_commit_id: '7001', goods_id: '5001' });
 
-    // Submit error uses endpoints/goods-publish.js errorMapper hint and skips submit:after
     order.length = 0;
     transport.set(GOODS_PUBLISH_SUBMIT.name, { success: false, error_code: 9876 });
     await assert.rejects(
@@ -149,7 +150,6 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     );
     assert.deepEqual(order, ['risk:submit:before']);
 
-    // Pre-submit risk control stops submission before EndpointPort
     const blockedEditor = createLiveMerchantDraftEditor({
       endpoint: client,
       throttleEnabled: false,
@@ -162,7 +162,6 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     );
     assert.equal(transport.calls.length, 0);
 
-    // Post-submit risk control still detects and throws after EndpointPort call
     const postBlockedEditor = createLiveMerchantDraftEditor({
       endpoint: client,
       throttleEnabled: false,
@@ -281,68 +280,12 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     assert.equal(transport.calls.length, 0);
   });
 
-  async function openDraftWithSizeChart() {
-    const baseTemplateRaw = {
-      success: true,
-      errorCode: 0,
-      result: {
-        id: 63525,
-        modules: [{
-          id: 92007,
-          propertys: [
-            {
-              id: 671401,
-              pid: 7,
-              ref_pid: '321',
-              name_alias: '面料俗称',
-              required: true,
-              is_important: false,
-              control_type: 1,
-              value_type: 0,
-              choose_max_num: 1,
-              values: { content: [{ vid: 100, value: '棉' }] },
-            },
-            {
-              id: 671428,
-              pid: 16,
-              ref_pid: '3292',
-              name_alias: '材质成分',
-              required: true,
-              is_important: false,
-              control_type: 18,
-              value_type: 0,
-              choose_max_num: 7,
-              values: { content: [{ vid: 10571, value: '棉' }, { vid: 12962, value: '氨纶' }] },
-            },
-          ],
-        }],
-        spec_module: {
-          id: 92008,
-          properties: [
-            {
-              id: 671071,
-              pid: 232,
-              ref_pid: '843',
-              name_alias: '颜色分类',
-              spec_id: 8640,
-              required: true,
-              choose_max_num: 50,
-              values: [{ vid: 5001, value: '黑色', spec_id: 49751, group: { id: 1, name: '黑系' } }],
-            },
-            {
-              id: 671072,
-              pid: 251,
-              ref_pid: '951',
-              name_alias: '参考分类',
-              spec_id: 1445193069,
-              required: true,
-              choose_max_num: 50,
-              values: [{ vid: 6001, value: '110', spec_id: 1445179317, group: { id: 15, name: '身高' } }],
-            },
-          ],
-        },
-      },
-    };
+  async function openDraftWithSizeChart({ patchBody, specsOnly = false } = {}) {
+    const baseTemplateRaw = createSampleRawPublishTemplate({ includeGoodsProperties: false });
+    const [baseFabric, baseIngredients] = baseTemplateRaw.result.modules[0].propertys;
+    baseFabric.name_alias = '面料俗称';
+    baseFabric.is_important = false;
+    baseIngredients.values.content.push({ vid: 12962, value: '氨纶' });
     const expandedTemplateRaw = structuredClone(baseTemplateRaw);
     expandedTemplateRaw.result.modules[0].propertys.push({
       id: 671499,
@@ -365,6 +308,17 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
       { vid: 12962, table_info_vo: { table_value_list: [{ value: '5', unit: '%' }] } },
     ];
     style.goods_properties = [{ vid: 9901 }];
+    const [color, size] = savedTemplate.result.spec_module.properties;
+    color.goods_properties = [
+      { p_unit: '', vid: 5001, v_value: '黑色', ref_pid: 843, parent_spec_id: 8640, spec_id: 49751,
+        note: '', img_url: 'https://img.pddpic.com/sku-up-1.jpg', group_vo: { id: 1, name: '黑系' } },
+      { p_unit: '', vid: null, v_value: '雾霾蓝', ref_pid: 843, parent_spec_id: 8640, spec_id: 31958274901,
+        note: '', img_url: 'https://img.pddpic.com/sku-up-2.jpg', group_vo: null },
+    ];
+    size.goods_properties = [{
+      p_unit: '', vid: 6001, v_value: '110', ref_pid: 951, parent_spec_id: 1445193069, spec_id: 1445179317,
+      note: '', img_url: '', group_vo: { id: 15, name: '身高' },
+    }];
     const transport = createMemoryEndpointTransport({
       responses: {
         [GOODS_PUBLISH_CATEGORY_DETAIL.name]: {
@@ -416,7 +370,11 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
             id: 208700604622,
             goods_name: '纯棉儿童家居服套装',
             cost_template_id: 545736332677433,
-            galleries: [{ url: 'https://img.pddpic.com/c-up-1.jpg', type: 1 }],
+            galleries: [
+              { url: 'https://img.pddpic.com/c-up-1.jpg', type: 1 },
+              { url: 'https://img.pddpic.com/d-up-1.jpg', type: 2, width: 750, height: 1000 },
+              { url: 'https://img.pddpic.com/d-up-2.jpg', type: 2, width: 750, height: 1000 },
+            ],
             sku: [
               {
                 spec: [{ spec_name: '黑色' }, { spec_name: '110' }],
@@ -449,8 +407,13 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
           return fn();
         },
       },
-      convergeDynamic: convergeDynamicProperties,
-      preparePayload: prepareEditPayload,
+      convergeDynamic: specsOnly
+        ? async () => ({ template: opened.initialTemplate, propertyPlan: { plan: [], warnings: [] } })
+        : convergeDynamicProperties,
+      preparePayload: (body, opts) => {
+        patchBody?.(body);
+        return prepareEditPayload(body, opts);
+      },
       verifyDetail: verifyDraftDetail,
       uploadCarousel: async (urls, opts) => {
         const sig = await opts.getSignature({ bucketTag: 'mms-material-img' });
@@ -534,7 +497,7 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
       warnings: [],
     });
 
-    return { transport, source, ingredients, throttleLabels, save };
+    return { transport, source, ingredients, throttleLabels, save, color, size };
   }
 
   it('API-first default executes openDraft, dynamic property convergence, spec resolution, media upload, validated edit, decoration save, and commit detail readback without DOM', async () => {
@@ -563,6 +526,11 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     assert.equal(editBody.size_spec_id, 363859086);
     assert.equal(editBody.size_parent_spec_id, 1445193069);
     assert.equal(editBody.is_size_change_casually, 0);
+    assert.deepEqual(editBody.gallery, [
+      { url: 'https://img.pddpic.com/c-up-1.jpg', type: 1, file_id: null },
+      { url: 'https://img.pddpic.com/d-up-1.jpg', type: 2, file_id: null, width: 750, height: 1000 },
+      { url: 'https://img.pddpic.com/d-up-2.jpg', type: 2, file_id: null, width: 750, height: 1000 },
+    ]);
     assert.equal(Object.hasOwn(editBody, 'validate_message'), false);
     assert.equal(Object.hasOwn(editBody, 'crawlerInfo'), false);
 
@@ -589,6 +557,46 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     ingredients.goods_properties[0].table_info_vo.table_value_list[0].value = '90';
     await assert.rejects(save(), (err) => err.detail?.issue === 'saved_goods_property_mismatch'
       && err.detail?.matchedCount === 3 && err.detail?.expectedCount === 4);
+  });
+
+  it.each([
+    ['missing size', body => body.goods_properties.pop(), 'spec_properties_mismatch'],
+    ['missing group', body => { delete body.goods_properties.at(-1).group_id; }, 'spec_properties_mismatch'],
+  ])('rejects %s before edit using independent expectations', async (_label, patchBody, issue) => {
+    const { transport, save } = await openDraftWithSizeChart({ patchBody });
+    await assert.rejects(save(), err => err.code === 'E_BUSINESS' && isDeepStrictEqual(err.detail?.issues, [issue]));
+    assert.equal(transport.calls.some(call => call.spec === GOODS_PUBLISH_EDIT_DRAFT), false);
+  });
+
+  it.each([
+    ['missing size', ({ size }) => size.goods_properties.pop()],
+    ['wrong group', ({ size }) => { size.goods_properties[0].group_vo.id = 99; }],
+  ])('rejects %s in template readback without a regular property plan', async (_label, mutate) => {
+    const scenario = await openDraftWithSizeChart({ specsOnly: true });
+    mutate(scenario);
+    await assert.rejects(scenario.save(), err => err.code === 'E_BUSINESS'
+      && isDeepStrictEqual(err.detail?.issues, ['spec_properties_mismatch']));
+    assert.equal(scenario.transport.calls.filter(call => call.spec === GOODS_PUBLISH_TEMPLATE).length, 2);
+  });
+
+  it.each([
+    ['text floor', { type: 'text', content_list: [{ img_url: 'https://img.pddpic.com/d-up-2.jpg' }] }],
+    ['duplicate image', { type: 'image', content_list: [{ img_url: 'https://img.pddpic.com/d-up-1.jpg' }] }],
+  ])('rejects a decoration containing %s despite correct floor count', async (_label, replacement) => {
+    const { transport, save } = await openDraftWithSizeChart();
+    transport.responses[GOODS_PUBLISH_QUERY_DECORATION.name].result.floor_list[1] = replacement;
+    await assert.rejects(save(), err => err.code === 'E_BUSINESS'
+      && err.detail?.issue === 'detail_decoration_verification_failed');
+  });
+
+  it('stops on malformed detail upload results before either write', async () => {
+    const transport = makeSimpleTransport();
+    const editor = makeSimpleEditor(createTestCtx({ transport }).client, {
+      uploadDetail: async () => ({ uploaded: [{ url: 'a' }, { url: ' ' }], warnings: [] }),
+    });
+    await assert.rejects(editor.populateAndSaveDraft(makeSimpleSaveArgs({ detailImgs: ['a', 'b'] })),
+      { code: 'E_BUSINESS', detail: { issue: 'detail_upload_invalid' } });
+    assert.equal(transport.calls.some(call => [GOODS_PUBLISH_EDIT_DRAFT, GOODS_PUBLISH_SAVE_DECORATION].includes(call.spec)), false);
   });
 
   it('rejects normalized size collisions after creation and before media upload or edit', async () => {
@@ -639,7 +647,6 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
       [GOODS_PUBLISH_QUERY_DECORATION.name]: queryDecoResponse,
     });
 
-    // Silent server drop (result: null -> floorList: []) must fail closed without leaking URLs
     const dropCtx = createTestCtx({ transport: makeSimpleTransport(decoResponses({ success: true, errorCode: 0, result: null })) });
     await assert.rejects(
       makeDecoEditor(dropCtx.client).populateAndSaveDraft(baseArgs),
@@ -652,12 +659,49 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
         && !JSON.stringify({ message: err.message, hint: err.hint, detail: err.detail }).includes('pddpic.com'),
     );
 
-    const warnCtx = createTestCtx({ transport: makeSimpleTransport(decoResponses(() => { throw new Error('network hiccup'); })) });
+    const warnCtx = createTestCtx({
+      transport: makeSimpleTransport({
+        ...decoResponses(() => { throw new Error('network hiccup'); }),
+        [GOODS_PUBLISH_COMMIT_DETAIL.name]: {
+          success: true,
+          errorCode: 0,
+          result: {
+            id: 7003,
+            goods_name: 'Deco Check Tee',
+            cost_template_id: 3001,
+            galleries: [
+              { url: 'https://img.pddpic.com/c.jpg', type: 1 },
+              { url: 'https://img.pddpic.com/d1.jpg', type: 2 },
+              { url: 'https://img.pddpic.com/d2.jpg', type: 2 },
+            ],
+            sku: [{ multi_price: 1000, price: 2000, quantity_delta: 5 }],
+          },
+        },
+      }),
+    });
     const degraded = await makeDecoEditor(warnCtx.client).populateAndSaveDraft(baseArgs);
     assert.equal(degraded.saved.success, true);
     assert.ok(degraded.warnings.includes('detail_decoration_verification_unavailable'));
 
-    // Fatal auth/rate-limit/abort/timeout errors must propagate instead of degrading
+    const droppedDetailGalleryCtx = createTestCtx({
+      transport: makeSimpleTransport(decoResponses({
+        success: true,
+        errorCode: 0,
+        result: {
+          floor_list: [
+            { type: 'image', content_list: [{ img_url: 'https://img.pddpic.com/d1.jpg' }] },
+            { type: 'image', content_list: [{ img_url: 'https://img.pddpic.com/d2.jpg' }] },
+          ],
+        },
+      })),
+    });
+    await assert.rejects(
+      makeDecoEditor(droppedDetailGalleryCtx.client).populateAndSaveDraft(baseArgs),
+      (err) => err instanceof PddCliError
+        && err.code === 'E_BUSINESS'
+        && err.detail?.issues?.includes('detail_gallery_dropped'),
+    );
+
     for (const err of [
       new PddCliError({ code: 'E_AUTH_EXPIRED', message: 'auth expired', exitCode: ExitCodes.AUTH }),
       new PddCliError({ code: 'E_RATE_LIMIT', message: 'rate limit', exitCode: ExitCodes.RATE_LIMIT }),
@@ -720,64 +764,6 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     );
   });
 
-  it('API-first fails closed on SKU readback drop, price mismatch, and stock mismatch', async () => {
-    const cases = [
-      {
-        label: 'dropped SKU',
-        sku: [{ spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 10 }],
-        expectedIssue: 'sku_combination_count_mismatch',
-      },
-      {
-        label: 'group price mismatch',
-        sku: [
-          { spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1990, price: 3340, quantity_delta: 10 },
-          { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 0 },
-        ],
-        expectedIssue: 'sku_group_price_mismatch',
-      },
-      {
-        label: 'single price mismatch',
-        sku: [
-          { spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1790, price: 3990, quantity_delta: 10 },
-          { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 0 },
-        ],
-        expectedIssue: 'sku_single_price_mismatch',
-      },
-      {
-        label: 'stock mismatch',
-        sku: [
-          { spec: [{ spec_name: '黑色' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 10 },
-          { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1790, price: 3340, quantity_delta: 7 },
-        ],
-        expectedIssue: 'sku_stock_mismatch',
-      },
-    ];
-
-    for (const { label, sku, expectedIssue } of cases) {
-      const { transport, save } = await openDraftWithSizeChart();
-      transport.set(GOODS_PUBLISH_COMMIT_DETAIL.name, {
-        success: true,
-        errorCode: 0,
-        result: {
-          id: 208700604622,
-          goods_name: '纯棉儿童家居服套装',
-          cost_template_id: 545736332677433,
-          galleries: [{ url: 'https://img.pddpic.com/c-up-1.jpg', type: 1 }],
-          sku,
-          two_pieces_discount: 95,
-          size_spec_id: null,
-        },
-      });
-      await assert.rejects(
-        save(),
-        (err) => err instanceof PddCliError
-          && err.code === 'E_BUSINESS'
-          && err.detail?.issues?.includes(expectedIssue),
-        `expected ${label} to fail with ${expectedIssue}`,
-      );
-    }
-  });
-
   const categoryPath = {
     id: 15068,
     cat_id_1: 14966,
@@ -813,24 +799,16 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     assert.equal(transport.calls.length, 1);
   });
 
-  it('API-first fails closed on invalidQualification, category_not_open_to_mall, and pre-write payload guard without calling EDIT_DRAFT', async () => {
+  it('API-first fails closed on category_not_open_to_mall and pre-write payload guard without calling EDIT_DRAFT', async () => {
     const transport = createMemoryEndpointTransport({
       responses: {
-        [GOODS_PUBLISH_CATEGORY_DETAIL.name]: { success: true, errorCode: 0, result: { ...categoryPath, cat_qualification_detail: { inValid: true } } },
+        [GOODS_PUBLISH_CATEGORY_DETAIL.name]: { success: true, errorCode: 0, result: { ...categoryPath, cat_qualification_detail: { inValid: false } } },
+        [GOODS_PUBLISH_CATEGORY_IS_OPEN.name]: { success: true, errorCode: 0, result: { 15068: false } },
       },
     });
     const { client } = createTestCtx({ transport });
     const editor = createLiveMerchantDraftEditor({ endpoint: client, throttleEnabled: false });
 
-    await assert.rejects(
-      editor.openDraft({ catId: 15068, source: {}, page: {} }),
-      (err) => err instanceof PddCliError && err.detail?.issue === 'category_qualification_invalid',
-    );
-    assert.equal(transport.calls.length, 1);
-
-    transport.reset();
-    transport.set(GOODS_PUBLISH_CATEGORY_DETAIL.name, { success: true, errorCode: 0, result: { ...categoryPath, cat_qualification_detail: { inValid: false } } });
-    transport.set(GOODS_PUBLISH_CATEGORY_IS_OPEN.name, { success: true, errorCode: 0, result: { 15068: false } });
     await assert.rejects(
       editor.openDraft({ catId: 15068, source: {}, page: {} }),
       (err) => err instanceof PddCliError && err.detail?.issue === 'category_not_open_to_mall',

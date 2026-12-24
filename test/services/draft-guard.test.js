@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 import { ExitCodes, PddCliError } from '../../src/infra/errors.js';
-import { encodePropertyPlanOutbound } from '../../src/adapter/goods-publish/property-handlers.js';
 import {
   validateDraftEditPayload,
   prepareEditPayload,
@@ -111,6 +110,30 @@ function makeValidationOptions(overrides = {}) {
 
 describe('draft-guard', () => {
   describe('validateDraftEditPayload & prepareEditPayload', () => {
+    it.each([
+      [[null], 'gallery_invalid'],
+      [[{ type: 1, url: 42 }], 'gallery_invalid'],
+      [[{ type: 1, url: ' ' }], 'gallery_invalid'],
+      [[{ type: 2, url: 'D' }, { type: 2, url: 'E' }], 'carousel_gallery_dropped'],
+      [[{ type: 1, url: 'C' }, { type: 2, url: 'D' }, { type: 2, url: 'D' }], 'detail_gallery_mismatch'],
+      [[{ type: 1, url: 'C' }], 'detail_gallery_dropped'],
+    ])('checks typed media before and after edit (%j)', (gallery, issue) => {
+      const expectedGallery = [{ type: 1, url: 'C' }, { type: 2, url: 'D' }, { type: 2, url: 'E' }];
+      const body = makeValidEditBody({ gallery });
+      assert.deepEqual(validateDraftEditPayload(body, { expectedGallery }).issues, [issue]);
+      assert.throws(() => verifyDraftDetail(body, { expectedGallery }), (err) => {
+        assert.ok(err instanceof PddCliError);
+        assert.deepEqual(err.detail?.issues, [issue]);
+        return true;
+      });
+    });
+
+    it('retains multiplicity across signed URLs and allows shared carousel/detail images', () => {
+      const expectedGallery = [{ type: 1, url: 'A' }, { type: 2, url: 'A' }, { type: 2, url: 'A' }];
+      const gallery = expectedGallery.map(item => ({ ...item, url: 'A?sig=changed' }));
+      const result = verifyDraftDetail(makeValidEditBody({ gallery }), { expectedGallery });
+      assert.equal(result.ok, true);
+    });
     it('matches structured SKU values intact, ignoring parent names and numeric IDs', () => {
       const body = makeValidEditBody();
       const options = makeValidationOptions();
@@ -129,13 +152,11 @@ describe('draft-guard', () => {
       assert.equal(validateDraftEditPayload(body, options).ok, true);
     });
 
-    it('injects cost_template_id and accepts valid payload including enumerated vid-only match, cm normalization, and stock=0', () => {
+    it('accepts valid object payload including enumerated vid-only match, cm normalization, and stock=0, and rejects missing cost_template_id', () => {
       const body = makeValidEditBody();
-      delete body.cost_template_id;
-      const prepared = prepareEditPayload(JSON.stringify(body), {
+      const prepared = prepareEditPayload(body, {
         ...makeValidationOptions(),
         costTemplateId: 3001,
-        strictPayload: true,
       });
       assert.equal(prepared.body.cost_template_id, 3001);
       assert.equal(prepared.validation.ok, true);
@@ -149,15 +170,26 @@ describe('draft-guard', () => {
         sku_count: 2,
         sku_thumb_count: 2,
       });
+
+      const missingTemplate = makeValidEditBody();
+      delete missingTemplate.cost_template_id;
+      assert.throws(
+        () => prepareEditPayload(missingTemplate, {
+          ...makeValidationOptions(),
+          costTemplateId: 3001,
+        }),
+        (err) => err instanceof PddCliError
+          && err.code === 'E_BUSINESS'
+          && err.detail?.issues?.includes('no_cost_template'),
+      );
     });
 
     it('does not overwrite an existing mismatched cost_template_id in body and emits API-accurate hint', () => {
       const body = makeValidEditBody({ cost_template_id: 9999 });
       assert.throws(
-        () => prepareEditPayload(JSON.stringify(body), {
+        () => prepareEditPayload(body, {
           ...makeValidationOptions(),
           costTemplateId: 3001,
-          strictPayload: true,
         }),
         (err) => err instanceof PddCliError
           && err.code === 'E_BUSINESS'
@@ -294,37 +326,7 @@ describe('draft-guard', () => {
       assert.ok(checked.issues.includes('sku_combination_duplicate'));
     });
 
-    it('round-trips encodePropertyPlanOutbound across controlType 0, 1, and 18 and rejects unsupported controlType fail-closed', () => {
-      const fullPlan = [
-        ...makeValidPropertyPlan(),
-        {
-          templateModuleId: 8001,
-          templatePid: 671428,
-          pid: 16,
-          refPid: '3292',
-          name: '材质成分',
-          required: true,
-          important: false,
-          controlType: 18,
-          valueType: 0,
-          chooseMaxNum: 7,
-          values: [
-            { vid: 10571, value: '棉', tableValue: '95.5' },
-            { vid: 12962, value: '氨纶', tableValue: '4.5' },
-          ],
-        },
-      ];
-      const encodedProperties = encodePropertyPlanOutbound(fullPlan);
-      const checked = validateDraftEditPayload(
-        makeValidEditBody({ goods_properties: encodedProperties }),
-        makeValidationOptions({ expectedPropertyPlan: fullPlan }),
-      );
-      assert.equal(checked.ok, true);
-      assert.deepEqual(checked.issues, []);
-      assert.equal(checked.summary.goods_property_expected_value_count, 4);
-      assert.equal(checked.summary.goods_property_expected_enumerated_value_count, 3);
-      assert.equal(checked.summary.goods_property_matched_value_count, 4);
-
+    it('rejects unsupported controlType fail-closed', () => {
       const unsupportedCheck = validateDraftEditPayload(
         makeValidEditBody(),
         makeValidationOptions({
@@ -473,20 +475,20 @@ describe('draft-guard', () => {
     });
 
     it.each([
-      { label: 'empty string body', rawBody: '', expectedFragment: '为空' },
-      { label: 'null body', rawBody: null, expectedFragment: '为空' },
-      { label: 'malformed JSON with secret URL', rawBody: '{https://img.pddpic.com/secret.jpg?uin=RAW_SECRET', expectedFragment: '不是 JSON' },
-    ])('rejects $label with E_BUSINESS without leaking raw payload or URLs', ({ rawBody, expectedFragment }) => {
+      { label: 'empty string body', rawBody: '' },
+      { label: 'null body', rawBody: null },
+      { label: 'non-object string with secret URL', rawBody: '{https://img.pddpic.com/secret.jpg?uin=RAW_SECRET' },
+    ])('rejects $label with E_BUSINESS without leaking raw payload or URLs', ({ rawBody }) => {
       let caught;
       try {
-        prepareEditPayload(rawBody, { costTemplateId: 3001, strictPayload: true });
+        prepareEditPayload(rawBody, { costTemplateId: 3001 });
       } catch (err) {
         caught = err;
       }
       assert.ok(caught instanceof PddCliError);
       assert.equal(caught.code, 'E_BUSINESS');
       assert.equal(caught.exitCode, ExitCodes.BUSINESS);
-      assert.ok(caught.message.includes(expectedFragment));
+      assert.ok(caught.message.includes('为空或格式无效'));
       assert.equal(caught.message.includes('RAW_SECRET'), false);
       assert.equal(JSON.stringify(caught.detail).includes('RAW_SECRET'), false);
     });
@@ -495,7 +497,6 @@ describe('draft-guard', () => {
       { label: 'title_empty', patchBody: { goods_name: '   ' }, expectedIssue: 'title_empty' },
       { label: 'no_images', patchBody: { gallery: [] }, expectedIssue: 'no_images' },
       { label: 'no_cost_template', patchBody: { cost_template_id: '' }, patchOpts: { expectedCostTemplateId: null }, expectedIssue: 'no_cost_template' },
-      { label: 'cost_template_mismatch', patchBody: { cost_template_id: 9999 }, expectedIssue: 'cost_template_mismatch' },
       { label: 'full_count_discount_missing', patchBody: { two_pieces_discount: null }, expectedIssue: 'full_count_discount_missing' },
       { label: 'full_count_discount_mismatch', patchBody: { two_pieces_discount: 95 }, expectedIssue: 'full_count_discount_mismatch' },
       { label: 'no_skus', patchBody: { skus: [] }, expectedIssue: 'no_skus' },
@@ -609,10 +610,9 @@ describe('draft-guard', () => {
 
       let caught;
       try {
-        prepareEditPayload(JSON.stringify(body), {
+        prepareEditPayload(body, {
           ...opts,
           costTemplateId: body.cost_template_id,
-          strictPayload: true,
         });
       } catch (err) {
         caught = err;
@@ -633,27 +633,22 @@ describe('draft-guard', () => {
     it.each([
       {
         label: 'result wrapper',
-        response: { http_status: 200, http_ok: true, payload: { success: true, error_code: 1000000, result: { goods_name: 'Tee', cost_template_id: 3001, gallery: ['a'], two_pieces_discount: 88 } } },
+        response: { success: true, error_code: 1000000, result: { goods_name: 'Tee', cost_template_id: 3001, gallery: [{ type: 1, url: 'a' }], two_pieces_discount: 88 } },
         expectedPath: 'result',
       },
       {
         label: 'result.data wrapper',
-        response: { success: true, result: { data: { goodsName: 'Tee', costTemplateId: 3001, gallery: ['a'] } } },
+        response: { success: true, result: { data: { goodsName: 'Tee', costTemplateId: 3001, gallery: [{ type: 1, url: 'a' }] } } },
         expectedPath: 'result.data',
       },
       {
         label: 'data wrapper',
-        response: { data: { goods_name: 'Tee', cost_template_id: 3001, gallery: ['a'] } },
+        response: { data: { goods_name: 'Tee', cost_template_id: 3001, gallery: [{ type: 1, url: 'a' }] } },
         expectedPath: 'data',
       },
       {
-        label: 'data.result wrapper',
-        response: { data: { result: { goods_name: 'Tee', cost_template_id: 3001, gallery: ['a'] } } },
-        expectedPath: 'data.result',
-      },
-      {
         label: 'flat root object',
-        response: { goods_name: 'Tee', cost_template_id: 3001, gallery: ['a'] },
+        response: { goods_name: 'Tee', cost_template_id: 3001, gallery: [{ type: 1, url: 'a' }] },
         expectedPath: 'root',
       },
     ])('normalizes available draft detail shape ($label) and tolerates omitted two_pieces_discount', ({ response, expectedPath }) => {
@@ -665,7 +660,6 @@ describe('draft-guard', () => {
         goodsCommitId: '7001',
         expectedCostTemplateId: 3001,
         expectedFullCountDiscountRate: 0.88,
-        strictVerify: true,
       });
       assert.equal(verified.ok, true);
       assert.equal(verified.skipped, false);
@@ -697,34 +691,10 @@ describe('draft-guard', () => {
         goodsCommitId: '208700604622',
         expectedCostTemplateId: 545736332677433,
         expectedFullCountDiscountRate: 0.95,
-        strictVerify: true,
       });
       assert.equal(verified.ok, true);
       assert.deepEqual(verified.issues, []);
 
-      const flatNormalized = normalizeDraftDetailResponse({
-        goods_name: '纯棉儿童套装',
-        cost_template_id: 3001,
-        galleries: [{ url: 'https://img.pddpic.com/g1.jpg' }],
-      });
-      assert.equal(flatNormalized.available, true);
-      assert.equal(flatNormalized.observation.candidate_path, 'root');
-
-      assert.throws(
-        () => verifyDraftDetail({
-          success: true,
-          errorCode: 0,
-          result: { ...liveDetailResponse.result, galleries: [] },
-        }, {
-          goodsCommitId: '208700604622',
-          expectedCostTemplateId: 545736332677433,
-          expectedFullCountDiscountRate: 0.95,
-          strictVerify: true,
-        }),
-        (err) => err instanceof PddCliError && err.detail?.issues?.includes('no_images'),
-      );
-
-      // Mirrored galleries (10 type:1 + 10 type:2 with identical URLs) verify cleanly
       const mirroredGalleries = [
         ...Array.from({ length: 10 }, (_, idx) => ({ url: `https://img.pddpic.com/g-${idx}.jpg`, type: 1 })),
         ...Array.from({ length: 10 }, (_, idx) => ({ url: `https://img.pddpic.com/g-${idx}.jpg`, type: 2 })),
@@ -744,7 +714,6 @@ describe('draft-guard', () => {
         goodsCommitId: '208700604622',
         expectedCostTemplateId: 545736332677433,
         expectedFullCountDiscountRate: 0.95,
-        strictVerify: true,
       });
       assert.equal(mirroredVerified.ok, true);
       assert.deepEqual(mirroredVerified.issues, []);
@@ -752,18 +721,13 @@ describe('draft-guard', () => {
 
     it.each([
       {
-        label: 'HTTP failure',
-        response: { http_status: 500, http_ok: false, payload: { result: null } },
-        expectedReason: 'http_failure',
-      },
-      {
         label: 'business failure (success=false)',
-        response: { http_status: 200, http_ok: true, payload: { success: false, error_code: 40001, result: null } },
+        response: { success: false, error_code: 40001, result: null },
         expectedReason: 'business_failure',
       },
       {
         label: 'null result',
-        response: { http_status: 200, http_ok: true, payload: { success: true, error_code: 1000000, result: null } },
+        response: { success: true, error_code: 1000000, result: null },
         expectedReason: 'result_unavailable',
       },
       {
@@ -771,12 +735,11 @@ describe('draft-guard', () => {
         response: new Error('network timeout'),
         expectedReason: 'transport_error',
       },
-    ])('degrades $label to draft_verification_unavailable without false field-empty issues even under strictVerify', ({ response, expectedReason }) => {
+    ])('degrades $label to draft_verification_unavailable without false field-empty issues', ({ response, expectedReason }) => {
       const verified = verifyDraftDetail(response, {
         goodsCommitId: '7001',
         expectedCostTemplateId: 3001,
         expectedFullCountDiscountRate: 0.88,
-        strictVerify: true,
       });
       assert.equal(verified.ok, true);
       assert.equal(verified.skipped, true);
@@ -809,7 +772,7 @@ describe('draft-guard', () => {
       },
     ])('rethrows fatal readback error $label instead of degrading', ({ err, expectedExit }) => {
       assert.throws(
-        () => verifyDraftDetail(err, { goodsCommitId: '7001', strictVerify: true }),
+        () => verifyDraftDetail(err, { goodsCommitId: '7001' }),
         (caught) => caught instanceof PddCliError
           && caught.code === err.code
           && caught.exitCode === (expectedExit ?? err.exitCode),
@@ -821,7 +784,7 @@ describe('draft-guard', () => {
       controller.abort();
       const genericErr = new Error('aborted request');
       assert.throws(
-        () => verifyDraftDetail(genericErr, { signal: controller.signal, strictVerify: true }),
+        () => verifyDraftDetail(genericErr, { signal: controller.signal }),
         (caught) => caught === genericErr,
       );
     });
@@ -847,10 +810,9 @@ describe('draft-guard', () => {
             { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1850, price: 3500, quantity_delta: 0 },
           ],
         },
-      }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true });
+      }, { expectedCostTemplateId: 3001, expectedSkuPricing });
       assert.equal(matchedWithSpec.ok, true);
 
-      // Reordered SKUs without spec still pass when pricing/stock multiset matches
       const matchedWithoutSpec = verifyDraftDetail({
         success: true,
         errorCode: 0,
@@ -861,22 +823,21 @@ describe('draft-guard', () => {
             { multi_price: 1790, price: 3340, quantity_delta: 10 },
           ],
         },
-      }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true });
+      }, { expectedCostTemplateId: 3001, expectedSkuPricing });
       assert.equal(matchedWithoutSpec.ok, true);
 
-      // Dropped SKU fails with count mismatch
-      const dropped = verifyDraftDetail({
-        success: true,
-        errorCode: 0,
-        result: {
-          ...baseResult,
-          sku: [{ multi_price: 1790, price: 3340, quantity_delta: 10 }],
-        },
-      }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: false });
-      assert.equal(dropped.ok, false);
-      assert.ok(dropped.issues.includes('sku_combination_count_mismatch'));
+      assert.throws(
+        () => verifyDraftDetail({
+          success: true,
+          errorCode: 0,
+          result: {
+            ...baseResult,
+            sku: [{ multi_price: 1790, price: 3340, quantity_delta: 10 }],
+          },
+        }, { expectedCostTemplateId: 3001, expectedSkuPricing }),
+        (err) => err instanceof PddCliError && err.detail?.issues?.includes('sku_combination_count_mismatch'),
+      );
 
-      // Group price mismatch
       assert.throws(
         () => verifyDraftDetail({
           success: true,
@@ -888,11 +849,10 @@ describe('draft-guard', () => {
               { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1850, price: 3500, quantity_delta: 0 },
             ],
           },
-        }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true }),
+        }, { expectedCostTemplateId: 3001, expectedSkuPricing }),
         (err) => err instanceof PddCliError && err.detail?.issues?.includes('sku_group_price_mismatch'),
       );
 
-      // Single price mismatch
       assert.throws(
         () => verifyDraftDetail({
           success: true,
@@ -904,11 +864,10 @@ describe('draft-guard', () => {
               { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1850, price: 3500, quantity_delta: 0 },
             ],
           },
-        }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true }),
+        }, { expectedCostTemplateId: 3001, expectedSkuPricing }),
         (err) => err instanceof PddCliError && err.detail?.issues?.includes('sku_single_price_mismatch'),
       );
 
-      // Stock mismatch (including null not coercing to 0)
       assert.throws(
         () => verifyDraftDetail({
           success: true,
@@ -920,38 +879,37 @@ describe('draft-guard', () => {
               { spec: [{ spec_name: '雾霾蓝' }, { spec_name: '110' }], multi_price: 1850, price: 3500, quantity_delta: null },
             ],
           },
-        }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true }),
+        }, { expectedCostTemplateId: 3001, expectedSkuPricing }),
         (err) => err instanceof PddCliError && err.detail?.issues?.includes('sku_stock_mismatch'),
       );
 
-      // Omitted detail.sku is tolerated when not returned
       const withoutSkuField = verifyDraftDetail({
         success: true,
         errorCode: 0,
         result: baseResult,
-      }, { expectedCostTemplateId: 3001, expectedSkuPricing, strictVerify: true });
+      }, { expectedCostTemplateId: 3001, expectedSkuPricing });
       assert.equal(withoutSkuField.ok, true);
     });
 
     it.each([
       {
         label: 'confirmed title_empty',
-        detail: { goods_name: '', cost_template_id: 3001, gallery: ['a'] },
+        detail: { goods_name: '', cost_template_id: 3001, gallery: [{ type: 1, url: 'a' }] },
         expectedIssue: 'title_empty',
       },
       {
         label: 'confirmed no_cost_template',
-        detail: { goods_name: 'Tee', cost_template_id: null, gallery: ['a'] },
+        detail: { goods_name: 'Tee', cost_template_id: null, gallery: [{ type: 1, url: 'a' }] },
         expectedIssue: 'no_cost_template',
       },
       {
         label: 'confirmed cost_template_mismatch',
-        detail: { goods_name: 'Tee', cost_template_id: 9999, gallery: ['a'] },
+        detail: { goods_name: 'Tee', cost_template_id: 9999, gallery: [{ type: 1, url: 'a' }] },
         expectedIssue: 'cost_template_mismatch',
       },
       {
         label: 'confirmed full_count_discount_mismatch',
-        detail: { goods_name: 'Tee', cost_template_id: 3001, gallery: ['a'], two_pieces_discount: 95 },
+        detail: { goods_name: 'Tee', cost_template_id: 3001, gallery: [{ type: 1, url: 'a' }], two_pieces_discount: 95 },
         expectedIssue: 'full_count_discount_mismatch',
       },
       {
@@ -959,23 +917,13 @@ describe('draft-guard', () => {
         detail: { goods_name: 'Tee', cost_template_id: 3001, gallery: [] },
         expectedIssue: 'no_images',
       },
-    ])('rejects $label with E_BUSINESS under strictVerify', ({ detail, expectedIssue }) => {
+    ])('rejects $label with E_BUSINESS', ({ detail, expectedIssue }) => {
       const response = { success: true, error_code: 1000000, result: detail };
-      const nonStrict = verifyDraftDetail(response, {
-        goodsCommitId: '7001',
-        expectedCostTemplateId: 3001,
-        expectedFullCountDiscountRate: 0.88,
-        strictVerify: false,
-      });
-      assert.equal(nonStrict.ok, false);
-      assert.ok(nonStrict.issues.includes(expectedIssue));
-
       assert.throws(
         () => verifyDraftDetail(response, {
           goodsCommitId: '7001',
           expectedCostTemplateId: 3001,
           expectedFullCountDiscountRate: 0.88,
-          strictVerify: true,
         }),
         (err) => err instanceof PddCliError
           && err.code === 'E_BUSINESS'

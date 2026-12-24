@@ -35,23 +35,14 @@ import {
 import { SPEC_DIMENSION_ROLES } from './draft-contract.js';
 import { createWriteThrottle } from './write-throttle.js';
 import { validateExpectedProperties } from './property-handlers.js';
-import { mergeDynamicPropertyTemplate } from './property-template.js';
 import { assertNoLoginRedirect } from './risk-detector.js';
-
-const FATAL_READBACK_ERROR_CODES = new Set([
-  'E_AUTH_EXPIRED',
-  'E_RATE_LIMIT',
-  'E_ABORTED',
-  'E_TIMEOUT',
-]);
-
-function isFatalReadbackError(err, signal) {
-  return Boolean(
-    signal?.aborted
-    || err?.name === 'AbortError'
-    || FATAL_READBACK_ERROR_CODES.has(err?.code),
-  );
-}
+import {
+  buildMediaComparisonKey,
+  expectedSpecProperties,
+  isFatalReadError,
+  matchesSpecs,
+  sameEntries,
+} from './draft-integrity.js';
 
 function parsePositiveCatId(catId) {
   const numeric = Number(catId);
@@ -175,12 +166,13 @@ async function openApiMerchantDraft({
 
 async function verifySavedDecoration({
   draft,
-  expectedCount,
+  uploadedDetail,
   page,
   endpointCtx,
   signal,
   effectiveLog,
 }) {
+  const expectedCount = uploadedDetail.length;
   let queryResult;
   try {
     queryResult = await runEndpoint(
@@ -190,7 +182,7 @@ async function verifySavedDecoration({
       endpointCtx,
     );
   } catch (err) {
-    if (isFatalReadbackError(err, signal)) throw err;
+    if (isFatalReadError(err, signal)) throw err;
     effectiveLog.warn(
       { goodsCommitId: draft.goodsCommitId, expected_count: expectedCount },
       'goods-publish: detail decoration verification unavailable',
@@ -199,11 +191,15 @@ async function verifySavedDecoration({
   }
 
   const floorList = Array.isArray(queryResult?.floorList) ? queryResult.floorList : [];
-  const actualCount = floorList.length;
-  if (actualCount < expectedCount) {
+  const urls = floorList.map(floor => floor?.type === 'image' && Array.isArray(floor.content_list)
+    && floor.content_list.length === 1 ? floor.content_list[0]?.img_url : null);
+  const actualKeys = urls.map(buildMediaComparisonKey);
+  const actualCount = actualKeys.filter(Boolean).length;
+  const expectedKeys = uploadedDetail.map(item => buildMediaComparisonKey(item.url));
+  if (!sameEntries(expectedKeys, actualKeys, (value) => value)) {
     throw new PddCliError({
       code: 'E_BUSINESS',
-      message: '详情图保存后回查数量不足',
+      message: '详情图保存后回查的装修楼层与上传图片不一致',
       hint: '详情图楼层未被平台持久化，已阻止继续发布',
       detail: {
         issue: 'detail_decoration_verification_failed',
@@ -223,6 +219,7 @@ async function verifySavedDecoration({
 async function verifySavedApiDraft({
   draft,
   plan,
+  expectedGallery,
   page,
   endpointCtx,
   signal,
@@ -238,7 +235,7 @@ async function verifySavedApiDraft({
       endpointCtx,
     );
   } catch (err) {
-    if (isFatalReadbackError(err, signal)) throw err;
+    if (isFatalReadError(err, signal)) throw err;
     const verification = verify(err);
     effectiveLog.warn({ goodsCommitId: draft.goodsCommitId, ...verification?.observation }, 'goods-publish: API draft verification unavailable');
     return verification;
@@ -246,10 +243,11 @@ async function verifySavedApiDraft({
 
   const verification = verify(detailResp?.raw ?? detailResp?.detail ?? detailResp, {
     goodsCommitId: draft.goodsCommitId,
+    goodsId: draft.goodsId,
     expectedCostTemplateId: plan.costTemplateId,
     expectedFullCountDiscountRate: plan.fullCountDiscountRate,
     expectedSkuPricing: plan.pricingPlan?.skuPricing,
-    strictVerify: true,
+    expectedGallery,
   });
   if (verification?.skipped) {
     effectiveLog.warn({ goodsCommitId: draft.goodsCommitId, ...verification.observation }, 'goods-publish: API draft verification unavailable');
@@ -313,6 +311,90 @@ async function createDisabledSizeSpec({
   };
 }
 
+async function uploadDraftMedia({
+  plan,
+  page,
+  endpointCtx,
+  signal,
+  effectiveLog,
+  warnings,
+  uploadCarousel,
+  uploadDetail,
+  uploadSkuPreviews,
+}) {
+  const getSignature = ({ bucketTag }) => runEndpoint(
+    page,
+    GOODS_PUBLISH_UPLOAD_SIGNATURE,
+    { bucket_tag: bucketTag },
+    endpointCtx,
+  );
+  const mediaOpts = {
+    getSignature,
+    imageTransform: Boolean(plan.imageTransform),
+    signal,
+    log: effectiveLog,
+  };
+
+  const carouselResult = await uploadCarousel(plan.source.carousel, mediaOpts);
+  appendUniqueWarnings(warnings, carouselResult.warnings);
+
+  const hasSkuPreviews = Array.isArray(plan.skuPreviewPlan) && plan.skuPreviewPlan.length > 0;
+  const uploadedSkuPreviewPlan = hasSkuPreviews
+    ? await uploadSkuPreviews(plan.skuPreviewPlan, mediaOpts)
+    : [];
+
+  const hasDetailImgs = Array.isArray(plan.source.detailImgs) && plan.source.detailImgs.length > 0;
+  let uploadedDetail = [];
+  if (hasDetailImgs) {
+    const detailResult = await uploadDetail(plan.source.detailImgs, mediaOpts);
+    appendUniqueWarnings(warnings, detailResult.warnings);
+    uploadedDetail = detailResult.uploaded;
+    if (!Array.isArray(uploadedDetail) || !uploadedDetail.length
+      || uploadedDetail.some(item => !buildMediaComparisonKey(item?.url))) {
+      throw new PddCliError({
+        code: 'E_BUSINESS', message: '详情图上传结果缺少有效地址',
+        detail: { issue: 'detail_upload_invalid' }, exitCode: ExitCodes.BUSINESS,
+      });
+    }
+  }
+
+  return {
+    uploadedCarousel: carouselResult.uploaded,
+    uploadedDetail,
+    uploadedSkuPreviewPlan,
+    expectedGallery: [
+      ...carouselResult.uploaded.map(item => ({ type: 1, url: item?.url })),
+      ...uploadedDetail.map(item => ({ type: 2, url: item.url })),
+    ],
+  };
+}
+
+async function verifySavedTemplateProperties({
+  draft,
+  catId,
+  page,
+  endpointCtx,
+  convergedPlan,
+  expectedSpecs,
+}) {
+  if (!convergedPlan.plan.length && !expectedSpecs.length) return;
+  const { savedProperties } = await readDraftTemplate(page, { ...draft, catId }, endpointCtx);
+  const issues = new Set();
+  const counts = validateExpectedProperties(savedProperties.regular, convergedPlan.plan, issues);
+  if (!savedProperties.ok || !matchesSpecs(expectedSpecs, savedProperties.spec)) {
+    issues.add('spec_properties_mismatch');
+  }
+  if (issues.size) {
+    throw new PddCliError({
+      code: 'E_BUSINESS',
+      message: '草稿保存后回查的商品属性与发布计划不一致',
+      hint: '请检查草稿中的规格、预览图、商品属性和材质比例，已停止提交',
+      detail: { issue: 'saved_goods_property_mismatch', issues: [...issues], ...counts },
+      exitCode: ExitCodes.BUSINESS,
+    });
+  }
+}
+
 async function populateAndSaveApiMerchantDraft({
   draft,
   plan,
@@ -354,7 +436,6 @@ async function populateAndSaveApiMerchantDraft({
         payload,
         endpointCtx,
       ),
-      mergeTemplate: mergeDynamicPropertyTemplate,
     }),
     fillDependentProperties: async (addedPlan) => {
       latestPlanEntries = [...latestPlanEntries, ...(Array.isArray(addedPlan) ? addedPlan : [])];
@@ -371,34 +452,17 @@ async function populateAndSaveApiMerchantDraft({
     querySpecNameList: (params) => runEndpoint(page, GOODS_PUBLISH_QUERY_SPEC_NAME_LIST, params, endpointCtx),
   });
 
-  const getSignature = ({ bucketTag }) => runEndpoint(
-    page,
-    GOODS_PUBLISH_UPLOAD_SIGNATURE,
-    { bucket_tag: bucketTag },
-    endpointCtx,
-  );
-  const mediaOpts = {
-    getSignature,
-    imageTransform: Boolean(plan.imageTransform),
-    signal,
-    log: effectiveLog,
-  };
-
-  const carouselResult = await uploadCarousel(plan.source.carousel, mediaOpts);
-  appendUniqueWarnings(warnings, carouselResult.warnings);
-
   const hasSkuPreviews = Array.isArray(plan.skuPreviewPlan) && plan.skuPreviewPlan.length > 0;
-  const uploadedSkuPreviewPlan = hasSkuPreviews
-    ? await uploadSkuPreviews(plan.skuPreviewPlan, mediaOpts)
-    : [];
-
-  const hasDetailImgs = Array.isArray(plan.source.detailImgs) && plan.source.detailImgs.length > 0;
-  let uploadedDetail = [];
-  if (hasDetailImgs) {
-    const detailResult = await uploadDetail(plan.source.detailImgs, mediaOpts);
-    appendUniqueWarnings(warnings, detailResult.warnings);
-    uploadedDetail = detailResult.uploaded ?? [];
-  }
+  const {
+    uploadedCarousel,
+    uploadedDetail,
+    uploadedSkuPreviewPlan,
+    expectedGallery,
+  } = await uploadDraftMedia({
+    plan, page, endpointCtx, signal, effectiveLog, warnings,
+    uploadCarousel, uploadDetail, uploadSkuPreviews,
+  });
+  const expectedSpecs = expectedSpecProperties(specResolution.dimensions, uploadedSkuPreviewPlan);
 
   const sizeSpec = await createDisabledSizeSpec({
     catId,
@@ -419,7 +483,8 @@ async function populateAndSaveApiMerchantDraft({
     propertyPlan: convergedPlan.plan,
     template: convergedTemplate,
     specResolution,
-    uploadedCarousel: carouselResult.uploaded,
+    uploadedCarousel,
+    uploadedDetail,
     uploadedSkuPreviewPlan,
     sizeSpec,
   });
@@ -427,9 +492,10 @@ async function populateAndSaveApiMerchantDraft({
     costTemplateId: plan.costTemplateId,
     expectedSkuPricing: plan.pricingPlan?.skuPricing,
     expectedPropertyPlan: convergedPlan.plan,
+    expectedSpecs,
+    expectedGallery,
     expectedSkuPreviewPlan: hasSkuPreviews ? uploadedSkuPreviewPlan : undefined,
     expectedFullCountDiscountRate: plan.fullCountDiscountRate,
-    strictPayload: true,
   });
 
   await throttle.run('publish.save_draft', async () => {
@@ -446,20 +512,9 @@ async function populateAndSaveApiMerchantDraft({
     );
   }, signal);
 
-  if (convergedPlan.plan.length) {
-    const { savedProperties } = await readDraftTemplate(page, { ...draft, catId }, endpointCtx);
-    const issues = new Set();
-    const counts = validateExpectedProperties(savedProperties.regular, convergedPlan.plan, issues);
-    if (issues.size) {
-      throw new PddCliError({
-        code: 'E_BUSINESS',
-        message: '草稿保存后回查的商品属性与发布计划不一致',
-        hint: '请检查草稿中的商品属性和材质比例，已停止提交',
-        detail: { issue: 'saved_goods_property_mismatch', issues: [...issues], ...counts },
-        exitCode: ExitCodes.BUSINESS,
-      });
-    }
-  }
+  await verifySavedTemplateProperties({
+    draft, catId, page, endpointCtx, convergedPlan, expectedSpecs,
+  });
 
   if (uploadedDetail.length > 0) {
     const decorationFloorList = buildDecorationFloorList(uploadedDetail);
@@ -478,7 +533,7 @@ async function populateAndSaveApiMerchantDraft({
     }, signal);
     const decoVerification = await verifySavedDecoration({
       draft,
-      expectedCount: uploadedDetail.length,
+      uploadedDetail,
       page,
       endpointCtx,
       signal,
@@ -490,6 +545,7 @@ async function populateAndSaveApiMerchantDraft({
   const verification = await verifySavedApiDraft({
     draft,
     plan,
+    expectedGallery,
     page,
     endpointCtx,
     signal,
@@ -510,18 +566,19 @@ async function populateAndSaveApiMerchantDraft({
   };
 }
 
-async function submitMerchantDraft(draft, {
+export async function submitMerchantDraft(draft, {
   page,
   client,
   signal,
   deadlineAt,
   clock,
-  effectiveLog,
+  effectiveLog = getLogger(),
   throttle,
-  checkRisk,
+  checkRisk = assertNoLoginRedirect,
+  skipBeforeCheck = false,
 }) {
   throwIfAborted(signal);
-  await checkRisk(page, { phase: 'submit:before' });
+  if (!skipBeforeCheck) await checkRisk(page, { phase: 'submit:before' });
 
   const submitResult = await throttle.run('publish.submit', async () => {
     effectiveLog.info('goods-publish: Phase F — submitting goods');
@@ -564,8 +621,6 @@ export function createLiveMerchantDraftEditor(options = {}) {
     page: boundPage = null,
     clock,
     log = getLogger(),
-    // Pure-API publish runs on PDD_HOME, so check only URL login redirects here
-    // (DOM risk scanning belongs to consumer-side source-scraper.js).
     checkRisk = assertNoLoginRedirect,
     convergeDynamic = null,
     preparePayload = null,

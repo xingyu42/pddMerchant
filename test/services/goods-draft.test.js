@@ -14,11 +14,10 @@ import {
   deleteExistingDraft,
   getDraftDetailView,
   listDraftsView,
-  measureDraftTitleWidth,
   submitExistingDraft,
   updateExistingDraft,
 } from '../../src/services/goods-draft.js';
-import { createDraftFixtures } from '../fixtures/test-data.js';
+import { createDraftFixtures, createSevenSpecDraftFixtures } from '../fixtures/test-data.js';
 import { createMemoryEndpointTransport, createTestCtx } from '../helpers/test-ctx.js';
 
 function createDraftCtx(overrides = {}, { pageUrl = 'https://mms.pinduoduo.com/home/' } = {}) {
@@ -45,15 +44,144 @@ function createDraftCtx(overrides = {}, { pageUrl = 'https://mms.pinduoduo.com/h
 }
 
 describe('goods-draft service', () => {
-  it('measures title width with ASCII=1 and non-ASCII=2 matching real 1045974221952 rejection', () => {
-    assert.equal(measureDraftTitleWidth('abc123'), 6);
-    assert.equal(measureDraftTitleWidth('纯棉儿童家居服套装'), 18);
-    assert.equal(
-      measureDraftTitleWidth('【1963人收藏】女童睡衣套装2026新款保暖法兰绒休闲空调服家居服儿童珊瑚绒两件'),
-      74,
-    );
+  const detailKey = 'endpoints/goods.publish.commit_detail.json';
+  const templateKey = 'endpoints/goods.publish.template.json';
+  const update = { goodsId: '5001', commitId: '7001', title: '新标题', confirm: true };
+
+  function prepareUpdate(before, after = structuredClone(before)) {
+    const scenario = createDraftCtx(before);
+    after[detailKey].result.goods_name = update.title;
+    scenario.transport.queue(GOODS_PUBLISH_COMMIT_DETAIL.name, before[detailKey], after[detailKey]);
+    scenario.transport.queue(GOODS_PUBLISH_TEMPLATE.name, before[templateKey], after[templateKey]);
+    return scenario;
+  }
+
+  it('preserves all seven selections, six SKUs, material and both media types on a title edit', async () => {
+    const before = createSevenSpecDraftFixtures();
+    const after = structuredClone(before);
+    after[detailKey].result.sku.reverse();
+    after[detailKey].result.galleries[1].url += '?signature=changed';
+    const { ctx, transport } = prepareUpdate(before, after);
+    const result = await updateExistingDraft(ctx, update);
+    assert.equal(result.meta.xhr_count, 5);
+    assert.equal(result.data.result.verified, true);
+    const payload = transport.calls.find(call => call.spec === GOODS_PUBLISH_EDIT_DRAFT).payload;
+    assert.equal(payload.skus.length, 6);
+    assert.deepEqual(payload.gallery, before[detailKey].result.galleries.map(item => ({
+      ...item, file_id: null, width: item.width ?? 0, height: item.height ?? 0,
+    })));
+    assert.deepEqual(payload.goods_properties[1].table_info_dto, { table_value_list: [{ value: '100', unit: '%' }] });
+    const rows = before[templateKey].result.spec_module.properties.flatMap(prop => prop.goods_properties);
+    assert.equal(rows.length, 7);
+    assert.equal(payload.goods_properties.length, 9);
+    rows.forEach((row, index) => {
+      assert.deepEqual(Object.keys(row), ['p_unit', 'vid', 'v_value', 'ref_pid', 'parent_spec_id', 'spec_id', 'note', 'img_url', 'group_vo']);
+      assert.deepEqual(payload.goods_properties[index + 2], {
+        template_module_id: 92014, template_pid: index ? 671127 : 671126, pid: index ? 251 : 232,
+        ref_pid: row.ref_pid, vid: row.vid, value: row.v_value, value_unit: row.p_unit,
+        parent_spec_id: row.parent_spec_id, spec_id: row.spec_id, note: row.note,
+        img_url: row.img_url, group_id: row.group_vo.id,
+      });
+    });
   });
 
+  it.each([
+    ['missing size', ({ sizes }) => sizes.pop(), 'spec_properties_dropped'],
+    ['substituted size', ({ sizes }) => { sizes[5] = sizes[0]; }, 'spec_properties_missing'],
+    ['preview', ({ color }) => { color.img_url = ''; }, 'spec_properties_mismatch'],
+    ['note', ({ sizes }) => { sizes[0].note = ''; }, 'spec_properties_mismatch'],
+    ['vid', ({ regular }) => { regular[0].goods_properties[0].vid++; }, 'regular_properties_mismatch'],
+    ['material', ({ regular }) => { regular[1].goods_properties[0].table_info_vo.table_value_list[0].value = '90'; }, 'regular_properties_mismatch'],
+    ['price', ({ sku }) => { sku[0].price++; }, 'sku_content_mismatch'],
+    ['combination', ({ sku }) => { sku[2].spec = sku[0].spec; }, 'sku_content_mismatch'],
+    ['duplicate detail', ({ galleries }) => { galleries[2] = galleries[1]; }, 'detail_gallery_mismatch'],
+    ['missing carousel', ({ galleries }) => galleries.shift(), 'carousel_gallery_dropped'],
+    ['invalid url', ({ galleries }) => { galleries[1].url = {}; }, 'gallery_invalid'],
+  ])('rejects readback corruption of %s', async (_label, change, issue) => {
+    const before = createSevenSpecDraftFixtures();
+    const after = structuredClone(before);
+    const template = after[templateKey].result;
+    const [color, size] = template.spec_module.properties;
+    change({ ...after[detailKey].result, regular: template.modules[0].propertys,
+      color: color.goods_properties[0], sizes: size.goods_properties });
+    const { ctx, transport } = prepareUpdate(before, after);
+    await assert.rejects(updateExistingDraft(ctx, update), err => {
+      assert.equal(err.code, 'E_BUSINESS');
+      assert.deepEqual(err.detail.issues, [issue]);
+      assert.equal(err.xhrCount, 5);
+      assert.equal(err.xhrCount, transport.calls.length);
+      assert.ok(!JSON.stringify(err.detail).includes('pddpic'));
+      return true;
+    });
+  });
+
+  it.each([
+    ['parent_id', (d) => { delete d.sku[0].spec[0].parent_id; }],
+    ['empty spec', (d) => { d.sku[0].spec = []; }],
+    ['module id', (_, t) => { delete t.spec_module.id; }],
+    ['single size', (_, t) => t.spec_module.properties[1].goods_properties.pop()],
+    ['custom only', (_, t, p) => { p.custom_goods_properties = p.goods_properties; delete p.goods_properties; }],
+    ['conflicting custom', (_, t, p) => { p.custom_goods_properties = [{ ...p.goods_properties[0], note: 'x' }]; }],
+    ['duplicate custom', (_, t, p) => { p.custom_goods_properties = [p.goods_properties[0], p.goods_properties[0]]; }],
+    ['unknown custom', (_, t, p) => { p.custom_goods_properties = { other: 1 }; }],
+    ['unknown mirrored field', (_, t, p) => {
+      p.goods_properties[0].extra = 'unmapped';
+      p.custom_goods_properties = [p.goods_properties[0]];
+    }],
+    ['file id', d => { d.galleries[0].file_id = '123'; }],
+    ['empty url', d => { d.galleries[1].url = ' '; }],
+  ])('blocks unsafe %s before edit', async (_label, change) => {
+    const before = createSevenSpecDraftFixtures();
+    const template = before[templateKey].result;
+    change(before[detailKey].result, template, template.spec_module.properties[1]);
+    const { ctx, transport } = createDraftCtx(before);
+    await assert.rejects(updateExistingDraft(ctx, update), { code: 'E_BUSINESS', xhrCount: 2 });
+    assert.equal(transport.calls.some(call => call.spec === GOODS_PUBLISH_EDIT_DRAFT), false);
+  });
+
+  it('blocks unsupported gallery types before edit', async () => {
+    for (const type of [6, 9, '', false, -1, 0, 1.5, 'NaN']) {
+      const before = createSevenSpecDraftFixtures();
+      before[detailKey].result.galleries[1].type = type;
+      const { ctx, transport } = createDraftCtx(before);
+      await assert.rejects(updateExistingDraft(ctx, update), { code: 'E_BUSINESS', xhrCount: 2 });
+      assert.equal(transport.calls.some(call => call.spec === GOODS_PUBLISH_EDIT_DRAFT), false);
+    }
+  });
+
+  it('allows a covered custom mirror and null carousel type', async () => {
+    const before = createDraftFixtures();
+    const color = before[templateKey].result.spec_module.properties[0];
+    color.custom_goods_properties = structuredClone(color.goods_properties);
+    before[detailKey].result.galleries[0].type = null;
+    const { ctx, transport } = prepareUpdate(before);
+    await updateExistingDraft(ctx, update);
+    assert.equal(transport.calls.find(call => call.spec === GOODS_PUBLISH_EDIT_DRAFT).payload.goods_properties.length, 3);
+  });
+
+  it('allows an ordinary single SKU without specifications', async () => {
+    const before = createDraftFixtures();
+    delete before[templateKey].result.spec_module;
+    const detail = before[detailKey].result;
+    detail.sku[0].spec = [];
+    delete detail.size_parent_spec_id;
+    delete detail.size_spec_id;
+    const result = await updateExistingDraft(prepareUpdate(before).ctx, update);
+    assert.equal(result.data.result.verified, true);
+  });
+
+  it.each(['goods_id', 'goods_commit_id', 'id'])('checks target %s before and after edit', async field => {
+    for (const stage of ['before', 'after']) {
+      const before = createDraftFixtures();
+      const after = structuredClone(before);
+      (stage === 'before' ? before : after)[detailKey].result[field] = 999;
+      const { ctx, transport } = prepareUpdate(before, after);
+      await assert.rejects(updateExistingDraft(ctx, update), {
+        code: 'E_BUSINESS', xhrCount: stage === 'before' ? 1 : 4, detail: { issue: 'draft_target_mismatch' },
+      });
+      assert.equal(transport.calls.some(call => call.spec === GOODS_PUBLISH_EDIT_DRAFT), stage === 'after');
+    }
+  });
   it('lists drafts and strips raw image URLs', async () => {
     const { ctx } = createDraftCtx();
     const res = await listDraftsView(ctx, { page: 1, size: 10 });
@@ -128,6 +256,7 @@ describe('goods-draft service', () => {
         (err) => err instanceof PddCliError
           && err.code === 'E_BUSINESS'
           && err.detail?.issue === 'title_too_long'
+          && err.xhrCount === 1
           && err.detail?.title_width === 74,
       );
     }
@@ -136,9 +265,51 @@ describe('goods-draft service', () => {
     const loginRedirect = createDraftCtx({}, { pageUrl: 'https://mms.pinduoduo.com/login/' });
     await assert.rejects(
       () => submitExistingDraft(loginRedirect.ctx, { goodsId: '5001', commitId: '7001', confirm: true }),
-      { code: 'E_AUTH_EXPIRED' },
+      { code: 'E_AUTH_EXPIRED', xhrCount: 1 },
     );
     assert.equal(loginRedirect.transport.calls.filter((c) => c.spec === GOODS_PUBLISH_SUBMIT).length, 0);
+  });
+
+  it('counts only detail when the throttle cancels before submission', async () => {
+    const { ctx, transport } = createDraftCtx();
+    ctx.runtime.mode = 'live';
+    ctx.runtime.clock.sleep = async () => { throw new PddCliError({ code: 'E_ABORTED', message: 'cancelled' }); };
+    await assert.rejects(submitExistingDraft(ctx, update), { code: 'E_ABORTED', xhrCount: 1 });
+    assert.deepEqual(transport.calls.map(call => call.spec), [GOODS_PUBLISH_COMMIT_DETAIL]);
+  });
+
+  it('excludes an aborted endpoint limiter wait and counts retries actually sent', async () => {
+    const { ctx, transport } = createDraftCtx();
+    const limiter = {
+      async acquire(name) {
+        if (name === GOODS_PUBLISH_SUBMIT.name) throw new PddCliError({ code: 'E_ABORTED', message: 'cancelled' });
+        return { waitMs: 0 };
+      },
+    };
+    ctx.client = createTestCtx({ transport, limiter, clock: ctx.runtime.clock }).client;
+    transport.queue(GOODS_PUBLISH_COMMIT_DETAIL.name, { status: 429, raw: {} });
+    await assert.rejects(submitExistingDraft(ctx, update), { code: 'E_ABORTED', xhrCount: 2 });
+    assert.deepEqual(transport.calls.map(call => call.spec), [GOODS_PUBLISH_COMMIT_DETAIL, GOODS_PUBLISH_COMMIT_DETAIL]);
+  });
+
+  it.each([[GOODS_PUBLISH_COMMIT_DETAIL, 4], [GOODS_PUBLISH_TEMPLATE, 5]])(
+    'counts failed post-edit readback at $0.name', async (endpoint, count) => {
+      const { ctx, transport } = createDraftCtx();
+      transport.queue(endpoint.name, transport.responses[endpoint.name],
+        new PddCliError({ code: 'E_NETWORK', message: 'readback failed' }));
+      await assert.rejects(updateExistingDraft(ctx, update), { code: 'E_NETWORK', xhrCount: count });
+      assert.equal(transport.calls.length, count);
+    },
+  );
+
+  it('counts the sent request on post-submit login redirect', async () => {
+    const { ctx, transport } = createDraftCtx();
+    transport.set(GOODS_PUBLISH_SUBMIT.name, () => {
+      ctx.page.url = () => 'https://mms.pinduoduo.com/login';
+      return { success: true };
+    });
+    await assert.rejects(submitExistingDraft(ctx, update), err => err.code === 'E_AUTH_EXPIRED'
+      && err.detail.submit_request_sent && err.xhrCount === 2 && err.xhrCount === transport.calls.length);
   });
 
   it('submits and deletes only when --confirm is set', async () => {
@@ -171,16 +342,11 @@ describe('goods-draft service', () => {
     const { ctx, transport } = createDraftCtx();
     const nextTitle = '女童睡衣套装2026新款保暖法兰绒家居服';
     const baseDetail = createDraftFixtures()['endpoints/goods.publish.commit_detail.json'];
-    transport.set(GOODS_PUBLISH_COMMIT_DETAIL.name, (params, callIndex) => {
-      const calls = transport.calls.filter((c) => c.spec === GOODS_PUBLISH_COMMIT_DETAIL).length;
-      if (calls >= 2) {
-        return {
-          ...baseDetail,
-          result: { ...baseDetail.result, goods_name: nextTitle, cost_template_id: 3002 },
-        };
-      }
-      return baseDetail;
-    });
+    const updatedDetail = {
+      ...baseDetail,
+      result: { ...baseDetail.result, goods_name: nextTitle, cost_template_id: 3002 },
+    };
+    transport.queue(GOODS_PUBLISH_COMMIT_DETAIL.name, baseDetail, baseDetail, updatedDetail);
 
     const dry = await updateExistingDraft(ctx, {
       goodsId: '5001',
@@ -211,15 +377,44 @@ describe('goods-draft service', () => {
     assert.equal(editPayload.size_spec_id, 366250692);
     assert.equal(editPayload.size_parent_spec_id, 1445193069);
     assert.equal(editPayload.market_price_in_yuan, '59.00');
-    assert.equal(editPayload.gallery.length, 1);
+    assert.equal(editPayload.gallery.length, 2);
     assert.equal(editPayload.gallery[0].type, 1);
-    assert.equal(editPayload.goods_properties.length, 1);
+    assert.equal(editPayload.gallery[1].type, 2);
+    assert.equal(editPayload.goods_properties.length, 3);
     assert.equal(editPayload.goods_properties[0].vid, 10364);
+    assert.deepEqual(editPayload.goods_properties[1], {
+      template_module_id: 92014,
+      template_pid: 671126,
+      pid: 232,
+      ref_pid: 843,
+      vid: 60493,
+      value: '黄色',
+      value_unit: '',
+      parent_spec_id: 8640,
+      spec_id: 49755,
+      note: '',
+      img_url: 'https://img.pddpic.com/SYN-PRIVATE-S1.jpg',
+      group_id: 5,
+    });
+    assert.deepEqual(editPayload.goods_properties[2], {
+      template_module_id: 92014,
+      template_pid: 671127,
+      pid: 251,
+      ref_pid: 951,
+      vid: 73596,
+      value: '90',
+      value_unit: '',
+      parent_spec_id: 1445193069,
+      spec_id: 1445166768,
+      note: '',
+      img_url: '',
+      group_id: 15,
+    });
     assert.equal(editPayload.skus[0].price_in_yuan, '48.80');
     assert.equal(editPayload.skus[0].multi_price_in_yuan, '44.40');
     assert.equal(editPayload.groups.community_group_buying, 0);
     assert.equal(transport.calls.filter((c) => c.spec === GOODS_PUBLISH_COST_TEMPLATE_LIST).length, 1);
-    assert.equal(transport.calls.filter((c) => c.spec === GOODS_PUBLISH_TEMPLATE).length, 1);
+    assert.equal(transport.calls.filter((c) => c.spec === GOODS_PUBLISH_TEMPLATE).length, 2);
     assert.equal(transport.calls.filter((c) => c.spec === GOODS_DRAFT_LIST).length, 0);
   });
 

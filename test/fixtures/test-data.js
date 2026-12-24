@@ -634,6 +634,45 @@ export function createSyntheticPublishTemplate(properties = [
   };
 }
 
+export function createPublishReadbackFixtures() {
+  const initial = createSyntheticPublishTemplate();
+  const values = [
+    { vid: 31, value: '白色', spec_id: 41, group: { id: 1, name: '白系' } },
+    { vid: 32, value: '黑色', spec_id: 42, group: { id: 2, name: '黑系' } },
+  ];
+  initial.spec_module = { id: 92008, properties: [{
+    id: 671071, pid: 232, ref_pid: 843, name_alias: '颜色', spec_id: 8640, values,
+  }] };
+  const saved = structuredClone(initial);
+  saved.modules[0].propertys[0].goods_properties = [{ vid: 10011, v_value: '棉' }];
+  saved.modules[0].propertys.push({
+    ...createSyntheticPublishProperty(1002, 2002, '102', '材质', ['棉']),
+    goods_properties: [{ vid: 10021, v_value: '棉' }],
+  });
+  saved.spec_module.properties[0].goods_properties = values.map((entry, index) => ({
+    p_unit: '', vid: entry.vid, v_value: entry.value, ref_pid: 843, parent_spec_id: 8640,
+    spec_id: entry.spec_id, note: '', img_url: `https://img.pddpic.com/fixture-uploaded-${index + 1}.jpg`,
+    group_vo: entry.group,
+  }));
+  return createPublishFixtures({
+    'endpoints/goods.publish.template.json': { __sequence: [success(initial), success(saved)] },
+    'endpoints/goods.publish.commit_detail.json': success({
+      id: 7001, goods_id: 5001, goods_name: 'Synthetic Cotton Tee', cost_template_id: 3002,
+      galleries: [
+        { type: 1, url: 'https://img.pddpic.com/carousel-1.jpg' },
+        { type: 2, url: 'https://img.pddpic.com/detail-1.jpg' },
+      ],
+      sku: [
+        { spec: [{ spec_name: '白色' }], multi_price: 1470, price: 2580, quantity_delta: 10 },
+        { spec: [{ spec_name: '黑色' }], multi_price: 1600, price: 2800, quantity_delta: 0 },
+      ],
+    }),
+    'endpoints/goods.publish.query_decoration.json': success({
+      floor_list: [{ type: 'image', content_list: [{ img_url: 'https://img.pddpic.com/detail-1.jpg' }] }],
+    }),
+  });
+}
+
 export function createPublishFixtures(overrides = {}) {
   return {
     'goods-publish/source.json': createSyntheticPublishSource(),
@@ -902,6 +941,110 @@ export function createOrderTrackFixtures({
   };
 }
 
+export function createSampleRawPublishTemplate({ includeGoodsProperties = true } = {}) {
+  const fabric = {
+    id: 671401,
+    pid: 7,
+    ref_pid: 321,
+    name_alias: '重要 面料俗称',
+    required: true,
+    is_important: true,
+    control_type: 1,
+    value_type: 0,
+    choose_max_num: 1,
+    values: { content: [{ vid: 100, value: '棉' }] },
+  };
+  const ingredients = {
+    id: 671428,
+    pid: 16,
+    ref_pid: 3292,
+    name_alias: '材质成分',
+    required: true,
+    is_important: false,
+    control_type: 18,
+    value_type: 0,
+    choose_max_num: 7,
+    values: { content: [{ vid: 10571, value: '棉' }] },
+  };
+  const color = {
+    id: 671071,
+    pid: 232,
+    ref_pid: 843,
+    name_alias: '颜色分类',
+    spec_id: 8640,
+    required: true,
+    choose_max_num: 50,
+    values: [{ vid: 5001, value: '黑色', spec_id: 49751, group: { id: 1, name: '黑系' } }],
+  };
+  const size = {
+    id: 671072,
+    pid: 251,
+    ref_pid: 951,
+    name_alias: '参考分类',
+    spec_id: 1445193069,
+    required: true,
+    choose_max_num: 50,
+    values: [{ vid: 6001, value: '110', spec_id: 1445179317, group: { id: 15, name: '身高' } }],
+  };
+  if (includeGoodsProperties) {
+    fabric.goods_properties = [{
+      template_module_id: 92007, template_pid: 671401, pid: 7, ref_pid: 321, vid: 100, v_value: '棉',
+    }];
+    ingredients.goods_properties = [{
+      template_module_id: 92007, template_pid: 671428, pid: 16, ref_pid: 3292, vid: 10571, v_value: '棉',
+      table_info_vo: { table_value_list: [{ value: '100', unit: '%' }] },
+    }];
+    color.goods_properties = [{
+      p_unit: '', vid: 5001, v_value: '黑色', ref_pid: 843, parent_spec_id: 8640, spec_id: 49751,
+      note: '', img_url: 'https://img.pddpic.com/black-preview.jpg', group_vo: { id: 1, name: '黑系' },
+    }];
+    size.goods_properties = [{
+      p_unit: 'cm', vid: 6001, v_value: '110', ref_pid: 951, parent_spec_id: 1445193069, spec_id: 1445179317,
+      note: '身高', img_url: '', group_vo: { id: 15, name: '身高' },
+    }];
+  }
+  return {
+    success: true,
+    errorCode: 0,
+    result: {
+      id: 63525,
+      modules: [{ id: 92007, propertys: [fabric, ingredients] }],
+      spec_module: { id: 92008, properties: [color, size] },
+    },
+  };
+}
+
+export function createSevenSpecDraftFixtures() {
+  const fixtures = createDraftFixtures();
+  const detail = fixtures['endpoints/goods.publish.commit_detail.json'].result;
+  const template = fixtures['endpoints/goods.publish.template.json'].result;
+  const [color, size] = template.spec_module.properties;
+  color.goods_properties[0].note = '浅色';
+  const sizes = [
+    [90, 73596, 1445166768], [100, 73598, 1445174379], [110, 73600, 1445179317],
+    [120, 73602, 1445167724], [130, 73604, 1445193071], [140, 73606, 1445161944],
+  ];
+  size.values = sizes.map(([value, vid, spec_id]) => ({
+    vid, value: String(value), spec_id, group: { id: 15, name: '身高' },
+  }));
+  size.goods_properties = sizes.map(([value, vid, spec_id]) => ({
+    p_unit: 'cm', vid, v_value: String(value), ref_pid: 951, parent_spec_id: 1445193069,
+    spec_id, note: '身高', img_url: '', group_vo: { id: 15, name: '身高' },
+  }));
+  const base = detail.sku[0];
+  detail.sku = sizes.map(([value, , specId], index) => ({
+    ...base, id: 9001 + index, quantity_delta: 10 + index,
+    spec: [{ ...base.spec[0] }, { ...base.spec[1], spec_id: specId, spec_name: String(value) }],
+  }));
+  detail.galleries.push({ type: 2, url: 'https://img.pddpic.com/SYN-PRIVATE-D2.jpg', width: 750, height: 1000 });
+  template.modules[0].propertys.push({
+    id: 671428, pid: 16, ref_pid: 3292, name_alias: '材质成分', control_type: 18,
+    values: { content: [{ vid: 10571, value: '棉' }] },
+    goods_properties: [{ vid: 10571, v_value: '棉', table_info_vo: { table_value_list: [{ value: '100', unit: '%' }] } }],
+  });
+  return fixtures;
+}
+
 export function createDraftFixtures(overrides = {}) {
   const goodsId = 5001;
   const commitId = 7001;
@@ -1030,6 +1173,57 @@ export function createDraftFixtures(overrides = {}) {
             ],
           },
         ],
+        spec_module: {
+          id: 92014,
+          properties: [
+            {
+              id: 671126,
+              pid: 232,
+              ref_pid: 843,
+              name_alias: '颜色分类',
+              spec_id: 8640,
+              required: true,
+              choose_max_num: 50,
+              values: [{ vid: 60493, value: '黄色', spec_id: 49755, group: { id: 5, name: '黄色系' } }],
+              goods_properties: [
+                {
+                  p_unit: '',
+                  vid: 60493,
+                  v_value: '黄色',
+                  ref_pid: 843,
+                  parent_spec_id: 8640,
+                  spec_id: 49755,
+                  note: '',
+                  img_url: 'https://img.pddpic.com/SYN-PRIVATE-S1.jpg',
+                  group_vo: { id: 5, name: '黄色系' },
+                },
+              ],
+            },
+            {
+              id: 671127,
+              pid: 251,
+              ref_pid: 951,
+              name_alias: '参考分类',
+              spec_id: 1445193069,
+              required: true,
+              choose_max_num: 50,
+              values: [{ vid: 73596, value: '90', spec_id: 1445166768, group: { id: 15, name: '身高' } }],
+              goods_properties: [
+                {
+                  p_unit: '',
+                  vid: 73596,
+                  v_value: '90',
+                  ref_pid: 951,
+                  parent_spec_id: 1445193069,
+                  spec_id: 1445166768,
+                  note: '',
+                  img_url: '',
+                  group_vo: { id: 15, name: '身高' },
+                },
+              ],
+            },
+          ],
+        },
       },
     },
     'endpoints/goods.publish.cost_template_list.json': {

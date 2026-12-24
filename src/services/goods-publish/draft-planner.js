@@ -1,15 +1,17 @@
 import { PddCliError, ExitCodes } from '../../infra/errors.js';
 import { parseYuanToFen } from '../../infra/units.js';
+import { buildMediaComparisonKey } from '../../adapter/goods-publish/draft-integrity.js';
 import {
   checkDiscountRateValue,
+  parseNonNegativeInt,
+  parsePositiveInt,
   validateFullCountDiscountRate,
 } from '../../adapter/goods-publish/draft-contract.js';
 import {
   normalizeTemplatePropertyName,
   normalizeGoodsPropertyTemplate,
-  mergeDynamicPropertyTemplate,
 } from '../../adapter/goods-publish/property-template.js';
-import { getPropertyHandler } from '../../adapter/goods-publish/property-handlers.js';
+import { getPropertyHandler, PROPERTY_NAME_ALIASES } from '../../adapter/goods-publish/property-handlers.js';
 import {
   buildSkuPreviewPlan,
   normalizeSourceGoodsProperties,
@@ -17,9 +19,6 @@ import {
 
 const MAX_DYNAMIC_PROPERTY_ROUNDS = 5;
 const MAX_DIAGNOSTIC_NAMES = 20;
-const PROPERTY_NAME_ALIASES = new Map([
-  ['面料/材质', ['面料俗称', '材质', '材质成分']],
-]);
 
 const PRICING_DEFAULTS = Object.freeze({
   maxSkuRatio: 5,
@@ -27,21 +26,10 @@ const PRICING_DEFAULTS = Object.freeze({
 });
 
 function parsePositiveIntegerCents(explicitValue, yuanCandidates) {
-  if (explicitValue != null) {
-    if (typeof explicitValue === 'string' && !/^\d+$/.test(explicitValue.trim())) return null;
-    const cents = Number(explicitValue);
-    return Number.isSafeInteger(cents) && cents > 0 ? cents : null;
-  }
+  if (explicitValue != null) return parsePositiveInt(explicitValue);
   const yuan = yuanCandidates.find((value) => value != null);
   const cents = parseYuanToFen(yuan);
   return cents != null && cents > 0 ? cents : null;
-}
-
-function parseNonNegativeStock(value) {
-  if (value == null) return null;
-  if (typeof value === 'string' && !/^\d+$/.test(value.trim())) return null;
-  const stock = Number(value);
-  return Number.isSafeInteger(stock) && stock >= 0 ? stock : null;
 }
 
 function buildSingleSkuPricing(sku, warnings) {
@@ -53,7 +41,7 @@ function buildSingleSkuPricing(sku, warnings) {
     sku?.sourceNormalPriceCents,
     [sku?.normalPrice, sku?.normal_price],
   );
-  const stock = parseNonNegativeStock(sku?.stock ?? sku?.quantity ?? sku?.inventory);
+  const stock = parseNonNegativeInt(sku?.stock ?? sku?.quantity ?? sku?.inventory);
   if (sourcePriceCents == null) warnings.push('source_price_invalid');
   if (sourceNormalPriceCents == null) warnings.push('source_normal_price_invalid');
   if (stock == null) warnings.push('source_stock_missing');
@@ -206,22 +194,6 @@ export function validatePricingPlan(plan, constraints = {}) {
   return { ok: errors.length === 0, errors, warnings };
 }
 
-export function buildMediaComparisonKey(rawUrl) {
-  if (typeof rawUrl !== 'string') return '';
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return '';
-  const candidate = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return `${parsed.origin}${parsed.pathname}`;
-    }
-    return candidate.split('#', 1)[0].split('?', 1)[0];
-  } catch {
-    return trimmed.split('#', 1)[0].split('?', 1)[0];
-  }
-}
-
 function dedupeMediaKeys(urls) {
   if (!Array.isArray(urls)) return [];
   const seen = new Set();
@@ -352,17 +324,6 @@ function propertyCandidates(sourceProperty, templateProperties) {
   return [...new Map(candidates.map((item) => [String(item.templatePid), item])).values()];
 }
 
-function criticalPropertyIssue(property) {
-  if (property.required) return 'required_property_unmapped';
-  return null;
-}
-
-function recordUnmappedCritical(property, unmappedRequiredNames) {
-  const name = normalizeTemplatePropertyName(property?.name);
-  if (!name) return;
-  if (property.required) unmappedRequiredNames.add(name);
-}
-
 function recordUnmappedImportant(property, unmappedImportantNames) {
   if (!property?.important) return;
   const name = normalizeTemplatePropertyName(property.name);
@@ -414,12 +375,12 @@ function collectDirectTargetPids(sourceProperties, templateProperties) {
   return directTargetPids;
 }
 
-function recordCriticalPropertyGap(state, templateProperty, handler) {
-  const issue = criticalPropertyIssue(templateProperty);
-  if (!issue) return false;
-  state.issues.add(issue);
+function recordRequiredPropertyGap(state, templateProperty, handler) {
+  if (!templateProperty.required) return false;
+  state.issues.add('required_property_unmapped');
   if (!handler.supported) state.issues.add('unsupported_control_type');
-  recordUnmappedCritical(templateProperty, state.unmappedRequiredNames);
+  const name = normalizeTemplatePropertyName(templateProperty.name);
+  if (name) state.unmappedRequiredNames.add(name);
   return true;
 }
 
@@ -441,7 +402,7 @@ function mapSourcePropertyToPlan(state, sourceProperty, templateProperties, dire
     }
     const values = handler.matchValues(sourceProperty, templateProperty);
     if (!values) {
-      if (!recordCriticalPropertyGap(state, templateProperty, handler)) {
+      if (!recordRequiredPropertyGap(state, templateProperty, handler)) {
         recordUnmappedImportant(templateProperty, state.unmappedImportantNames);
         state.skippedCount += 1;
       }
@@ -489,7 +450,7 @@ export function buildInitialPropertyPlan(rawSourceProperties, rawTemplate) {
       state.unsupportedControlTypes.add(templateProperty.controlType);
     }
     if (state.matchedTemplatePids.has(String(templateProperty.templatePid))) continue;
-    if (!recordCriticalPropertyGap(state, templateProperty, handler) && templateProperty.important) {
+    if (!recordRequiredPropertyGap(state, templateProperty, handler) && templateProperty.important) {
       recordUnmappedImportant(templateProperty, state.unmappedImportantNames);
       state.skippedCount += 1;
     }
@@ -530,9 +491,6 @@ export function propertyMappingError(mapping) {
   if (Array.isArray(diag.drifted_properties) && diag.drifted_properties.length > 0) {
     detail.drifted_properties = diag.drifted_properties;
   }
-  if (Array.isArray(diag.unresolved_labels) && diag.unresolved_labels.length > 0) {
-    detail.unresolved_labels = diag.unresolved_labels;
-  }
   return new PddCliError({
     code: 'E_BUSINESS',
     message: '商品属性无法与商家后台模板安全匹配',
@@ -547,12 +505,8 @@ export function reconcileDynamicTemplate({
   baseTemplate,
   mappedTemplatePids,
   candidateTemplate,
-  candidateDefinitions,
-  visibleLabels = null,
 }) {
-  const mergedTemplate = candidateDefinitions !== undefined
-    ? mergeDynamicPropertyTemplate(baseTemplate, candidateDefinitions, visibleLabels)
-    : candidateTemplate;
+  const mergedTemplate = candidateTemplate;
 
   if (mergedTemplate?.ok !== true) {
     return {
@@ -648,9 +602,3 @@ export async function convergeDynamicProperties({
     diagnostics: currentPlan.diagnostics,
   });
 }
-
-export {
-  normalizeGoodsPropertyTemplate,
-  mergeDynamicPropertyTemplate,
-  validateFullCountDiscountRate,
-};

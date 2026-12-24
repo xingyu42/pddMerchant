@@ -1,27 +1,32 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, it } from 'vitest';
+import { afterEach, describe, it } from 'vitest';
 import { DATA_DIR, SCRAPE_COOLDOWN_PATH } from '../../src/infra/paths.js';
 import { COST_TEMPLATE_VIEW_FIELDS } from '../../src/services/views/goods.js';
 import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
-import { snapshotDir, snapshotFile } from '../helpers/common.js';
+import { createTempDirRegistry, snapshotDir, snapshotFile } from '../helpers/common.js';
 import { assertDataContractV2 } from '../helpers/data-contract.js';
 import {
   createFactFixtures,
   createPublishFixtures,
+  createPublishReadbackFixtures,
   createSyntheticPublishProperty,
   createSyntheticPublishSource,
 } from '../fixtures/test-data.js';
-import { createCliSandbox, runCli } from '../helpers/isolated-cli.js';
+import { createCliSandbox, runCli, runCliAsync } from '../helpers/isolated-cli.js';
 import { DEFAULT_ACCOUNT, seedDb } from '../helpers/seed-db.js';
 
 const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
 const cliPath = join(projectRoot, 'bin', 'pdd.js');
 const preloadUrl = new URL('../helpers/offline-preload.js', import.meta.url).href;
+const tempDirs = createTempDirRegistry('pdd-publish-e2e-cwd-');
+
+afterEach(() => {
+  tempDirs.cleanup();
+});
 
 describe('goods templates and goods publish fixture E2E', () => {
   it('lists cost templates in v2 shape and handles empty template lists', () => {
@@ -72,6 +77,28 @@ describe('goods templates and goods publish fixture E2E', () => {
     assert.deepEqual(snapshotDir(DATA_DIR), beforeData);
     assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
   });
+
+  it.concurrent.each(['intact', 'spec_properties_mismatch', 'detail_gallery_dropped', 'carousel_gallery_dropped'])(
+    'checks independent platform readbacks before submit: %s', async (issue) => {
+      const fixtures = { ...createFactFixtures(), ...createPublishReadbackFixtures() };
+      const saved = fixtures['endpoints/goods.publish.template.json'].__sequence[1].result;
+      const detail = fixtures['endpoints/goods.publish.commit_detail.json'].result;
+      if (issue === 'spec_properties_mismatch') saved.spec_module.properties[0].goods_properties.pop();
+      if (issue === 'detail_gallery_dropped') detail.galleries.pop();
+      if (issue === 'carousel_gallery_dropped') detail.galleries.shift();
+      const result = await runCliAsync(['goods', 'publish', '--url', '123456', '--cost-template', '3002', '--confirm'], { fixtures });
+      if (issue === 'intact') {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.envelope.data.status, '已提交');
+        assert.deepEqual(result.envelope.meta.warnings, []);
+      } else {
+        assert.equal(result.status, 6, result.stderr);
+        assert.equal(result.envelope.error.detail.stage, 'populate_and_save_draft');
+        assert.deepEqual(result.envelope.error.detail.issues, [issue]);
+        assert.ok(!result.stdout.includes('pddpic'));
+      }
+    },
+  );
 
   it('submits on --confirm and surfaces submit errorMapper hint on platform rejection', () => {
     const submitted = runCli(
@@ -242,75 +269,71 @@ describe('goods templates and goods publish fixture E2E', () => {
   });
 
   it('publishes from CWD-relative --source-file (flat structured source object) without touching source file, disk data, or cooldown', () => {
-    const workDir = mkdtempSync(join(tmpdir(), 'pdd-publish-e2e-cwd-'));
+    const workDir = tempDirs.makeTempDir();
     const beforeData = snapshotDir(DATA_DIR);
     const beforeCooldown = snapshotFile(SCRAPE_COOLDOWN_PATH);
 
-    try {
-      const directPath = join(workDir, 'direct-source.json');
-      const directContent = `\uFEFF${JSON.stringify(createSyntheticPublishSource())}`;
-      writeFileSync(directPath, directContent, 'utf8');
+    const directPath = join(workDir, 'direct-source.json');
+    const directContent = `\uFEFF${JSON.stringify(createSyntheticPublishSource())}`;
+    writeFileSync(directPath, directContent, 'utf8');
 
-      const fixtures = {
-        ...createFactFixtures(),
-        ...createPublishFixtures({
-          'goods-publish/source.json': { __throws: true, __error: { code: 'E_BUSINESS', message: 'must not scrape source' } },
-        }),
-      };
+    const fixtures = {
+      ...createFactFixtures(),
+      ...createPublishFixtures({
+        'goods-publish/source.json': { __throws: true, __error: { code: 'E_BUSINESS', message: 'must not scrape source' } },
+      }),
+    };
 
-      const draftRun = runCli(
-        ['goods', 'publish', '--source-file', 'direct-source.json', '--cost-template', '3002'],
-        { cwd: workDir, fixtures },
-      );
-      assert.equal(draftRun.status, 0, draftRun.stderr);
-      assert.equal(draftRun.envelope.command, 'goods.publish');
-      assertDataContractV2(draftRun.envelope.data, { entityFields: { '': PUBLISH_VIEW_FIELDS } });
-      assert.equal(draftRun.envelope.data.status, '草稿');
-      assert.equal(draftRun.envelope.data.source_goods_id, '123456');
-      assert.equal(draftRun.envelope.data.cost_template_id, '3002');
-      assert.equal(readFileSync(directPath, 'utf8'), directContent);
+    const draftRun = runCli(
+      ['goods', 'publish', '--source-file', 'direct-source.json', '--cost-template', '3002'],
+      { cwd: workDir, fixtures },
+    );
+    assert.equal(draftRun.status, 0, draftRun.stderr);
+    assert.equal(draftRun.envelope.command, 'goods.publish');
+    assertDataContractV2(draftRun.envelope.data, { entityFields: { '': PUBLISH_VIEW_FIELDS } });
+    assert.equal(draftRun.envelope.data.status, '草稿');
+    assert.equal(draftRun.envelope.data.source_goods_id, '123456');
+    assert.equal(draftRun.envelope.data.cost_template_id, '3002');
+    assert.equal(readFileSync(directPath, 'utf8'), directContent);
 
-      const submitRun = runCli(
-        ['goods', 'publish', '--source-file', 'direct-source.json', '--confirm'],
-        { cwd: workDir, fixtures },
-      );
-      assert.equal(submitRun.status, 0, submitRun.stderr);
-      assertDataContractV2(submitRun.envelope.data, { entityFields: { '': PUBLISH_VIEW_FIELDS } });
-      assert.equal(submitRun.envelope.data.status, '已提交');
-      assert.equal(submitRun.envelope.data.source_goods_id, '123456');
-      assert.equal(readFileSync(directPath, 'utf8'), directContent);
+    const submitRun = runCli(
+      ['goods', 'publish', '--source-file', 'direct-source.json', '--confirm'],
+      { cwd: workDir, fixtures },
+    );
+    assert.equal(submitRun.status, 0, submitRun.stderr);
+    assertDataContractV2(submitRun.envelope.data, { entityFields: { '': PUBLISH_VIEW_FIELDS } });
+    assert.equal(submitRun.envelope.data.status, '已提交');
+    assert.equal(submitRun.envelope.data.source_goods_id, '123456');
+    assert.equal(readFileSync(directPath, 'utf8'), directContent);
 
-      const missingFile = runCli(
-        ['goods', 'publish', '--source-file', 'missing.json'],
-        { cwd: workDir, fixtures: createFactFixtures() },
-      );
-      assert.equal(missingFile.status, 2);
-      assert.equal(missingFile.envelope.error.code, 'E_SOURCE_FILE_IO');
-      assert.equal(missingFile.envelope.error.detail?.stage, 'prepare_source');
-      assert.equal(missingFile.envelope.error.detail?.source_cached, false);
-      assert.equal(missingFile.envelope.meta.xhr_count, 0);
+    const missingFile = runCli(
+      ['goods', 'publish', '--source-file', 'missing.json'],
+      { cwd: workDir, fixtures: createFactFixtures() },
+    );
+    assert.equal(missingFile.status, 2);
+    assert.equal(missingFile.envelope.error.code, 'E_SOURCE_FILE_IO');
+    assert.equal(missingFile.envelope.error.detail?.stage, 'prepare_source');
+    assert.equal(missingFile.envelope.error.detail?.source_cached, false);
+    assert.equal(missingFile.envelope.meta.xhr_count, 0);
 
-      const badSourcePath = join(workDir, 'bad-source.json');
-      writeFileSync(badSourcePath, JSON.stringify(createSyntheticPublishSource({
-        carousel: ['https://img.pddpic.com/secret-e2e-carousel.jpg'],
-        goodsProperties: [],
-      })), 'utf8');
-      const invalidFile = runCli(
-        ['goods', 'publish', '--source-file', 'bad-source.json'],
-        { cwd: workDir, fixtures: createFactFixtures() },
-      );
-      assert.equal(invalidFile.status, 2);
-      assert.equal(invalidFile.envelope.error.code, 'E_SOURCE_FILE_INVALID');
-      assert.equal(invalidFile.envelope.error.detail?.stage, 'prepare_source');
-      assert.equal(invalidFile.envelope.error.detail?.source_cached, false);
-      assert.equal(invalidFile.envelope.meta.xhr_count, 0);
-      assert.equal(JSON.stringify(invalidFile.envelope).includes('secret-e2e-carousel'), false);
+    const badSourcePath = join(workDir, 'bad-source.json');
+    writeFileSync(badSourcePath, JSON.stringify(createSyntheticPublishSource({
+      carousel: ['https://img.pddpic.com/secret-e2e-carousel.jpg'],
+      goodsProperties: [],
+    })), 'utf8');
+    const invalidFile = runCli(
+      ['goods', 'publish', '--source-file', 'bad-source.json'],
+      { cwd: workDir, fixtures: createFactFixtures() },
+    );
+    assert.equal(invalidFile.status, 2);
+    assert.equal(invalidFile.envelope.error.code, 'E_SOURCE_FILE_INVALID');
+    assert.equal(invalidFile.envelope.error.detail?.stage, 'prepare_source');
+    assert.equal(invalidFile.envelope.error.detail?.source_cached, false);
+    assert.equal(invalidFile.envelope.meta.xhr_count, 0);
+    assert.equal(JSON.stringify(invalidFile.envelope).includes('secret-e2e-carousel'), false);
 
-      assert.deepEqual(snapshotDir(DATA_DIR), beforeData);
-      assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
-    } finally {
-      rmSync(workDir, { recursive: true, force: true });
-    }
+    assert.deepEqual(snapshotDir(DATA_DIR), beforeData);
+    assert.deepEqual(snapshotFile(SCRAPE_COOLDOWN_PATH), beforeCooldown);
   });
 
   it('publishes from piped stdin via --source-file - and rejects invalid stdin before cost_template', () => {
