@@ -568,6 +568,39 @@ describe('MerchantDraftEditorPort (API-first LiveMerchantDraftEditor)', () => {
     assert.equal(transport.calls.some(call => call.spec === GOODS_PUBLISH_EDIT_DRAFT), false);
   });
 
+  it('accepts mirrored custom color readback with vid: 0 and group_vo: {} while keeping invalid group_vo and standard vid: 0 fail-closed', async () => {
+    const okScenario = await openDraftWithSizeChart();
+    const customColorEntry = {
+      ...okScenario.color.goods_properties[1],
+      vid: 0,
+      group_vo: {},
+    };
+    okScenario.color.goods_properties[1] = customColorEntry;
+    okScenario.color.custom_goods_properties = [structuredClone(customColorEntry)];
+    const saved = await okScenario.save();
+    assert.equal(saved.saved.success, true);
+
+    const badGroupScenario = await openDraftWithSizeChart();
+    const badGroupEntry = {
+      ...badGroupScenario.color.goods_properties[1],
+      vid: 0,
+      group_vo: { name: '自定义组' },
+    };
+    badGroupScenario.color.goods_properties[1] = badGroupEntry;
+    badGroupScenario.color.custom_goods_properties = [structuredClone(badGroupEntry)];
+    await assert.rejects(badGroupScenario.save(), (err) => err instanceof PddCliError
+      && err.code === 'E_BUSINESS'
+      && err.detail?.issue === 'saved_goods_property_mismatch'
+      && isDeepStrictEqual(err.detail?.issues, ['spec_properties_mismatch']));
+
+    const badStandardVidScenario = await openDraftWithSizeChart();
+    badStandardVidScenario.color.goods_properties[0].vid = 0;
+    await assert.rejects(badStandardVidScenario.save(), (err) => err instanceof PddCliError
+      && err.code === 'E_BUSINESS'
+      && err.detail?.issue === 'saved_goods_property_mismatch'
+      && isDeepStrictEqual(err.detail?.issues, ['spec_properties_mismatch']));
+  });
+
   it.each([
     ['missing size', ({ size }) => size.goods_properties.pop()],
     ['wrong group', ({ size }) => { size.goods_properties[0].group_vo.id = 99; }],

@@ -221,6 +221,70 @@ describe('goods-publish page-api endpoints & template specModule/readback', () =
     });
   });
 
+  it('accepts custom spec_module selections with group_vo: {} and normalizes vid 0/"0" to null while rejecting invalid shapes', () => {
+    const customColors = [
+      {
+        p_unit: '',
+        vid: 0,
+        v_value: '卡其色(324卫衣) 加绒加厚',
+        ref_pid: 843,
+        parent_spec_id: 8640,
+        spec_id: 31958274901,
+        note: '',
+        img_url: 'https://img.pddpic.com/khaki.jpg',
+        group_vo: {},
+      },
+      {
+        p_unit: '',
+        vid: '0',
+        v_value: '咖啡色(324卫衣) 加绒加厚',
+        ref_pid: 843,
+        parent_spec_id: 8640,
+        spec_id: 31958274902,
+        note: '',
+        img_url: 'https://img.pddpic.com/coffee.jpg',
+        group_vo: {},
+      },
+    ];
+    const template = makeSampleRawTemplate();
+    const regularProp = template.result.modules[0].propertys[0];
+    regularProp.goods_properties = [{ ...regularProp.goods_properties[0], vid: 0 }];
+    const colorProp = template.result.spec_module.properties[0];
+    colorProp.goods_properties = structuredClone(customColors);
+    colorProp.custom_goods_properties = structuredClone(customColors);
+
+    const extracted = extractSavedTemplateProperties(template);
+    assert.equal(extracted.ok, true);
+    assert.equal(Object.hasOwn(extracted, 'issue'), false);
+    assert.equal(extracted.regular[0].vid, 0);
+    assert.equal(extracted.spec.length, 3);
+    for (const entry of extracted.spec.slice(0, 2)) {
+      assert.equal(entry.vid, null);
+      assert.equal(Object.hasOwn(entry, 'group_id'), false);
+    }
+    assert.equal(extracted.spec[2].vid, 6001);
+    assert.equal(extracted.spec[2].group_id, 15);
+
+    const negativeVidTemplate = makeSampleRawTemplate();
+    negativeVidTemplate.result.spec_module.properties[0].goods_properties = [
+      { ...customColors[0], vid: -1 },
+    ];
+    const negativeExtracted = extractSavedTemplateProperties(negativeVidTemplate);
+    assert.equal(negativeExtracted.ok, true);
+    assert.equal(negativeExtracted.spec[0].vid, -1);
+
+    for (const badGroupVo of [{ name: '黑系' }, { id: 0 }, { extra: 1 }, [], 'bad']) {
+      const badTemplate = makeSampleRawTemplate();
+      const badColor = badTemplate.result.spec_module.properties[0];
+      const badEntry = { ...customColors[0], group_vo: badGroupVo };
+      badColor.goods_properties = [badEntry];
+      badColor.custom_goods_properties = [badEntry];
+      const result = extractSavedTemplateProperties(badTemplate);
+      assert.equal(result.ok, false, JSON.stringify(badGroupVo));
+      assert.equal(result.issue, 'draft_custom_properties_unsupported', JSON.stringify(badGroupVo));
+    }
+  });
+
   it('builds exact payloads and normalizers for template_with_property, spec lookup, draft CRUD, decoration, signature, and cost templates', () => {
     assert.deepEqual(
       GOODS_PUBLISH_TEMPLATE_WITH_PROPERTY.buildPayload({

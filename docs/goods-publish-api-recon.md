@@ -219,7 +219,7 @@ Headers:
 
 | 端点 | 方法 | 用途与实测口径 |
 |------|------|------|
-| `/draco-ms/mms/template/mall?catId=xxx[&goodsCommitId=&goodsId=]` | GET | **属性模板**：含 `modules[].propertys[]` 与 `spec_module`（标准颜色分类/参考分类及 `spec_id`/`vid`/`group`）；携带 `goodsCommitId`/`goodsId` 时额外返回已保存的 `goods_properties[]`（含 `control_type=18` `table_info_vo`） |
+| `/draco-ms/mms/template/mall?catId=xxx[&goodsCommitId=&goodsId=]` | GET | **属性模板**：含 `modules[].propertys[]` 与 `spec_module`（标准颜色分类/参考分类及 `spec_id`/`vid`/`group`）；携带 `goodsCommitId`/`goodsId` 时额外返回已保存的 `goods_properties[]`（含 `control_type=18` `table_info_vo`），已保存的自定义 `spec_module` 规格值可能同时镜像在 `custom_goods_properties[]` 中，且返回 `vid: 0` 与 `group_vo: {}` |
 | `/draco-ms/mms/template/with/property` | POST | **服务端动态属性模板**：请求 `{ cat_id, goods_type: 1, second_hand: 0, property_list: [{ ref_pid, vid, value, p_unit, table_info_dto }] }`，返回重算后的同结构模板（15068/15021 实测可调用返回 200，条件子属性出现仍待含真实依赖的类目验证） |
 | `/martell-ms/mms/query/spu/template` | POST | SPU 模板 |
 | `/martell-ms/mms/search/spu` | POST | 搜索 SPU |

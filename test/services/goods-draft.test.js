@@ -124,6 +124,16 @@ describe('goods-draft service', () => {
     ['conflicting custom', (_, t, p) => { p.custom_goods_properties = [{ ...p.goods_properties[0], note: 'x' }]; }],
     ['duplicate custom', (_, t, p) => { p.custom_goods_properties = [p.goods_properties[0], p.goods_properties[0]]; }],
     ['unknown custom', (_, t, p) => { p.custom_goods_properties = { other: 1 }; }],
+    ['group_vo without id', (_, t, p) => {
+      const entry = { ...p.goods_properties[0], group_vo: { name: '未知分组' } };
+      p.goods_properties[0] = entry;
+      p.custom_goods_properties = [structuredClone(entry)];
+    }],
+    ['group_vo with zero id', (_, t, p) => {
+      const entry = { ...p.goods_properties[0], group_vo: { id: 0 } };
+      p.goods_properties[0] = entry;
+      p.custom_goods_properties = [structuredClone(entry)];
+    }],
     ['unknown mirrored field', (_, t, p) => {
       p.goods_properties[0].extra = 'unmapped';
       p.custom_goods_properties = [p.goods_properties[0]];
@@ -157,6 +167,25 @@ describe('goods-draft service', () => {
     const { ctx, transport } = prepareUpdate(before);
     await updateExistingDraft(ctx, update);
     assert.equal(transport.calls.find(call => call.spec === GOODS_PUBLISH_EDIT_DRAFT).payload.goods_properties.length, 3);
+  });
+
+  it('round-trips a custom color with vid: 0 and group_vo: {} mirrored in custom_goods_properties', async () => {
+    const before = createDraftFixtures();
+    const color = before[templateKey].result.spec_module.properties[0];
+    const customEntry = {
+      ...color.goods_properties[0],
+      vid: 0,
+      group_vo: {},
+    };
+    color.goods_properties = [customEntry];
+    color.custom_goods_properties = [structuredClone(customEntry)];
+    const { ctx, transport } = prepareUpdate(before);
+    const result = await updateExistingDraft(ctx, update);
+    assert.equal(result.data.result.verified, true);
+    const editPayload = transport.calls.find(call => call.spec === GOODS_PUBLISH_EDIT_DRAFT).payload;
+    const colorSpecPayload = editPayload.goods_properties.find(entry => entry.spec_id === customEntry.spec_id);
+    assert.equal(colorSpecPayload.vid, null);
+    assert.equal(Object.hasOwn(colorSpecPayload, 'group_id'), false);
   });
 
   it('allows an ordinary single SKU without specifications', async () => {

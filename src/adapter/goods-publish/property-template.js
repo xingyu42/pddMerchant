@@ -185,6 +185,8 @@ function normalizeSavedPropertyEntry(rawEntry, rawProperty, moduleId, source) {
   );
   const valueUnit = normalizeTemplateText(entry.value_unit ?? entry.p_unit ?? '');
   const note = normalizeTemplateText(entry.note ?? '');
+  const rawVid = entry.vid ?? null;
+  const vid = source === 'spec_module' && (rawVid === 0 || rawVid === '0') ? null : rawVid;
   return {
     source,
     template_module_id: entry.template_module_id ?? moduleId,
@@ -193,7 +195,7 @@ function normalizeSavedPropertyEntry(rawEntry, rawProperty, moduleId, source) {
     ref_pid: entry.ref_pid ?? rawProperty?.ref_pid ?? null,
     name: normalizeTemplatePropertyName(rawProperty?.name_alias ?? rawProperty?.name),
     control_type: Number.isSafeInteger(controlTypeNum) ? controlTypeNum : 1,
-    vid: entry.vid ?? null,
+    vid,
     value: normalizedValue,
     v_value: normalizeTemplateText(entry.v_value ?? entry.value ?? ''),
     content: normalizeTemplateText(entry.content ?? entry.v_value ?? entry.value ?? ''),
@@ -212,6 +214,13 @@ const SAVED_SPEC_FIELDS = new Set([
   'p_unit', 'vid', 'v_value', 'ref_pid', 'parent_spec_id', 'spec_id', 'note', 'img_url', 'group_vo',
 ]);
 
+function isValidSavedGroupVo(rawGroupVo) {
+  if (rawGroupVo == null) return true;
+  const groupVo = asObject(rawGroupVo);
+  if (!groupVo) return false;
+  return Object.keys(groupVo).length === 0 || parseOptionalPositiveId(groupVo.id) != null;
+}
+
 function customSelectionsCovered(owner, saved = []) {
   const custom = owner?.custom_goods_properties;
   if (custom == null) return true;
@@ -223,7 +232,7 @@ function customSelectionsCovered(owner, saved = []) {
     if (!asObject(entry) || !entry.parent_spec_id || !entry.spec_id) return false;
     if (Object.keys(entry).some(key => !SAVED_SPEC_FIELDS.has(key))
       || typeof entry.v_value !== 'string' || !entry.v_value.trim()
-      || (entry.group_vo != null && (!asObject(entry.group_vo) || !entry.group_vo.id))
+      || !isValidSavedGroupVo(entry.group_vo)
       || ['img_url', 'p_unit', 'note'].some(key => entry[key] != null && typeof entry[key] !== 'string')) return false;
     const key = `${entry.parent_spec_id}:${entry.spec_id}`;
     if (seen.has(key)) return false;
