@@ -211,6 +211,7 @@ Headers:
 | `/glide/v2/mms/edit/commit/submit` | POST | **提交发布**：`{ goods_commit_id, goods_id }` |
 | `/glide/v2/mms/edit/commit/delete` | POST | **删除草稿**：须经 `mmsRequestClient` 同时传 `{ goods_commit_id, goods_id }`（仅传 `goods_commit_id` 返回 500），删除后 `commit_deleted: 1` |
 | `/glide/v2/mms/edit/commit/copyGoodsCommitAndSubmit` | POST | 复制发布同款 |
+| `/glide/v2/mms/query/commit/list` | POST | **查询草稿列表**：实测请求 `{ check_status: 0, start, length, goods_id? }`（也接受 `goods_id_list`；`goods_commit_id` 会被忽略），返回 `{ result: { total, list: [{ id, goods_id, goods_name, check_status, cat_id, updated_at, ... }] } }`（`id` 即 `goods_commit_id`） |
 | `/glide/v2/mms/query/commit/detail` | POST | **查询草稿详情**：须经 `mmsRequestClient`（裸 `fetch` 返回 `2000000`）；返回 `galleries`（旧草稿样本只读核验可见 `type: 1` 与 `type: 2` 镜像成对出现，各 `10` 条且 URL 相同；新建未提交草稿样本仅返回 `5` 条 `type: 1`，均为 `1440×1440`）、`sku`、`size_spec_id` 等，`goods_property_list` 恒为 `null` |
 | `/glide/v2/mms/query/goods/can_edit` | POST | 可编辑检查 |
 

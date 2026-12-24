@@ -1,5 +1,6 @@
 import { InvalidArgumentError, Option } from 'commander';
 import { lazyCommand } from '../lazy-command.js';
+import { registerDraft } from '../goods/draft/register.js';
 import {
   goodsIdArg, goodsIdListArg, integerArg, nonEmptyStringArg, preserveParseErrorCommand, starsArg,
   validateParsedOptions, withReportDays,
@@ -173,4 +174,5 @@ export function register(program, wireAction) {
   registerStatusAndPrice(goodsUpdate, wireAction);
   registerOtherUpdates(goodsUpdate, wireAction);
   registerPublishing(goods, wireAction);
+  registerDraft(goods, wireAction);
 }

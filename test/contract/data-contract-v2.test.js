@@ -7,7 +7,7 @@ import { assertDataContractV2 } from '../helpers/data-contract.js';
 import { discoverRegisteredCommands } from '../helpers/registered-commands.js';
 import { runCliAsync } from '../helpers/isolated-cli.js';
 import {
-  createAccounts, createFactFixtures, createPublishFixtures, createSyntheticPublishSource, createUpstreamGoods, createExperienceFixtures,
+  createAccounts, createDraftFixtures, createFactFixtures, createPublishFixtures, createSyntheticPublishSource, createUpstreamGoods, createExperienceFixtures,
   createSaleQualityFixtures, createCustomerServiceFixtures, createReviewFixtures, createTrafficFixtures, createGoodsTrafficFixtures,
   createGoodsReceiptFixtures, allCaliberReceiptGoods, createAfterSalesFixtures, createUpstreamOrderDetail,
   createOrderTrackFixtures,
@@ -28,6 +28,7 @@ import {
   GOODS_PROMOTION_VIEW_FIELDS, GOODS_STOCK_ITEM_FIELDS, GOODS_STOCK_SKU_FIELDS, GOODS_VIEW_FIELDS,
 } from '../../src/services/views/goods.js';
 import { PUBLISH_VIEW_FIELDS } from '../../src/services/views/goods-publish.js';
+import { DRAFT_DETAIL_SKU_FIELDS, DRAFT_LIST_ITEM_FIELDS } from '../../src/services/views/goods-draft.js';
 import { GOODS_SEGMENT_ITEM_FIELDS } from '../../src/services/goods-segmentation.js';
 import { PROMO_ROI_ITEM_FIELDS, PROMO_TOTALS_FIELDS } from '../../src/services/views/promo.js';
 import { STALE_SAMPLE_FIELDS } from '../../src/services/views/diagnose.js';
@@ -288,6 +289,33 @@ const V2_CASES = [
     args: ['goods', 'templates'],
     fixtures: createFactFixtures(),
     entityFields: { 'items[]': COST_TEMPLATE_VIEW_FIELDS },
+  },
+  {
+    command: 'goods.draft.list',
+    args: ['goods', 'draft', 'list'],
+    fixtures: createDraftFixtures(),
+    entityFields: { 'items[]': DRAFT_LIST_ITEM_FIELDS },
+  },
+  {
+    command: 'goods.draft.get',
+    args: ['goods', 'draft', 'get', '--goods-id', '5001'],
+    fixtures: createDraftFixtures(),
+    entityFields: { 'skus[]': DRAFT_DETAIL_SKU_FIELDS },
+  },
+  {
+    command: 'goods.draft.submit',
+    args: ['goods', 'draft', 'submit', '--goods-id', '5001'],
+    fixtures: createDraftFixtures(),
+  },
+  {
+    command: 'goods.draft.delete',
+    args: ['goods', 'draft', 'delete', '--goods-id', '5001'],
+    fixtures: createDraftFixtures(),
+  },
+  {
+    command: 'goods.draft.update',
+    args: ['goods', 'draft', 'update', '--goods-id', '5001', '--title', '新款儿童家居服'],
+    fixtures: createDraftFixtures(),
   },
   {
     command: 'goods.publish',

@@ -91,6 +91,15 @@ export function goodsIdArg(value) {
   return id;
 }
 
+// 正整数字符串 ID（允许超过 JS 安全整数，用于草稿 goods_id / goods_commit_id / 运费模板 ID）。
+export function positiveIdArg(label) {
+  return (value) => {
+    const id = String(value).trim();
+    if (!/^[1-9]\d*$/.test(id)) throw new InvalidArgumentError(`${label}需为正整数`);
+    return id;
+  };
+}
+
 // 星级列表：逗号分隔的 1–5，去重并升序，返回字符串数组（上游 descScore 的形状）。
 export function starsArg(value) {
   const stars = String(value).split(',').map((star) => star.trim());

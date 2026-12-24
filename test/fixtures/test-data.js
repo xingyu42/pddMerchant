@@ -901,3 +901,146 @@ export function createOrderTrackFixtures({
     }),
   };
 }
+
+export function createDraftFixtures(overrides = {}) {
+  const goodsId = 5001;
+  const commitId = 7001;
+  const title = '纯棉儿童家居服套装';
+  return {
+    'endpoints/goods.draft.list.json': success({
+      total: 1,
+      list: [
+        {
+          id: commitId,
+          goods_id: goodsId,
+          goods_name: title,
+          check_status: 0,
+          cat_id: 15021,
+          goods_sn: 'SYN-DRAFT-SN',
+          out_goods_sn: '',
+          updated_at: 1798047480,
+          submit_time: 0,
+          checked_time: 0,
+          reject_comment: null,
+          hd_thumb_url: 'https://img.pddpic.com/SYN-PRIVATE-THUMB.jpg',
+          carousel_first_url: 'https://img.pddpic.com/SYN-PRIVATE-CAROUSEL.jpg',
+        },
+      ],
+    }),
+    'endpoints/goods.publish.commit_detail.json': success({
+      id: commitId,
+      goods_id: goodsId,
+      goods_name: title,
+      goods_desc: title,
+      check_status: 0,
+      cat_id: 15021,
+      cat_ids: [14966, 14974, 15021, 0],
+      cats: ['童装/婴儿装/亲子装', '儿童家居服', '家居服套装', null],
+      cost_template_id: 3001,
+      market_price: 5900,
+      two_pieces_discount: 95,
+      size_spec_id: 366250692,
+      size_parent_spec_id: 1445193069,
+      is_size_change_casually: 0,
+      is_size_spec_sync_detail: 0,
+      shipment_limit_second: 172800,
+      goods_type: 1,
+      is_refundable: 1,
+      second_hand: 0,
+      is_draft: false,
+      is_pre_sale: 0,
+      is_customs: 0,
+      country_id: 0,
+      origin_country_id: 0,
+      processing_charges: null,
+      processing_charges_type: null,
+      community_group_buying: 0,
+      groups: {
+        single_price: 0,
+        group_price: 0,
+        carnival_price: null,
+        customer_num: 2,
+        buy_limit: 999999,
+        order_limit: 999999,
+        regular_limit: null,
+        regular_limit_duration: null,
+        min_num_of_order: null,
+      },
+      galleries: [
+        { url: 'https://img.pddpic.com/SYN-PRIVATE-C1.jpg', type: 1, width: 800, height: 800 },
+        { url: 'https://img.pddpic.com/SYN-PRIVATE-D1.jpg', type: 2, width: null, height: null },
+      ],
+      sku: [
+        {
+          id: 9001,
+          price: 4880,
+          multi_price: 4440,
+          quantity: 0,
+          quantity_delta: 10,
+          limit_quantity: 999999,
+          is_onsale: 1,
+          pre_sale_time: 0,
+          is_sku_group_pre_sale: 0,
+          out_sku_sn: '',
+          thumb_url: 'https://img.pddpic.com/SYN-PRIVATE-S1.jpg',
+          weight: 0,
+          spec: [
+            { parent_id: 8640, parent_name: '颜色分类', spec_id: 49755, spec_name: '黄色' },
+            { parent_id: 1445193069, parent_name: '参考分类', spec_id: 1445166768, spec_name: '90' },
+          ],
+        },
+      ],
+    }),
+    'endpoints/goods.publish.query_decoration.json': success({
+      floor_list: [
+        { type: 'image', content_list: [{ url: 'https://img.pddpic.com/SYN-PRIVATE-D1.jpg' }] },
+      ],
+    }),
+    'endpoints/goods.publish.template.json': {
+      success: true,
+      error_code: 1000000,
+      result: {
+        id: 63528,
+        modules: [
+          {
+            id: 92013,
+            propertys: [
+              {
+                id: 671110,
+                pid: 7,
+                ref_pid: 349,
+                name_alias: '面料俗称',
+                required: true,
+                control_type: 1,
+                values: { content: [{ vid: 10364, value: '棉' }] },
+                goods_properties: [
+                  {
+                    template_module_id: 92013,
+                    template_pid: 671110,
+                    pid: 7,
+                    ref_pid: 349,
+                    vid: 10364,
+                    value: '棉',
+                    v_value: '棉',
+                    content: '棉',
+                    table_info_vo: null,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    'endpoints/goods.publish.cost_template_list.json': {
+      cost_template_list: [
+        { cost_template_id: 3001, cost_template_name: '默认模板' },
+        { cost_template_id: 3002, cost_template_name: '备用模板' },
+      ],
+    },
+    'endpoints/goods.publish.edit_draft.json': { success: true, error_code: 1000000 },
+    'endpoints/goods.publish.submit.json': { success: true, error_code: 1000000 },
+    'endpoints/goods.draft.delete.json': success({ commit_deleted: 1 }),
+    ...overrides,
+  };
+}

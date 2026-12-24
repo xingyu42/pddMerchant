@@ -75,6 +75,7 @@ orders.js    → orders list / detail / stats / after-sales
 goods.js     → goods list / segment / traffic / profit / receipt / reviews / templates / publish
                goods cost list / set / remove / import
                goods update status / price / stock / title / batch
+               goods draft list / get / update / submit / delete
 promo.js     → promo roi
 diagnose.js  → diagnose shop / experience / after-sales / customer-service / reviews / traffic
 account.js   → account remove / list / default
@@ -110,7 +111,7 @@ run.js       → run（单次 MerchantSession 并发/串行执行多条查询计
 | 领域 | 模块 |
 | --- | --- |
 | 订单、售后与分页 | `orders.js`（含跨领域订单窗采集 `collectOrdersWindow`）、`after-sales.js`、`logistics.js`、`pagination.js`（可中止有界分页原语 `collectBoundedPages`） |
-| 商品 | `goods.js`（读与库存/销量辅助）、`goods-write.js`（改价/库存/状态/标题/批量）、`goods-segmentation.js` |
+| 商品 | `goods.js`（读与库存/销量辅助）、`goods-write.js`（改价/库存/状态/标题/批量）、`goods-draft.js`（草稿箱列表/详情/标题与运费模板更新/补交/删除）、`goods-segmentation.js` |
 | 商品发布 | `goods-publish.js`、`goods-publish/source-product-fetcher.js`（`SourceProductFetcher`）、`goods-publish/source-normalizer.js`、`goods-publish/source-file-reader.js`、`goods-publish/draft-planner.js`、`goods-publish/draft-guard.js`、`goods-publish-source-cache.js` |
 | 推广 | `promo.js`（统一导出 `getPromoReport`、`analyzePromoRoi`、`getPromoRoiView`） |
 | 诊断 | `diagnose/`（订单、库存、推广、售后、商品采集 `collectAllGoods`、趋势比较与 `summarize*` 纯函数面） |

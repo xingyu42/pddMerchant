@@ -123,7 +123,14 @@ pdd goods update stock  --goods-id <id> --quantity <n> [--sku-id <id>] [--confir
 pdd goods update title  --goods-id <id> --title "<新标题>" [--confirm]
 pdd goods update batch  --changes '[{"goods_id":1001,"field":"price_yuan","value":29.9}]' [--confirm]
 pdd goods publish <--url <链接或goods_id>|--source-file <file.json|->> [--cost-template <id>] [--confirm]
+pdd goods draft list [--goods-id <id>] [--page 1] [--size 20]
+pdd goods draft get --goods-id <id> [--commit-id <id>]
+pdd goods draft update --goods-id <id> [--commit-id <id>] [--title "<新标题>"] [--cost-template <id>] [--confirm]
+pdd goods draft submit --goods-id <id> [--commit-id <id>] [--confirm]
+pdd goods draft delete --goods-id <id> [--commit-id <id>] [--confirm]
 ```
+
+- `goods draft` 管理已有草稿箱记录（`list` / `get` 支持 `--all-accounts`，`update` / `submit` / `delete` 拒绝 `--all-accounts` 且默认预演、需 `--confirm` 执行；全部写命令已声明 `allowInRun: false`）。`--commit-id` 缺省时经 `goods.draft.list` 按 `--goods-id` 唯一解析（0 条或多条报错）。`submit` 与 `update` 均按 ASCII=1、非 ASCII=2 前置校验标题宽度上限 `60`（超限报 `E_BUSINESS`）。
 
 - `goods list` 默认省略 `skus`（适合 `--size 50` 扫目录），支持 `--goods-id <id>`（可重复或逗号分隔）与 `--keyword <text>` 服务端筛选，加 `--with-skus` 单次请求展开 `skus[]`，加 `--low-stock` 筛低库存；商品字段与库存口径见 [reports.md](reports.md#goods-list)。
 - `goods segment` 与 `diagnose shop` 的 `inventory` 维度均直接读取商品列表的近 30 天销量 `sold_quantity_30d`（不扫描订单）。
