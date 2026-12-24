@@ -176,7 +176,6 @@ function resolveTemplateSpecValue(templateMatches, { sourceName, rawText, seenSp
     value: String(templateHit.value),
     groupId: templateHit.group?.id ?? null,
     groupName: templateHit.group?.name ?? null,
-    isCustom: 0,
   };
 }
 
@@ -209,7 +208,6 @@ async function resolveQueriedSpecValue(rawText, { numericCatId, parentSpecId, ro
     value: queryName,
     groupId: null,
     groupName: null,
-    isCustom: 1,
   };
 }
 
@@ -593,7 +591,7 @@ function buildSkuSpecEntries(sku, resolvedDimensions, skuIndex) {
       parent_name: dim.merchantName,
       spec_id: resolved.specId,
       spec_name: resolved.value,
-      is_custom: resolved.isCustom,
+      is_custom: 0,
     };
   });
 }

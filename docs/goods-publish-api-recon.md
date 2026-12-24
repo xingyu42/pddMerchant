@@ -413,7 +413,7 @@ Headers:
 | `market_price` / `market_price_in_yuan` | 市场参考价（分整数 + 元字符串，必填） |
 | `skus[].price` / `price_in_yuan` / `multi_price` / `multi_price_in_yuan` | 单买价 / 拼团价（分整数 + 元字符串，必填） |
 | `skus[].quantity_delta` | 库存增量（`quantity: 0`） |
-| `skus[].spec` | `[{ parent_id, parent_name, spec_id, spec_name, is_custom }]` |
+| `skus[].spec` | `[{ parent_id, parent_name, spec_id, spec_name, is_custom }]`。普通商品新建草稿时，模板匹配和按名称查询得到的规格均传 `is_custom: 0`，该字段表示消费者定制。 |
 | `groups.customer_num` / `community_group_buying` | 成团人数（默认 `2`）/ 社区团购标志（`0`） |
 | `cost_template_id` | 运费模板 ID |
 | `two_pieces_discount` | 满件折扣整数（`50..99`，对应 5.0–9.9 折） |

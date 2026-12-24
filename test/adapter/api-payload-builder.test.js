@@ -205,7 +205,6 @@ describe('api-payload-builder resolveApiSpecIds', () => {
       value: '黑色',
       groupId: 3,
       groupName: '黑色系',
-      isCustom: 0,
     });
 
     assert.equal(resolved.dimensions[1].parentSpecId, 1445193069);
@@ -325,14 +324,13 @@ describe('api-payload-builder resolveApiSpecIds', () => {
     assert.equal(querySpecByName.mock.calls.length, 2);
     assert.deepEqual(querySpecByName.mock.calls[0][0], { cat_id: 15021, parent_id: 8640, name: '雾霾蓝' });
     assert.deepEqual(querySpecByName.mock.calls[1][0], { cat_id: 15021, parent_id: 1445193069, name: '155' });
-    assert.equal(resolved.dimensions[0].valueMap.get('黄色').isCustom, 0);
+    assert.equal(resolved.dimensions[0].valueMap.get('黄色').specId, 49755);
     assert.deepEqual(resolved.dimensions[0].valueMap.get('雾霾蓝'), {
       specId: 31958274901,
       vid: null,
       value: '雾霾蓝',
       groupId: null,
       groupName: null,
-      isCustom: 1,
     });
     assert.deepEqual(resolved.dimensions[1].valueMap.get('155'), {
       specId: 1445172542,
@@ -340,7 +338,6 @@ describe('api-payload-builder resolveApiSpecIds', () => {
       value: '155',
       groupId: null,
       groupName: null,
-      isCustom: 1,
     });
   });
 
@@ -634,7 +631,9 @@ describe('api-payload-builder buildApiEditPayload & validateDraftEditPayload rou
       expectedSkuPreviewPlan: uploadedSkuPreviewPlan,
     });
     assert.equal(checked.ok, true, JSON.stringify(checked.issues));
-    assert.equal(payload.skus[0].spec[0].is_custom, 1);
+    for (const sku of payload.skus) {
+      assert.deepEqual(sku.spec.map((entry) => entry.is_custom), [0, 0]);
+    }
 
     const singleResolution = await resolveApiSpecIds({ catId: 15068, skuDimensions: [] });
     const singlePricing = [{ sourceSkuId: 'only-1', specValues: {}, groupPrice: '19.90', singlePrice: '29.90', stock: 3 }];
