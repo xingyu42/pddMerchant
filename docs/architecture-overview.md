@@ -225,7 +225,7 @@ export const ORDER_LIST = {
 2. 校验源数据、SKU 颜色预览图与定价计划（建草稿前纯规划 `planPreDraftPublish`）。
 3. 经 `MerchantDraftEditorPort.openDraft` 通过页内 `page-api` 校验类目资质与开放状态、调用 `edit/commit/create_new` 建草稿并拉取绑定草稿 ID 的初始属性模板（`template/mall`）。
 4. 构建初始属性计划（`buildInitialPropertyPlan`），由 `MerchantDraftEditorPort.populateAndSaveDraft` 通过单条 API-first 流水线完成最多 5 轮动态属性收敛（`template/with/property`）、规格 ID 解析（`spec_module` / `query/spec/*`）、纯 JS 图片直传（`api-media-uploader.js`）、通过 `sizespec/*` 创建停用尺码表记录（无尺码维度、类目不支持、缺少有效分组或成功响应缺少记录 ID 时使用 `size_spec_id: null`）、组装含满件折扣（`fullCountDiscountRate`，默认 0.95）的编辑 payload、执行写前严格守卫校验（`draft-guard.js`）、提交 `action/edit` 与 `decoration/commit/save` 并通过 `decoration/commit/query/V2` 和 `query/commit/detail` 完成独立读回校验。
-5. 仅在 `--confirm` 时委托 `MerchantDraftEditorPort.submitDraft` 提交发布；源商品缓存默认保留至 3 天 TTL 过期失效（见 `.trellis/spec/infra/env-paths.md`）。
+5. 仅在 `--confirm` 时委托 `MerchantDraftEditorPort.submitDraft` 提交发布；源商品缓存默认保留至 3 天 TTL 过期失效。
 
 fixture 模式下通过无磁盘空源缓存、内存冷却、合成源/类目/模板数据与内存 `MerchantDraftEditorPort` 完整穿过上述规划与写安全校验。
 
@@ -338,7 +338,7 @@ new PddCliError({ code: 'E_BUSINESS', message, hint, detail, exitCode: ExitCodes
 ```
 
 - 只有 `meta.warnings` 可以增长；`meta.v` 固定为 2。成功时 `meta` 还带 `account`、`account_display_name`、`account_source`。多结果信封（`--all-accounts` 与 `pdd run`）在部分失败（`E_PARTIAL` / exit 7）或全部失败（`E_BATCH_ALL_FAILED` / `E_RUN_ALL_FAILED`）时保留结构化 v2 `data` 与 `error`。
-- 成功时 `data` 遵循契约 v2：恒为对象并含中文事实 `headline`；列表为 `{ headline, items, total, ... }`，`pdd run` 为 `{ headline, results, summary, mall_id }`；键名 snake_case，金额 `_yuan`、比率 0–100 的 `_pct`、时间 `_at`（Asia/Shanghai），枚举为中文标签，缺失为 `null`。详见 `.trellis/spec/infra/envelope-errors-output.md`。
+- 成功时 `data` 遵循契约 v2：恒为对象并含中文事实 `headline`；列表为 `{ headline, items, total, ... }`，`pdd run` 为 `{ headline, results, summary, mall_id }`；键名 snake_case，金额 `_yuan`、比率 0–100 的 `_pct`、时间 `_at`（Asia/Shanghai），枚举为中文标签，缺失为 `null`。
 
 ---
 
@@ -376,7 +376,7 @@ new PddCliError({ code: 'E_BUSINESS', message, hint, detail, exitCode: ExitCodes
 | [0008](adr/0008-closed-command-lifecycle-presets.md) | 三态封闭命令生命周期预设与统一执行内核 |
 | [0009](adr/0009-single-command-cold-start-slimming.md) | `MerchantSession` 深模块、单命令冷启瘦身与 `pdd run` 执行计划 |
 
-领域术语见根目录 `GLOSSARY.md`；分层与运行时契约见 `.trellis/spec/architecture/`。
+领域术语见根目录 `GLOSSARY.md`。
 
 ---
 

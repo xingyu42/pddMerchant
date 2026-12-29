@@ -3,7 +3,7 @@
 > 基于真实商家后台页面抓取（2026-07-09）
 > URL: https://mms.pinduoduo.com/goods/goods_add/index
 > 测试类目：童装/婴儿装/亲子装 > T恤/打底衫
-> **状态说明**：本文档记录历史商家后台 DOM 表单结构调研；原 UI 表单自动填充路径已整体退役，当前 `goods publish` 统一走纯 API-first 流水线（参见 `docs/goods-publish-api-recon.md` 与 `.trellis/spec/services/goods-publish.md`）。
+> **状态说明**：本文档记录历史商家后台 DOM 表单结构调研；原 UI 表单自动填充路径已整体退役，当前 `goods publish` 统一走纯 API-first 流水线（参见 `docs/goods-publish-api-recon.md`）。
 
 ---
 

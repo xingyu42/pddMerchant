@@ -116,7 +116,7 @@
 
 ## 6. 与核查时 CLI 实现的差异、实施状态与待核验项
 
-> **实施状态更新（2026-12-24）**：以下 3 项差异已按 A+A 方案在生产代码中完成修复——`GOODS_UPDATE_PRICE` 改为 `{ goods_id, market_price?, sku_info_list: [{ sku_id: string, price, multi_price }] }` 并接入专用 `normalizePriceWriteResult` 与 `sanitizeFailComment`（`goods.update.stock` 保留原 `normalizeBatchWriteResult`）；`goods update price` 必传 `--sku-id`、`--price-yuan`（拼单）与 `--single-price-yuan`（单买），可选 `--market-price-yuan`，单次失败返回 `E_BUSINESS` / exit 6 并保留 `meta.xhr_count: 1`；`goods update batch` 按 `goods_id` 合并多 SKU 为单次请求并拦截重复/冲突/交错与超安全整数裸数字字面量，输出审核提示与真实 `meta.xhr_count`。契约详见 [command-contracts.md](../../.trellis/spec/commands/command-contracts.md) 与 [endpoint-xhr-contracts.md](../../.trellis/spec/adapter/endpoint-xhr-contracts.md)。以下列表保留核查当时的基线对照。
+> **实施状态更新（2026-12-24）**：以下 3 项差异已按 A+A 方案在生产代码中完成修复——`GOODS_UPDATE_PRICE` 改为 `{ goods_id, market_price?, sku_info_list: [{ sku_id: string, price, multi_price }] }` 并接入专用 `normalizePriceWriteResult` 与 `sanitizeFailComment`（`goods.update.stock` 保留原 `normalizeBatchWriteResult`）；`goods update price` 必传 `--sku-id`、`--price-yuan`（拼单）与 `--single-price-yuan`（单买），可选 `--market-price-yuan`，单次失败返回 `E_BUSINESS` / exit 6 并保留 `meta.xhr_count: 1`；`goods update batch` 按 `goods_id` 合并多 SKU 为单次请求并拦截重复/冲突/交错与超安全整数裸数字字面量，输出审核提示与真实 `meta.xhr_count`。以下列表保留核查当时的基线对照。
 
 核查时 CLI 实现（[goods.js](../../src/adapter/endpoints/goods.js)、[batch.js](../../src/commands/goods/update/batch.js)、[goods-write.js](../../src/services/goods-write.js)）均复用 `POST /guide-api/mms/sync/edit/price`：
 

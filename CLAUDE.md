@@ -46,7 +46,7 @@ Layering (`commands → services → adapter → infra`) is enforced by review o
 - `PDD_TEST_ADAPTER=fixture` (or `mode: 'fixture'` in composition roots `src/runtime/`) selects `src/runtime/bundles/fixture-bundle.js` and `src/adapter/fixtures/` providers; `EndpointClient` verdict/normalize still run with `page: null`, and `PDD_TEST_FIXTURE_DIR=<path>` points to alternate fixtures
 - E2E tests spawn child processes with the fixture adapter
 - `PDD_DEBUG_RAW=1` emits pre-strip raw payloads to stderr as redacted JSONL; stdout envelope unaffected
-- Other runtime env vars (SQLite path, scrape/publish tuning): see `.trellis/spec/infra/env-paths.md`, or grep `process.env.PDD_` under `src/`
+- Other runtime env vars (SQLite path, scrape/publish tuning): grep `process.env.PDD_` under `src/`
 
 ## Gotchas
 

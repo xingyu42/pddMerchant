@@ -22,7 +22,7 @@ const TWO_CHAR_PUNCT = new Set([
 ]);
 const META_URL_PARTS = ['import', '.', 'meta', '.', 'url'];
 
-// Allowed target layers per source layer (grounded in .trellis/spec/architecture/dependency-flow.md).
+// Allowed target layers per source layer.
 const ALLOWED_LAYERS = {
   bin: ['bin', 'commands-registry', 'infra'],
   runtime: ['runtime', 'services', 'services-views', 'adapter', 'infra'],

@@ -37,7 +37,7 @@
 
 ## 三、有活动 vs 无活动价格字段实测对照（修正历史调研记录）
 
-> 本节实证补充并修正 [upstream-schema-2026-10.md](../../.trellis/research/archive/2026-10/10-07-domain-view-contract-v2/research/upstream-schema-2026-10.md) §3（当时因样本缺少活动商品，曾记录 `origin_sku_group_price` 与拼单价重复且语义不明）。
+> 本节实证补充并修正 2026 年 10 月的上游字段调研结论（当时因样本缺少活动商品，曾记录 `origin_sku_group_price` 与拼单价重复且语义不明）。
 
 ### 1. 数组结构核实
 

@@ -1,6 +1,6 @@
 # Issue tracker: Local Markdown
 
-Issues and specs for this repo live as local, gitignored markdown files in `.scratch/` (never committed to Git). Durable contracts, decisions, and research graduate to `.trellis/spec/`, `docs/adr/`, `GLOSSARY.md`, or `docs/research/`.
+Issues and specs for this repo live as local, gitignored markdown files in `.scratch/` (never committed to Git). Durable contracts, decisions, and research graduate to `docs/architecture-overview.md`, `docs/adr/`, `GLOSSARY.md`, or `docs/research/`.
 
 ## Worktrees
 

@@ -1,2 +1,0 @@
-{"file": ".trellis/spec/standards/testing.md", "reason": "test expectations after reverting to HEAD behavior"}
-{"file": ".trellis/spec/adapter/auth-mall-context.md", "reason": "verify no residual LoginToken consumption rules"}
